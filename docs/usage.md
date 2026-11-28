@@ -89,14 +89,16 @@ already active, a CUSTOM profile is active, or the performance level is anything
 other than `auto`: those are someone else's settings, and ggrun does not restore
 them away. ROCm launches, NVIDIA cards and unselected cards are never touched.
 
-**Restore.** A second `ggrun` process (the restore guardian, visible in `ps` for the
-life of the launch) puts the previous profile and level back when the launch process
+**Restore.** A second ggrun process (the restore guardian, listed by `ps` as
+`ggrun __amd-profile-restore` for the life of the launch) puts the previous profile and level back when the launch process
 ends: on a normal stop, an error, Ctrl+C, or a kill of the launch process alone. When
 ggrun restarts itself (after a backend update or a re-plan), the guardian restores
 first and the new process sets the profile again. When both processes are killed at
-once (a kill by name such as `killall -9 ggrun`, a cgroup or out-of-memory kill), the
-card keeps COMPUTE until the next `ggrun launch`, which repairs it from a journal in
-the cache directory; or undo it by hand with the command from the launch log. Two
+once (for example `pkill -9 -f ggrun`, a cgroup or out-of-memory kill), the card keeps
+COMPUTE until the next launch that selects AMD cards on Vulkan with this feature on,
+which repairs it from a journal in the cache directory and says so; or undo it by
+hand with the command from the launch log. A restore the guardian could not do, or
+left because someone changed the card meanwhile, is reported by that next launch. Two
 launches on one card: the first sets COMPUTE and restores it when it stops, even if
 the second still runs.
 
@@ -107,7 +109,7 @@ a group change them for one card, install a rule such as this as
 group that exists on your system (`render` on many distributions):
 
 ```
-ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ENV{DEVTYPE}=="drm_minor", KERNELS=="0000:0c:00.0", RUN+="/bin/sh -c 'd=/sys%p/device; for f in power_dpm_force_performance_level pp_power_profile_mode; do [ -e $d/$f ] && chgrp render $d/$f && chmod g+w $d/$f; done'"
+ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ENV{DEVTYPE}=="drm_minor", KERNELS=="0000:0c:00.0", RUN+="/bin/sh -c 'd=/sys%p/device; for f in power_dpm_force_performance_level pp_power_profile_mode; do [ -e $$d/$$f ] && chgrp render $$d/$$f && chmod g+w $$d/$$f; done'"
 ```
 
 It takes effect at the next boot. For the current boot, run the same two commands once:
@@ -121,7 +123,8 @@ What this grants: every member of the group can set that card's performance leve
 (including `high` or `profile_peak`, which hold the clocks at their maximum, with more
 power and heat, which matters on a card with weak cooling) and its power profile,
 including the parameters of the CUSTOM profile. Make sure your user is in the group
-(`groups`).
+(`groups`). In udev rules a literal `$` is written `$$`; `udevadm verify <file>` checks a
+rule before you install it.
 
 Turn it off with `GGRUN_AMD_COMPUTE_PROFILE=0` (any value other than `1`, `on`,
 `true` or `yes` also turns it off).

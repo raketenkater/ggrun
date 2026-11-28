@@ -335,6 +335,34 @@ func TestApplyUnconfirmedWritePutsLevelBack(t *testing.T) {
 	}
 }
 
+// The plain write (swsmu) is accepted but the marker does not move: the
+// profile goes back and the level was never touched.
+func TestApplyUnconfirmedPlainWritePutsProfileBack(t *testing.T) {
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 0, "auto")
+	c.powerplay, c.stuck = false, true
+	out := h.sysfs().Apply([]string{addrA}, &recHolder{})
+	if out[0].Set || c.level != "auto" || c.active != 0 || !strings.Contains(out[0].Note, "previous state put back") {
+		t.Fatalf("outcome %+v card %s/%d writes %v", out[0], c.level, c.active, c.writes)
+	}
+	for _, w := range c.writes {
+		if strings.HasPrefix(w, LevelFile) {
+			t.Fatalf("level written: %v", c.writes)
+		}
+	}
+}
+
+func TestUndoHintNamesEveryChangedFile(t *testing.T) {
+	c := Card{Address: addrA, PrevLevel: "auto", PrevProfile: 0}
+	if h := UndoHint("/r", c); strings.Contains(h, LevelFile) {
+		t.Fatalf("plain write: %s", h)
+	}
+	c.PostLevel = "manual" // the kernel moved the level
+	if h := UndoHint("/r", c); !strings.Contains(h, "echo auto > /r/"+addrA+"/"+LevelFile) {
+		t.Fatalf("moved level: %s", h)
+	}
+}
+
 func TestApplyFailedLevelPutBackIsReported(t *testing.T) {
 	h := newFakeHost(t)
 	c := h.add(t, addrA, 0, "auto")

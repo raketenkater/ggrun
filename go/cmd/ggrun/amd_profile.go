@@ -105,7 +105,15 @@ func planAMDComputeProfile(req *launchRequest, be *backendInfo, cacheDir string,
 	if len(addresses) == 0 || req == nil {
 		return
 	}
+	if abs, err := filepath.Abs(cacheDir); err == nil {
+		cacheDir = abs
+	}
 	req.amdProfile = newAMDProfilePlan(amdprofile.Sysfs{Root: amdPCIDevicesRoot}, addresses, filepath.Join(cacheDir, "amd-profile"), startAMDProfileGuard)
+	if req.amdProfile.scope != "" {
+		// The verified-config key is cached on req: derive it again with the
+		// profile component.
+		req.verifiedScopeKey, req.verifiedScopeShape = "", ""
+	}
 }
 
 func newAMDProfilePlan(sys amdprofile.Sysfs, addresses []string, journalDir string, start func(amdprofile.Sysfs, string) (amdprofile.Holder, error)) *amdProfilePlan {
@@ -142,8 +150,12 @@ func ensureAMDComputeProfile(req *launchRequest, w io.Writer) {
 	req.amdProfile.apply(w)
 }
 
+// activeAMDPlan is the plan applied in this process, re-armed by a release.
+var activeAMDPlan *amdProfilePlan
+
 func (p *amdProfilePlan) apply(w io.Writer) {
 	p.applied = true
+	activeAMDPlan = p
 	for _, l := range amdprofile.ReadReport(p.journalDir) {
 		fmt.Fprintf(w, "[launch] AMD power profile, earlier restore: %s\n", l)
 	}
@@ -208,7 +220,7 @@ func startAMDProfileGuard(sys amdprofile.Sysfs, journalDir string) (amdprofile.H
 		}
 	}
 	return amdprofile.StartGuard(sys, amdprofile.GuardOptions{
-		Exe: exe, JournalDir: journalDir,
+		Exe: exe, Argv0: "ggrun", JournalDir: journalDir,
 		OnLost: func(msg string) { fmt.Fprintf(os.Stderr, "[launch] AMD power profile: %s\n", msg) },
 	})
 }
@@ -219,5 +231,11 @@ func startAMDProfileGuard(sys amdprofile.Sysfs, journalDir string) (amdprofile.H
 func releaseAMDComputeProfile() {
 	for _, err := range amdprofile.ReleaseAll(10 * time.Second) {
 		fmt.Fprintf(os.Stderr, "[launch] AMD power profile: %v\n", err)
+	}
+	// If the exec fails and this process starts a backend after all, the next
+	// start applies again.
+	if activeAMDPlan != nil {
+		activeAMDPlan.applied = false
+		activeAMDPlan = nil
 	}
 }

@@ -54,6 +54,7 @@ type journalEntry struct {
 // GuardOptions start a guardian.
 type GuardOptions struct {
 	Exe        string   // the ggrun binary; on Linux /proc/self/exe
+	Argv0      string   // the guardian's argv[0] as ps shows it; "" keeps Exe
 	JournalDir string   // absolute; created if missing
 	Env        []string // the guardian's environment (tests); nil: none
 	// OnLost is called once if the guardian exits while the launch still runs;
@@ -101,6 +102,9 @@ func StartGuard(s Sysfs, o GuardOptions) (*Guard, error) {
 		return nil, err
 	}
 	cmd := exec.Command(o.Exe, GuardCommand, o.JournalDir)
+	if o.Argv0 != "" {
+		cmd.Args[0] = o.Argv0
+	}
 	cmd.Dir = "/"
 	cmd.Env = o.Env
 	if cmd.Env == nil {

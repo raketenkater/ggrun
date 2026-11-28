@@ -13,6 +13,7 @@ import (
 
 	"github.com/raketenkater/ggrun/pkg/amdprofile"
 	"github.com/raketenkater/ggrun/pkg/detect"
+	"github.com/raketenkater/ggrun/pkg/placement"
 )
 
 func amdVulkanSelection(addresses ...string) *launchRequest {
@@ -115,6 +116,50 @@ func TestAMDComputeProfilePlanReadsOnly(t *testing.T) {
 	if amdPowerProfileScope(req) != p.scope || amdPowerProfileScope(&launchRequest{}) != "" {
 		t.Fatal("scope component")
 	}
+}
+
+// Invariant 9: the calibration and verified-config keys of a launch that
+// holds COMPUTE differ from the same launch without it, and a launch without
+// a plan keeps its key; the plan clears a cached verified key.
+func TestAMDComputeProfileKeysEvidence(t *testing.T) {
+	model := &placement.ModelProfile{Path: "/m.gguf", SizeBytes: 1 << 30}
+	be := &backendInfo{Dialect: "vulkan", Path: "/llama-server"}
+	caps := &detect.Capabilities{}
+	plain := &launchRequest{}
+	held := &launchRequest{amdProfile: &amdProfilePlan{scope: "compute:0000:0c:00.0"}}
+	strategy := &placement.Strategy{ContextSize: 4096, Parallel: 1}
+	if calibrationScopeKey(plain, model, be, caps, strategy) == calibrationScopeKey(held, model, be, caps, strategy) {
+		t.Fatal("calibration key ignores the power profile")
+	}
+	opts := placement.Options{}
+	if verifiedScopeKeyString(model, be, caps, opts, "") == verifiedScopeKeyString(model, be, caps, opts, amdPowerProfileScope(held)) {
+		t.Fatal("verified-config key ignores the power profile")
+	}
+	if verifiedScopeKeyString(model, be, caps, opts, "") != verifiedScopeKeyString(model, be, caps, opts, amdPowerProfileScope(plain)) {
+		t.Fatal("a launch without a plan changed its key")
+	}
+}
+
+// A release before exec re-arms the plan: if the exec fails and a backend
+// starts after all, the profile is applied again.
+func TestReleaseReArmsTheAppliedPlan(t *testing.T) {
+	root := t.TempDir()
+	fakeAMDCard(t, root, "0000:0c:00.0", "auto\n", amdProfilesDefault)
+	holder := &fakeAMDHolder{}
+	p := newAMDProfilePlan(markerSysfs(root), []string{"0000:0c:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string) (amdprofile.Holder, error) { return holder, nil })
+	req := &launchRequest{amdProfile: p}
+	var log bytes.Buffer
+	ensureAMDComputeProfile(req, &log)
+	releaseAMDComputeProfile()
+	if p.applied {
+		t.Fatal("not re-armed")
+	}
+	fakeAMDCard(t, root, "0000:0c:00.0", "auto\n", amdProfilesDefault) // as the guardian restored it
+	ensureAMDComputeProfile(req, &log)
+	if holder.intents != 2 {
+		t.Fatalf("intents %d", holder.intents)
+	}
+	activeAMDPlan = nil
 }
 
 // The start-time step acts once per launch, however often the backend

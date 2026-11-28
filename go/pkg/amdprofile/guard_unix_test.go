@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -16,11 +17,13 @@ import (
 
 func testGuardOptions(t *testing.T, root, journal string) GuardOptions {
 	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
+	exe := "/proc/self/exe" // as in production on Linux
+	if _, err := os.Stat(exe); err != nil {
+		if exe, err = os.Executable(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	return GuardOptions{Exe: exe, JournalDir: journal, Env: []string{testRootEnv + "=" + root}}
+	return GuardOptions{Exe: exe, Argv0: "ggrun", JournalDir: journal, Env: []string{testRootEnv + "=" + root}}
 }
 
 func readTrim(t *testing.T, path string) string {
@@ -40,8 +43,11 @@ func TestGuardRestoresOnRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g.cmd.SysProcAttr == nil || !g.cmd.SysProcAttr.Setsid || g.cmd.Dir != "/" || g.cmd.Stderr != nil {
+	if g.cmd.SysProcAttr == nil || !g.cmd.SysProcAttr.Setsid || g.cmd.Dir != "/" || g.cmd.Stderr != nil || g.cmd.Args[0] != "ggrun" {
 		t.Fatalf("guardian attributes: %+v dir %q", g.cmd.SysProcAttr, g.cmd.Dir)
+	}
+	if b, err := os.ReadFile("/proc/" + strconv.Itoa(g.cmd.Process.Pid) + "/cmdline"); err == nil && !strings.HasPrefix(string(b), "ggrun\x00"+GuardCommand+"\x00") {
+		t.Fatalf("ps shows %q", b)
 	}
 	out := h.sysfs().Apply([]string{addrA}, g)
 	if !out[0].Set || c.level != "manual" {

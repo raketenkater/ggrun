@@ -436,7 +436,7 @@ func (s Sysfs) putBack(c Card) []error {
 func UndoHint(root string, c Card) string {
 	dir := filepath.Join(root, c.Address)
 	hint := fmt.Sprintf("echo %d > %s", c.PrevProfile, filepath.Join(dir, ProfileFile))
-	if c.WroteManual {
+	if c.WroteManual || (c.PostLevel != "" && c.PostLevel != c.PrevLevel) {
 		hint += fmt.Sprintf("; echo %s > %s", c.PrevLevel, filepath.Join(dir, LevelFile))
 	}
 	return hint
