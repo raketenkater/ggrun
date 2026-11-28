@@ -50,20 +50,37 @@ const (
   5          COMPUTE:        0                5               30                -                -                -
   6           CUSTOM:        -                -                -                -                -                -
 `
+	// renoir_ppt.c / vangogh_ppt.c / arcturus_ppt.c: "%2d %14s%s\n", no colon.
+	renoirLayout = ` 0 BOOTUP_DEFAULT 
+ 1 3D_FULL_SCREEN 
+ 2   POWER_SAVING 
+ 3          VIDEO 
+ 4             VR 
+ 5        COMPUTE*
+ 6         CUSTOM 
+`
+	// smu_v13_0_7_ppt.c: one header row of "%d %-14s%s" cells, then one row
+	// per coefficient.
+	smu1307Layout = "                              0 BOOTUP_DEFAULT* 1 3D_FULL_SCREEN  2 POWER_SAVING    3 VIDEO           4 VR              5 COMPUTE         6 CUSTOM          7 WINDOW_3D       \n" +
+		"ActiveHystLimit               0                 1                 0                 0                 0                 0                 0                 0                 \n" +
+		"IdleHystLimit                 5                 5                 5                 5                 5                 5                 5                 5                 \n"
 )
 
 func TestParseProfilesLayouts(t *testing.T) {
 	for name, tc := range map[string]struct {
 		text   string
 		active string
+		n      int
 	}{
-		"vega20": {vega20Layout, "BOOTUP_DEFAULT"},
-		"vega10": {vega10Layout, "3D_FULL_SCREEN"},
-		"smu7":   {smu7Layout, "3D_FULL_SCREEN"},
+		"vega20":      {vega20Layout, "BOOTUP_DEFAULT", 7},
+		"vega10":      {vega10Layout, "3D_FULL_SCREEN", 7},
+		"smu7":        {smu7Layout, "3D_FULL_SCREEN", 7},
+		"renoir":      {renoirLayout, "COMPUTE", 7},
+		"smu_v13_0_7": {smu1307Layout, "BOOTUP_DEFAULT", 8},
 	} {
 		ps := ParseProfiles(tc.text)
-		if len(ps) != 7 {
-			t.Fatalf("%s: %d profiles, want 7: %+v", name, len(ps), ps)
+		if len(ps) != tc.n {
+			t.Fatalf("%s: %d profiles, want %d: %+v", name, len(ps), tc.n, ps)
 		}
 		st := state{profiles: ps}
 		if a, ok := st.active(); !ok || a.Name != tc.active {
@@ -87,6 +104,7 @@ type fakeCard struct {
 	active      int
 	powerplay   bool // profile writes need level manual (Vega and older)
 	failProfile int  // fail this many profile writes from now (0: none)
+	stuck       bool // accept profile writes without moving the marker
 	writes      []string
 }
 
@@ -149,7 +167,9 @@ func (c *fakeCard) write(file, value string) error {
 		if err != nil || n < 0 || n >= len(c.names) {
 			return syscall.EINVAL
 		}
-		c.active = n
+		if !c.stuck {
+			c.active = n
+		}
 	}
 	c.render()
 	return nil
@@ -180,7 +200,7 @@ func (h *fakeHost) sysfs() Sysfs {
 	}}
 }
 
-const addrA, addrB = "0000:19:00.0", "0000:1a:00.0"
+const addrA, addrB = "0000:0c:00.0", "0000:0d:00.0"
 
 func TestApplyPowerplaySetsManualThenComputeAndRestores(t *testing.T) {
 	h := newFakeHost(t)
@@ -295,6 +315,21 @@ func TestApplyFailedSecondWritePutsLevelBack(t *testing.T) {
 	}
 	if !strings.Contains(out[0].Note, "level auto put back") {
 		t.Fatalf("note %q", out[0].Note)
+	}
+}
+
+// A card that accepts the writes but never reports COMPUTE: the level ggrun
+// wrote goes back, whatever the card shows.
+func TestApplyUnconfirmedWritePutsLevelBack(t *testing.T) {
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 0, "auto")
+	c.stuck = true
+	out := h.sysfs().Apply([]string{addrA})
+	if out[0].Set || !strings.Contains(out[0].Note, "previous state put back") {
+		t.Fatalf("outcome %+v", out[0])
+	}
+	if c.level != "auto" {
+		t.Fatalf("level %s; manual left behind (writes %v)", c.level, c.writes)
 	}
 }
 

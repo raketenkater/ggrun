@@ -82,9 +82,10 @@ requires it, then the COMPUTE entry of `pp_power_profile_mode`) and puts the pre
 profile and level back when ggrun stops, however it stops. The launch log names what
 was set and what will be restored.
 
-A card is left as it is when COMPUTE is already active, a CUSTOM profile is active,
-or the performance level is anything other than `auto`: those are someone else's
-settings, and ggrun does not restore them away. ROCm launches, NVIDIA cards and
+A card is left as it is when its profile list is missing or unreadable, COMPUTE is
+already active, a CUSTOM profile is active, or the performance level is anything
+other than `auto`: those are someone else's settings, and ggrun does not restore
+them away. ROCm launches, NVIDIA cards and
 unselected cards are never touched. Two ggrun launches on one card: the first sets
 COMPUTE and restores it when it stops, even if the second still runs.
 

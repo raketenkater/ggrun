@@ -25,7 +25,7 @@ func amdVulkanSelection(addresses ...string) *launchRequest {
 // selection), CPU-only, ROCm, Windows and the off switch never do.
 func TestAMDComputeProfileGate(t *testing.T) {
 	vulkan := &backendInfo{Dialect: "vulkan"}
-	rocm := amdVulkanSelection("0000:19:00.0")
+	rocm := amdVulkanSelection("0000:0c:00.0")
 	rocm.vendorSelection.Dialect = "rocm"
 	for name, tc := range map[string]struct {
 		goos  string
@@ -36,15 +36,15 @@ func TestAMDComputeProfileGate(t *testing.T) {
 		want  string
 		noted bool
 	}{
-		"vulkan amd":        {"linux", true, "", amdVulkanSelection("0000:19:00.0", "0000:1a:00.0"), vulkan, "0000:19:00.0,0000:1a:00.0", false},
-		"switch on":         {"linux", true, "1", amdVulkanSelection("0000:19:00.0"), vulkan, "0000:19:00.0", false},
+		"vulkan amd":        {"linux", true, "", amdVulkanSelection("0000:0c:00.0", "0000:0d:00.0"), vulkan, "0000:0c:00.0,0000:0d:00.0", false},
+		"switch on":         {"linux", true, "1", amdVulkanSelection("0000:0c:00.0"), vulkan, "0000:0c:00.0", false},
 		"no selection":      {"linux", true, "", &launchRequest{}, vulkan, "", false},
 		"nil request":       {"linux", true, "", nil, vulkan, "", false},
 		"rocm":              {"linux", true, "", rocm, &backendInfo{Dialect: "rocm"}, "", false},
-		"gate off":          {"linux", false, "", amdVulkanSelection("0000:19:00.0"), vulkan, "", false},
-		"windows":           {"windows", true, "", amdVulkanSelection("0000:19:00.0"), vulkan, "", false},
-		"switch off":        {"linux", true, "0", amdVulkanSelection("0000:19:00.0"), vulkan, "", true},
-		"switch off (word)": {"linux", true, "off", amdVulkanSelection("0000:19:00.0"), vulkan, "", true},
+		"gate off":          {"linux", false, "", amdVulkanSelection("0000:0c:00.0"), vulkan, "", false},
+		"windows":           {"windows", true, "", amdVulkanSelection("0000:0c:00.0"), vulkan, "", false},
+		"switch off":        {"linux", true, "0", amdVulkanSelection("0000:0c:00.0"), vulkan, "", true},
+		"switch off (word)": {"linux", true, "off", amdVulkanSelection("0000:0c:00.0"), vulkan, "", true},
 	} {
 		got, note := amdComputeProfileAddresses(tc.goos, tc.gate, tc.sw, tc.req, tc.be)
 		if strings.Join(got, ",") != tc.want || (note != "") != tc.noted {
@@ -80,19 +80,19 @@ func markerSysfs(root string) amdprofile.Sysfs {
 
 func TestApplyAMDComputeProfileLogsAndHolds(t *testing.T) {
 	root := t.TempDir()
-	fakeAMDCard(t, root, "0000:19:00.0", "auto\n", amdProfilesDefault)
-	fakeAMDCard(t, root, "0000:1a:00.0", "manual\n", " 0 BOOTUP_DEFAULT :\n 5        COMPUTE*:\n")
+	fakeAMDCard(t, root, "0000:0c:00.0", "auto\n", amdProfilesDefault)
+	fakeAMDCard(t, root, "0000:0d:00.0", "manual\n", " 0 BOOTUP_DEFAULT :\n 5        COMPUTE*:\n")
 	s := markerSysfs(root)
 	var held []amdprofile.Card
 	var log bytes.Buffer
-	applyAMDComputeProfile(s, []string{"0000:19:00.0", "0000:1a:00.0"}, &log, func(c []amdprofile.Card) error { held = c; return nil })
-	if len(held) != 1 || held[0].Address != "0000:19:00.0" || held[0].PrevName != "BOOTUP_DEFAULT" {
+	applyAMDComputeProfile(s, []string{"0000:0c:00.0", "0000:0d:00.0"}, &log, func(c []amdprofile.Card) error { held = c; return nil })
+	if len(held) != 1 || held[0].Address != "0000:0c:00.0" || held[0].PrevName != "BOOTUP_DEFAULT" {
 		t.Fatalf("held %+v", held)
 	}
 	out := log.String()
 	for _, want := range []string{
-		"0000:19:00.0 set to COMPUTE (was BOOTUP_DEFAULT at level auto); restored to that when ggrun stops",
-		"0000:1a:00.0: COMPUTE is already active; left as is, and not restored by ggrun",
+		"0000:0c:00.0 set to COMPUTE (was BOOTUP_DEFAULT at level auto); restored to that when ggrun stops",
+		"0000:0d:00.0: COMPUTE is already active; left as is, and not restored by ggrun",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("log lacks %q:\n%s", want, out)
@@ -105,7 +105,7 @@ func TestApplyAMDComputeProfileNotWritableIsOneLine(t *testing.T) {
 		t.Skip("root ignores file modes")
 	}
 	root := t.TempDir()
-	for _, a := range []string{"0000:19:00.0", "0000:1a:00.0"} {
+	for _, a := range []string{"0000:0c:00.0", "0000:0d:00.0"} {
 		fakeAMDCard(t, root, a, "auto\n", amdProfilesDefault)
 		for _, f := range []string{amdprofile.LevelFile, amdprofile.ProfileFile} {
 			if err := os.Chmod(filepath.Join(root, a, f), 0o444); err != nil {
@@ -115,21 +115,21 @@ func TestApplyAMDComputeProfileNotWritableIsOneLine(t *testing.T) {
 	}
 	var log bytes.Buffer
 	called := false
-	applyAMDComputeProfile(amdprofile.Sysfs{Root: root}, []string{"0000:19:00.0", "0000:1a:00.0"}, &log, func([]amdprofile.Card) error { called = true; return nil })
+	applyAMDComputeProfile(amdprofile.Sysfs{Root: root}, []string{"0000:0c:00.0", "0000:0d:00.0"}, &log, func([]amdprofile.Card) error { called = true; return nil })
 	if called {
 		t.Fatal("guardian started with nothing held")
 	}
 	lines := strings.Split(strings.TrimSpace(log.String()), "\n")
-	if len(lines) != 1 || !strings.Contains(lines[0], "0000:19:00.0, 0000:1a:00.0") || !strings.Contains(lines[0], "udev rule") || !strings.Contains(lines[0], amdComputeProfileEnv+"=0") {
+	if len(lines) != 1 || !strings.Contains(lines[0], "0000:0c:00.0, 0000:0d:00.0") || !strings.Contains(lines[0], "udev rule") || !strings.Contains(lines[0], amdComputeProfileEnv+"=0") {
 		t.Fatalf("want one actionable line, got:\n%s", log.String())
 	}
 }
 
 func TestApplyAMDComputeProfileHoldFailureSaysNotKept(t *testing.T) {
 	root := t.TempDir()
-	fakeAMDCard(t, root, "0000:19:00.0", "auto\n", amdProfilesDefault)
+	fakeAMDCard(t, root, "0000:0c:00.0", "auto\n", amdProfilesDefault)
 	var log bytes.Buffer
-	applyAMDComputeProfile(markerSysfs(root), []string{"0000:19:00.0"}, &log, func([]amdprofile.Card) error { return errors.New("no guardian; the previous state was put back") })
+	applyAMDComputeProfile(markerSysfs(root), []string{"0000:0c:00.0"}, &log, func([]amdprofile.Card) error { return errors.New("no guardian; the previous state was put back") })
 	if out := log.String(); !strings.Contains(out, "not kept: no guardian") || strings.Contains(out, "set to COMPUTE") {
 		t.Fatalf("log:\n%s", out)
 	}

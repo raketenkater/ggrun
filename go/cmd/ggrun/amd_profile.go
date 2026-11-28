@@ -103,7 +103,7 @@ func applyAMDComputeProfile(s amdprofile.Sysfs, addresses []string, w io.Writer,
 		}
 	}
 	if len(locked) > 0 {
-		fmt.Fprintf(w, "[launch] AMD power profile: not changed on %s: its power files are not writable, so the Vulkan backend may run near the idle clock under a bursty load (CPU-expert MoE decode measured 25%% slower); allow it with the udev rule in docs/usage.md (AMD cards), or set %s=0\n",
+		fmt.Fprintf(w, "[launch] AMD power profile: not changed on %s: its power files are not writable, so the Vulkan backend may run near the idle clock under a bursty load such as CPU-expert MoE decode (one measured case decoded about a fifth slower); allow it with the udev rule in docs/usage.md (AMD cards), or set %s=0\n",
 			strings.Join(locked, ", "), amdComputeProfileEnv)
 	}
 	if len(held) == 0 {

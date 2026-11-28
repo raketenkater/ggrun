@@ -50,17 +50,27 @@ type Profile struct {
 	Active bool
 }
 
-// profileLine matches "  5        COMPUTE :", " 0 BOOTUP_DEFAULT*:" and
-// smu7's "  1 3D_FULL_SCREEN *:"; per-clock sub-lines ("   0(  GFXCLK) ...")
-// and the title line do not match.
-var profileLine = regexp.MustCompile(`^\s*(\d+)\s+([A-Z0-9][A-Z0-9_]*)\s*(\*?)\s*:`)
+// profileLine matches one profile per line: "  5        COMPUTE :" and
+// " 0 BOOTUP_DEFAULT*:" (vega10, vega20, navi10, sienna_cichlid, smu_v13_0_0,
+// smu_v14_0_2), smu7's "  1 3D_FULL_SCREEN *:", and the colon-less
+// " 5        COMPUTE" of renoir, vangogh and arcturus. Per-clock sub-lines
+// ("   0(  GFXCLK) ...") and title lines do not match.
+var profileLine = regexp.MustCompile(`^\s*(\d+)\s+([A-Z0-9_]*[A-Z][A-Z0-9_]*)\s*(\*?)\s*(?::|$)`)
+
+// profileCell is one entry of smu_v13_0_7's single header row:
+// "0 BOOTUP_DEFAULT* 1 3D_FULL_SCREEN  2 POWER_SAVING ...".
+var profileCell = regexp.MustCompile(`(?:^|\s)(\d+) ([A-Z0-9_]*[A-Z][A-Z0-9_]*)(\*?)`)
 
 // ParseProfiles reads the profile list. An unrecognised layout yields none.
 func ParseProfiles(text string) []Profile {
 	var out []Profile
+	var lines []string
 	sc := bufio.NewScanner(strings.NewReader(text))
 	for sc.Scan() {
-		m := profileLine.FindStringSubmatch(sc.Text())
+		lines = append(lines, sc.Text())
+	}
+	for _, line := range lines {
+		m := profileLine.FindStringSubmatch(line)
 		if m == nil {
 			continue
 		}
@@ -70,7 +80,22 @@ func ParseProfiles(text string) []Profile {
 		}
 		out = append(out, Profile{Index: n, Name: m[2], Active: m[3] == "*"})
 	}
-	return out
+	if len(out) > 0 {
+		return out
+	}
+	for _, line := range lines {
+		cells := profileCell.FindAllStringSubmatch(line, -1)
+		if len(cells) < 2 {
+			continue
+		}
+		for _, m := range cells {
+			if n, err := strconv.Atoi(m[1]); err == nil {
+				out = append(out, Profile{Index: n, Name: m[2], Active: m[3] == "*"})
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // Card is what ggrun changed on one card, and so what a restore writes back.
@@ -242,8 +267,8 @@ func (s Sysfs) apply(address string) Outcome {
 	if now, err := s.read(address); err == nil {
 		if a, ok := now.active(); !ok || a.Name != compute {
 			o.Note = "the card did not report COMPUTE active after the write"
-			if errs := s.Restore([]Card{card}); len(errs) > 0 {
-				o.Note += fmt.Sprintf("; restore: %v", errors.Join(errs...))
+			if errs := s.putBack(card); len(errs) > 0 {
+				o.Note += fmt.Sprintf("; putting back the previous state failed: %v", errors.Join(errs...))
 			} else {
 				o.Note += "; previous state put back"
 			}
@@ -272,14 +297,22 @@ func (s Sysfs) Restore(cards []Card) []error {
 		if a, ok := st.active(); !ok || a.Index != c.Compute || st.level != wantLevel {
 			continue
 		}
-		dir := s.dir(c.Address)
-		if err := s.write(filepath.Join(dir, ProfileFile), strconv.Itoa(c.PrevProfile)); err != nil {
-			errs = append(errs, fmt.Errorf("%s: restoring profile %s: %w", c.Address, c.PrevName, err))
-		}
-		if c.WroteManual {
-			if err := s.write(filepath.Join(dir, LevelFile), c.PrevLevel); err != nil {
-				errs = append(errs, fmt.Errorf("%s: restoring level %s: %w", c.Address, c.PrevLevel, err))
-			}
+		errs = append(errs, s.putBack(c)...)
+	}
+	return errs
+}
+
+// putBack writes the previous profile, then the previous level when ggrun
+// wrote manual, without checking the current state.
+func (s Sysfs) putBack(c Card) []error {
+	var errs []error
+	dir := s.dir(c.Address)
+	if err := s.write(filepath.Join(dir, ProfileFile), strconv.Itoa(c.PrevProfile)); err != nil {
+		errs = append(errs, fmt.Errorf("%s: restoring profile %s: %w", c.Address, c.PrevName, err))
+	}
+	if c.WroteManual {
+		if err := s.write(filepath.Join(dir, LevelFile), c.PrevLevel); err != nil {
+			errs = append(errs, fmt.Errorf("%s: restoring level %s: %w", c.Address, c.PrevLevel, err))
 		}
 	}
 	return errs
