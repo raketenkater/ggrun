@@ -115,9 +115,10 @@ func admissionRowsScope(be *backendInfo, caps *detect.Capabilities) string {
 
 // verifiedScopeKeyString is the verified-config key, the same at lookup and
 // save.
-func verifiedScopeKeyString(model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, opts placement.Options) string {
+func verifiedScopeKeyString(model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, opts placement.Options, powerProfile string) string {
 	key := placement.NewCalibrationScopeKey(model, caps, opts, nil)
 	key.AdmissionRows = admissionRowsScope(be, caps)
+	key.PowerProfile = powerProfile
 	return key.String() + "-plan" + planLogicVersion
 }
 

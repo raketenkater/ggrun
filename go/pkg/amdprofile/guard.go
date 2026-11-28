@@ -1,6 +1,7 @@
 package amdprofile
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,73 +9,435 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
+	"time"
 )
 
 // GuardCommand is the hidden subcommand that runs the restore guardian.
 const GuardCommand = "__amd-profile-restore"
 
-type guardSpec struct {
-	Root  string `json:"root"`
-	Cards []Card `json:"cards"`
+// The guardian is a second ggrun process that restores the cards when the
+// launch process ends, however that process alone ends (return, os.Exit, a
+// signal, a kill). It runs in a session of its own (a terminal's Ctrl+C or
+// hangup does not reach it), in "/", with no environment and no stderr, and
+// reads a pipe whose write end only the launch process holds (the pipe is
+// close-on-exec, so no backend inherits it). Each change is sent to it and
+// acknowledged before the first write to the card. EOF on the pipe is the
+// signal to restore.
+//
+// A journal file per card in the cache directory survives a kill of both
+// processes (a kill by name, a cgroup or OOM kill); the next launch repairs
+// such a card (Reconcile). The guardian appends what it could not restore, or
+// left because someone else changed it, to a report the next launch prints.
+
+const (
+	reportFile   = "restore-report.log"
+	readyByte    = 'R'
+	ackByte      = 'A'
+	guardTimeout = 5 * time.Second
+)
+
+type guardMessage struct {
+	Op   string `json:"op"` // intent, held, drop
+	Card Card   `json:"card"`
 }
 
-// heldPipes keeps the write end of every guardian's pipe open for the life of
-// this process: an unreferenced os.File would be closed by its finalizer.
-var heldPipes []*os.File
+type journalEntry struct {
+	Card     Card `json:"card"`
+	Holder   int  `json:"holder_pid"`
+	Guardian int  `json:"guardian_pid"`
+}
 
-// Hold hands the restore of cards to a guardian process: exe run with
-// GuardCommand in a session of its own (so a terminal's Ctrl+C or hangup does
-// not reach it), reading a pipe whose write end only this process holds. When
-// this process ends for any reason (return, os.Exit, a signal, a kill) the
-// pipe reaches EOF and the guardian restores. The pipe is close-on-exec, so no
-// other child inherits it. If the guardian cannot start, the cards are
-// restored at once and the error says so.
-func (s Sysfs) Hold(exe string, cards []Card) (*exec.Cmd, error) {
-	if len(cards) == 0 {
-		return nil, nil
+// GuardOptions start a guardian.
+type GuardOptions struct {
+	Exe        string   // the ggrun binary; on Linux /proc/self/exe
+	JournalDir string   // absolute; created if missing
+	Env        []string // the guardian's environment (tests); nil: none
+	// OnLost is called once if the guardian exits while the launch still runs;
+	// the cards are then restored at once and msg says how that went.
+	OnLost func(msg string)
+}
+
+// Guard is a running guardian; it implements Holder.
+type Guard struct {
+	sys     Sysfs
+	opts    GuardOptions
+	cmd     *exec.Cmd
+	w       *os.File
+	acks    chan byte
+	exited  chan struct{}
+	mu      sync.Mutex
+	cards   map[string]Card
+	release bool
+	lost    sync.Once
+}
+
+// live keeps every guardian's pipe referenced for the life of the process:
+// an unreferenced os.File would be closed by its finalizer.
+var (
+	liveMu sync.Mutex
+	live   []*Guard
+)
+
+// StartGuard starts a guardian and waits until it is ready.
+func StartGuard(s Sysfs, o GuardOptions) (*Guard, error) {
+	if !filepath.IsAbs(o.JournalDir) {
+		return nil, fmt.Errorf("journal directory %q is not absolute", o.JournalDir)
 	}
-	spec, err := json.Marshal(guardSpec{Root: s.Root, Cards: cards})
-	if err == nil {
-		var r, w *os.File
-		if r, w, err = os.Pipe(); err == nil {
-			cmd := exec.Command(exe, GuardCommand, string(spec))
-			cmd.Stdin, cmd.Stdout, cmd.Stderr = r, nil, os.Stderr
-			cmd.SysProcAttr = detachedAttr()
-			err = cmd.Start()
-			_ = r.Close()
-			if err == nil {
-				heldPipes = append(heldPipes, w)
-				return cmd, nil
+	if err := os.MkdirAll(o.JournalDir, 0o700); err != nil {
+		return nil, err
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	ar, aw, err := os.Pipe()
+	if err != nil {
+		_ = r.Close()
+		_ = w.Close()
+		return nil, err
+	}
+	cmd := exec.Command(o.Exe, GuardCommand, o.JournalDir)
+	cmd.Dir = "/"
+	cmd.Env = o.Env
+	if cmd.Env == nil {
+		cmd.Env = []string{}
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = r, aw, nil
+	cmd.SysProcAttr = detachedAttr()
+	err = cmd.Start()
+	_ = r.Close()
+	_ = aw.Close()
+	if err != nil {
+		_ = w.Close()
+		_ = ar.Close()
+		return nil, err
+	}
+	g := &Guard{sys: s, opts: o, cmd: cmd, w: w, acks: make(chan byte, 1), exited: make(chan struct{}), cards: map[string]Card{}}
+	go func() {
+		br := bufio.NewReader(ar)
+		for {
+			b, err := br.ReadByte()
+			if err != nil {
+				close(g.acks)
+				_ = ar.Close()
+				return
 			}
-			_ = w.Close()
+			g.acks <- b
+		}
+	}()
+	go func() {
+		_ = cmd.Wait()
+		close(g.exited)
+		g.mu.Lock()
+		released := g.release
+		g.mu.Unlock()
+		if !released {
+			g.lostGuardian()
+		}
+	}()
+	if err := g.await(readyByte); err != nil {
+		g.mu.Lock()
+		g.release = true
+		g.mu.Unlock()
+		_ = cmd.Process.Kill()
+		<-g.exited
+		_ = w.Close()
+		return nil, fmt.Errorf("the restore guardian did not get ready: %w", err)
+	}
+	liveMu.Lock()
+	live = append(live, g)
+	liveMu.Unlock()
+	return g, nil
+}
+
+func (g *Guard) await(want byte) error {
+	select {
+	case b, ok := <-g.acks:
+		if !ok {
+			return errors.New("it exited")
+		}
+		if b != want {
+			return fmt.Errorf("unexpected reply %q", b)
+		}
+		return nil
+	case <-time.After(guardTimeout):
+		return errors.New("no reply")
+	}
+}
+
+func (g *Guard) send(op string, c Card) error {
+	b, err := json.Marshal(guardMessage{Op: op, Card: c})
+	if err != nil {
+		return err
+	}
+	if _, err := g.w.Write(append(b, '\n')); err != nil {
+		return err
+	}
+	return g.await(ackByte)
+}
+
+func (g *Guard) journalPath(address string) string {
+	return filepath.Join(g.opts.JournalDir, address+".json")
+}
+
+func (g *Guard) journal(c Card) error {
+	b, err := json.Marshal(journalEntry{Card: c, Holder: os.Getpid(), Guardian: g.cmd.Process.Pid})
+	if err != nil {
+		return err
+	}
+	tmp := g.journalPath(c.Address) + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, g.journalPath(c.Address))
+}
+
+// Intent journals the change and hands it to the guardian before any write.
+func (g *Guard) Intent(c Card) error {
+	if !ValidAddress(c.Address) {
+		return fmt.Errorf("%q is not a PCI address", c.Address)
+	}
+	if err := g.journal(c); err != nil {
+		return fmt.Errorf("journal: %w", err)
+	}
+	if err := g.send("intent", c); err != nil {
+		_ = os.Remove(g.journalPath(c.Address))
+		return err
+	}
+	g.mu.Lock()
+	g.cards[c.Address] = c
+	g.mu.Unlock()
+	return nil
+}
+
+// Held records the observed result.
+func (g *Guard) Held(c Card) error {
+	g.mu.Lock()
+	g.cards[c.Address] = c
+	g.mu.Unlock()
+	jerr := g.journal(c)
+	if err := g.send("held", c); err != nil {
+		return err
+	}
+	return jerr
+}
+
+// Drop forgets a card that was put back at once.
+func (g *Guard) Drop(c Card) error {
+	if err := g.send("drop", c); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	delete(g.cards, c.Address)
+	g.mu.Unlock()
+	return os.Remove(g.journalPath(c.Address))
+}
+
+// Release ends the guardian now: it restores and exits, and Release waits
+// for that (bounded). Used before this process replaces itself with exec.
+func (g *Guard) Release(timeout time.Duration) error {
+	g.mu.Lock()
+	g.release = true
+	g.mu.Unlock()
+	_ = g.w.Close()
+	select {
+	case <-g.exited:
+		if code := g.cmd.ProcessState.ExitCode(); code != 0 {
+			return fmt.Errorf("the restore guardian exited with status %d", code)
+		}
+		return nil
+	case <-time.After(timeout):
+		return errors.New("the restore guardian did not finish in time")
+	}
+}
+
+// lostGuardian restores the cards itself when the guardian died early.
+func (g *Guard) lostGuardian() {
+	g.lost.Do(func() {
+		g.mu.Lock()
+		cards := make([]Card, 0, len(g.cards))
+		for _, c := range g.cards {
+			cards = append(cards, c)
+		}
+		g.mu.Unlock()
+		if len(cards) == 0 {
+			return
+		}
+		lines := restoreAndClear(g.sys, g.opts.JournalDir, cards)
+		msg := "the restore guardian exited early; the previous state was put back"
+		if len(lines) > 0 {
+			msg = "the restore guardian exited early: " + strings.Join(lines, "; ")
+		}
+		if g.opts.OnLost != nil {
+			g.opts.OnLost(msg)
+		}
+	})
+}
+
+// ReleaseAll releases every guardian of this process (bounded per guardian).
+func ReleaseAll(timeout time.Duration) []error {
+	liveMu.Lock()
+	gs := live
+	live = nil
+	liveMu.Unlock()
+	var errs []error
+	for _, g := range gs {
+		if err := g.Release(timeout); err != nil {
+			errs = append(errs, err)
 		}
 	}
-	if rerr := errors.Join(s.Restore(cards)...); rerr != nil {
-		return nil, fmt.Errorf("the restore guardian did not start (%v), and restoring at once failed: %v", err, rerr)
-	}
-	return nil, fmt.Errorf("the restore guardian did not start (%v); the previous state was put back", err)
+	return errs
 }
 
-// GuardMain is the guardian: it waits for EOF on stdin, then restores the
-// cards in args[0]. It stays silent on success, so nothing lands after the
-// shell prompt; a failure goes to stderr, written after the restore.
-func GuardMain(args []string, stdin io.Reader, stderr io.Writer) int {
+// restoreAndClear restores cards, removes the journal of each card it is done
+// with, and returns a line for each card it left or failed on.
+func restoreAndClear(s Sysfs, dir string, cards []Card) []string {
+	var lines []string
+	for _, r := range s.Restore(cards) {
+		switch {
+		case r.Err != nil:
+			lines = append(lines, fmt.Sprintf("%s: restore failed: %v", r.Address, r.Err))
+			continue
+		case r.Note != "":
+			lines = append(lines, fmt.Sprintf("%s: %s", r.Address, r.Note))
+		}
+		if ValidAddress(r.Address) {
+			_ = os.Remove(filepath.Join(dir, r.Address+".json"))
+		}
+	}
+	return lines
+}
+
+// GuardMain is the guardian. root is the sysfs root (a constant of the
+// caller, never taken from the command line); args is the journal
+// directory. It waits for EOF on stdin, then restores. It prints nothing;
+// what it could not restore goes to the report in the journal directory.
+func GuardMain(root string, args []string, stdin io.Reader, ack io.Writer) int {
 	signal.Ignore(syscall.SIGINT, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
-	if len(args) != 1 {
-		fmt.Fprintln(stderr, "ggrun "+GuardCommand+": internal command; takes one argument")
+	if f, ok := stdin.(*os.File); ok {
+		if fi, err := f.Stat(); err != nil || fi.Mode()&os.ModeCharDevice != 0 {
+			fmt.Fprintln(os.Stderr, "ggrun "+GuardCommand+": internal command of ggrun launch")
+			return 2
+		}
+	}
+	if len(args) != 1 || !filepath.IsAbs(args[0]) {
 		return 2
 	}
-	var spec guardSpec
-	if err := json.Unmarshal([]byte(args[0]), &spec); err != nil || spec.Root == "" {
-		fmt.Fprintf(stderr, "ggrun %s: bad argument: %v\n", GuardCommand, err)
+	dir := args[0]
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		return 2
 	}
-	_, _ = io.Copy(io.Discard, stdin)
-	errs := Sysfs{Root: spec.Root}.Restore(spec.Cards)
-	if len(errs) > 0 {
-		fmt.Fprintf(stderr, "[launch] AMD power profile restore failed: %v\n", errors.Join(errs...))
-		return 1
+	if _, err := ack.Write([]byte{readyByte}); err != nil {
+		return 2
 	}
-	return 0
+	cards := map[string]Card{}
+	var order []string
+	br := bufio.NewReader(stdin)
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			var m guardMessage
+			if json.Unmarshal(line, &m) == nil && ValidAddress(m.Card.Address) {
+				switch m.Op {
+				case "intent", "held":
+					if _, seen := cards[m.Card.Address]; !seen {
+						order = append(order, m.Card.Address)
+					}
+					cards[m.Card.Address] = m.Card
+				case "drop":
+					delete(cards, m.Card.Address)
+				}
+			}
+			_, _ = ack.Write([]byte{ackByte})
+		}
+		if err != nil {
+			break
+		}
+	}
+	var list []Card
+	seen := map[string]bool{}
+	for _, a := range order {
+		if c, ok := cards[a]; ok && !seen[a] {
+			seen[a] = true
+			list = append(list, c)
+		}
+	}
+	lines := restoreAndClear(Sysfs{Root: root}, dir, list)
+	if len(lines) == 0 {
+		return 0
+	}
+	appendReport(dir, lines)
+	return 1
+}
+
+func appendReport(dir string, lines []string) {
+	f, err := os.OpenFile(filepath.Join(dir, reportFile), os.O_WRONLY|os.O_CREATE|os.O_APPEND|oNoFollow, 0o600)
+	if err != nil {
+		return
+	}
+	stamp := time.Now().Format(time.RFC3339)
+	for _, l := range lines {
+		_, _ = fmt.Fprintf(f, "%s %s\n", stamp, l)
+	}
+	_ = f.Close()
+}
+
+// ReadReport returns what earlier guardians could not restore, and clears it.
+func ReadReport(dir string) []string {
+	path := filepath.Join(dir, reportFile)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	_ = os.Remove(path)
+	var out []string
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if l != "" {
+			out = append(out, l)
+		}
+	}
+	if n := len(out); n > 20 {
+		out = append(out[n-20:], fmt.Sprintf("(%d earlier lines dropped)", n-20))
+	}
+	return out
+}
+
+// Reconcile repairs cards whose journal outlived both its launch process and
+// its guardian (a kill of both): each is restored when it still shows what
+// was set, and its journal removed. A journal whose guardian or launch still
+// runs is left alone. It returns one line per card it handled.
+func Reconcile(s Sysfs, dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var lines []string
+	for _, e := range entries {
+		name := e.Name()
+		address := strings.TrimSuffix(name, ".json")
+		if !strings.HasSuffix(name, ".json") || !ValidAddress(address) || !e.Type().IsRegular() {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		var j journalEntry
+		if json.Unmarshal(b, &j) != nil || j.Card.Address != address {
+			continue
+		}
+		if processRuns(j.Guardian, GuardCommand) || processRuns(j.Holder, "ggrun") {
+			continue
+		}
+		if res := restoreAndClear(s, dir, []Card{j.Card}); len(res) > 0 {
+			lines = append(lines, "a previous launch ended without restoring its power profile: "+strings.Join(res, "; "))
+		} else {
+			lines = append(lines, fmt.Sprintf("%s: a previous launch ended without restoring its power profile; put back %s at level %s", address, j.Card.PrevName, j.Card.PrevLevel))
+		}
+	}
+	return lines
 }

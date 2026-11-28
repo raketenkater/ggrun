@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +25,8 @@ func amdVulkanSelection(addresses ...string) *launchRequest {
 
 // Invariant: only a Vulkan launch on selected amdgpu cards, under the
 // experimental gate on Linux, reaches the sysfs files; NVIDIA (no AMD
-// selection), CPU-only, ROCm, Windows and the off switch never do.
+// selection), CPU-only, ROCm, Windows and the off switch never do. An
+// unknown switch value is off.
 func TestAMDComputeProfileGate(t *testing.T) {
 	vulkan := &backendInfo{Dialect: "vulkan"}
 	rocm := amdVulkanSelection("0000:0c:00.0")
@@ -37,7 +41,7 @@ func TestAMDComputeProfileGate(t *testing.T) {
 		noted bool
 	}{
 		"vulkan amd":        {"linux", true, "", amdVulkanSelection("0000:0c:00.0", "0000:0d:00.0"), vulkan, "0000:0c:00.0,0000:0d:00.0", false},
-		"switch on":         {"linux", true, "1", amdVulkanSelection("0000:0c:00.0"), vulkan, "0000:0c:00.0", false},
+		"switch on":         {"linux", true, "yes", amdVulkanSelection("0000:0c:00.0"), vulkan, "0000:0c:00.0", false},
 		"no selection":      {"linux", true, "", &launchRequest{}, vulkan, "", false},
 		"nil request":       {"linux", true, "", nil, vulkan, "", false},
 		"rocm":              {"linux", true, "", rocm, &backendInfo{Dialect: "rocm"}, "", false},
@@ -45,6 +49,8 @@ func TestAMDComputeProfileGate(t *testing.T) {
 		"windows":           {"windows", true, "", amdVulkanSelection("0000:0c:00.0"), vulkan, "", false},
 		"switch off":        {"linux", true, "0", amdVulkanSelection("0000:0c:00.0"), vulkan, "", true},
 		"switch off (word)": {"linux", true, "off", amdVulkanSelection("0000:0c:00.0"), vulkan, "", true},
+		"switch unknown":    {"linux", true, "disabled", amdVulkanSelection("0000:0c:00.0"), vulkan, "", true},
+		"bad address":       {"linux", true, "", amdVulkanSelection("../../etc"), vulkan, "", false},
 	} {
 		got, note := amdComputeProfileAddresses(tc.goos, tc.gate, tc.sw, tc.req, tc.be)
 		if strings.Join(got, ",") != tc.want || (note != "") != tc.noted {
@@ -66,41 +72,86 @@ func fakeAMDCard(t *testing.T, root, address, level, profiles string) {
 	}
 }
 
-const amdProfilesDefault = " 0 BOOTUP_DEFAULT*:\n 1 3D_FULL_SCREEN :\n 5        COMPUTE :\n 6         CUSTOM :\n"
+const (
+	amdProfilesDefault = " 0 BOOTUP_DEFAULT*:\n 1 3D_FULL_SCREEN :\n 5        COMPUTE :\n 6         CUSTOM :\n"
+	amdProfilesCompute = " 0 BOOTUP_DEFAULT :\n 5        COMPUTE*:\n"
+)
 
 // markerSysfs writes like the kernel for COMPUTE: the marker moves to it.
 func markerSysfs(root string) amdprofile.Sysfs {
 	return amdprofile.Sysfs{Root: root, Write: func(path, value string) error {
 		if filepath.Base(path) == amdprofile.ProfileFile && value == "5" {
-			return os.WriteFile(path, []byte(" 0 BOOTUP_DEFAULT :\n 5        COMPUTE*:\n"), 0o644)
+			return os.WriteFile(path, []byte(amdProfilesCompute), 0o644)
 		}
 		return os.WriteFile(path, []byte(value), 0o644)
 	}}
 }
 
-func TestApplyAMDComputeProfileLogsAndHolds(t *testing.T) {
+type fakeAMDHolder struct{ intents, helds int }
+
+func (f *fakeAMDHolder) Intent(amdprofile.Card) error { f.intents++; return nil }
+func (f *fakeAMDHolder) Held(amdprofile.Card) error   { f.helds++; return nil }
+func (f *fakeAMDHolder) Drop(amdprofile.Card) error   { return nil }
+
+// The selection-time plan only reads, and names the cards that will run
+// COMPUTE as the calibration scope component.
+func TestAMDComputeProfilePlanReadsOnly(t *testing.T) {
 	root := t.TempDir()
 	fakeAMDCard(t, root, "0000:0c:00.0", "auto\n", amdProfilesDefault)
-	fakeAMDCard(t, root, "0000:0d:00.0", "manual\n", " 0 BOOTUP_DEFAULT :\n 5        COMPUTE*:\n")
-	s := markerSysfs(root)
-	var held []amdprofile.Card
+	fakeAMDCard(t, root, "0000:0d:00.0", "manual\n", amdProfilesCompute)
+	sys := amdprofile.Sysfs{Root: root, Write: func(path, value string) error {
+		t.Fatalf("the plan wrote %s=%s", path, value)
+		return nil
+	}}
+	started := false
+	p := newAMDProfilePlan(sys, []string{"0000:0d:00.0", "0000:0c:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string) (amdprofile.Holder, error) {
+		started = true
+		return nil, errors.New("unused")
+	})
+	if started || p.scope != "compute:0000:0c:00.0,0000:0d:00.0" {
+		t.Fatalf("scope %q started %v", p.scope, started)
+	}
+	req := &launchRequest{amdProfile: p}
+	if amdPowerProfileScope(req) != p.scope || amdPowerProfileScope(&launchRequest{}) != "" {
+		t.Fatal("scope component")
+	}
+}
+
+// The start-time step acts once per launch, however often the backend
+// starts (calibration candidates, recovery restarts), and logs the set,
+// the restore and the manual undo.
+func TestEnsureAMDComputeProfileOncePerLaunch(t *testing.T) {
+	root := t.TempDir()
+	fakeAMDCard(t, root, "0000:0c:00.0", "auto\n", amdProfilesDefault)
+	fakeAMDCard(t, root, "0000:0d:00.0", "manual\n", amdProfilesCompute)
+	holder := &fakeAMDHolder{}
+	starts := 0
+	p := newAMDProfilePlan(markerSysfs(root), []string{"0000:0c:00.0", "0000:0d:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string) (amdprofile.Holder, error) {
+		starts++
+		return holder, nil
+	})
+	req := &launchRequest{amdProfile: p}
 	var log bytes.Buffer
-	applyAMDComputeProfile(s, []string{"0000:0c:00.0", "0000:0d:00.0"}, &log, func(c []amdprofile.Card) error { held = c; return nil })
-	if len(held) != 1 || held[0].Address != "0000:0c:00.0" || held[0].PrevName != "BOOTUP_DEFAULT" {
-		t.Fatalf("held %+v", held)
+	for i := 0; i < 3; i++ {
+		ensureAMDComputeProfile(req, &log)
+	}
+	if starts != 1 || holder.intents != 1 || holder.helds != 1 {
+		t.Fatalf("starts %d intents %d helds %d", starts, holder.intents, holder.helds)
 	}
 	out := log.String()
 	for _, want := range []string{
-		"0000:0c:00.0 set to COMPUTE (was BOOTUP_DEFAULT at level auto); restored to that when ggrun stops",
+		"0000:0c:00.0 set to COMPUTE (was BOOTUP_DEFAULT at level auto); restored when ggrun stops; by hand, as root: echo 0 > " + filepath.Join(root, "0000:0c:00.0", amdprofile.ProfileFile),
 		"0000:0d:00.0: COMPUTE is already active; left as is, and not restored by ggrun",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("log lacks %q:\n%s", want, out)
 		}
 	}
+	ensureAMDComputeProfile(&launchRequest{}, &log) // no plan: nothing
+	ensureAMDComputeProfile(nil, &log)
 }
 
-func TestApplyAMDComputeProfileNotWritableIsOneLine(t *testing.T) {
+func TestAMDComputeProfileNotWritableIsOneNeutralLine(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores file modes")
 	}
@@ -113,45 +164,119 @@ func TestApplyAMDComputeProfileNotWritableIsOneLine(t *testing.T) {
 			}
 		}
 	}
+	started := false
+	p := newAMDProfilePlan(amdprofile.Sysfs{Root: root}, []string{"0000:0c:00.0", "0000:0d:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string) (amdprofile.Holder, error) {
+		started = true
+		return &fakeAMDHolder{}, nil
+	})
+	if p.scope != "" {
+		t.Fatalf("scope %q for cards that keep their profile", p.scope)
+	}
 	var log bytes.Buffer
-	called := false
-	applyAMDComputeProfile(amdprofile.Sysfs{Root: root}, []string{"0000:0c:00.0", "0000:0d:00.0"}, &log, func([]amdprofile.Card) error { called = true; return nil })
-	if called {
-		t.Fatal("guardian started with nothing held")
+	p.apply(&log)
+	if started {
+		t.Fatal("guardian started with nothing to change")
 	}
 	lines := strings.Split(strings.TrimSpace(log.String()), "\n")
-	if len(lines) != 1 || !strings.Contains(lines[0], "0000:0c:00.0, 0000:0d:00.0") || !strings.Contains(lines[0], "udev rule") || !strings.Contains(lines[0], amdComputeProfileEnv+"=0") {
-		t.Fatalf("want one actionable line, got:\n%s", log.String())
+	if len(lines) != 1 || !strings.Contains(lines[0], "0000:0c:00.0, 0000:0d:00.0") || !strings.Contains(lines[0], "docs/usage.md") ||
+		!strings.Contains(lines[0], amdComputeProfileEnv+"=0") || strings.Contains(lines[0], "slower") {
+		t.Fatalf("want one neutral actionable line, got:\n%s", log.String())
 	}
 }
 
-func TestApplyAMDComputeProfileHoldFailureSaysNotKept(t *testing.T) {
+func TestAMDComputeProfileGuardFailureChangesNothing(t *testing.T) {
 	root := t.TempDir()
 	fakeAMDCard(t, root, "0000:0c:00.0", "auto\n", amdProfilesDefault)
+	sys := markerSysfs(root)
+	inner := sys.Write
+	writes := 0
+	sys.Write = func(path, value string) error { writes++; return inner(path, value) }
+	p := newAMDProfilePlan(sys, []string{"0000:0c:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string) (amdprofile.Holder, error) {
+		return nil, errors.New("exec failed")
+	})
 	var log bytes.Buffer
-	applyAMDComputeProfile(markerSysfs(root), []string{"0000:0c:00.0"}, &log, func([]amdprofile.Card) error { return errors.New("no guardian; the previous state was put back") })
-	if out := log.String(); !strings.Contains(out, "not kept: no guardian") || strings.Contains(out, "set to COMPUTE") {
-		t.Fatalf("log:\n%s", out)
+	p.apply(&log)
+	out := log.String()
+	if writes != 0 || !strings.Contains(out, "not changed on 0000:0c:00.0: the restore guardian did not start (exec failed)") ||
+		!strings.Contains(out, "keyed as COMPUTE") {
+		t.Fatalf("writes %d log:\n%s", writes, out)
 	}
 }
 
-// Invariant: cmdLaunch has one call, after the AMD selection is resolved (it
-// needs the dialect and the addresses) and before any backend starts.
-func TestAMDComputeProfileSingleLaunchCallSite(t *testing.T) {
-	src, err := os.ReadFile("main.go")
+// Invariant: the write step has one call, the first statement of the
+// production backend start (after planning and admission, so a refused launch
+// never reaches it); the read-only plan has one call, in cmdLaunch; and every
+// exec relaunch releases the guardian first.
+func TestAMDComputeProfileCallSites(t *testing.T) {
+	fset := token.NewFileSet()
+	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := string(src)
-	if n := strings.Count(s, "holdAMDComputeProfile("); n != 1 {
-		t.Fatalf("%d call sites, want 1", n)
+	callers := map[string][]string{}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, f, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					if id, ok := call.Fun.(*ast.Ident); ok {
+						callers[id.Name] = append(callers[id.Name], fn.Name.Name)
+					}
+				}
+				return true
+			})
+			if fn.Name.Name == "startLaunchProcess" {
+				first, ok := fn.Body.List[0].(*ast.ExprStmt)
+				var call *ast.CallExpr
+				if ok {
+					call, _ = first.X.(*ast.CallExpr)
+				}
+				id, _ := func() (*ast.Ident, bool) {
+					if call == nil {
+						return nil, false
+					}
+					i, ok := call.Fun.(*ast.Ident)
+					return i, ok
+				}()
+				if id == nil || id.Name != "ensureAMDComputeProfile" {
+					t.Fatal("ensureAMDComputeProfile is not the first statement of startLaunchProcess")
+				}
+			}
+			if strings.HasPrefix(fn.Name.Name, "relaunch") {
+				released := false
+				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok {
+						return true
+					}
+					if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "releaseAMDComputeProfile" {
+						released = true
+					}
+					if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Exec" && !released {
+						t.Fatalf("%s execs without releasing the AMD power profile guardian", fn.Name.Name)
+					}
+					return true
+				})
+			}
+		}
 	}
-	launch := s[strings.Index(s, "func cmdLaunch("):]
-	launch = launch[:strings.Index(launch, "\nfunc ")]
-	call := strings.Index(launch, "holdAMDComputeProfile(")
-	sel := strings.Index(launch, "applyVendorSelection(")
-	start := strings.Index(launch, "startLaunchWithCUDAOOMRecoveryState(")
-	if call < 0 || sel < 0 || start < 0 || !(sel < call && call < start) {
-		t.Fatalf("order: selection %d, call %d, first start %d", sel, call, start)
+	if got := strings.Join(callers["ensureAMDComputeProfile"], ","); got != "startLaunchProcess" {
+		t.Fatalf("ensureAMDComputeProfile called from %q", got)
+	}
+	if got := callers["startLaunchProcess"]; len(got) != 1 {
+		t.Fatalf("startLaunchProcess called from %v", got)
+	}
+	if got := strings.Join(callers["planAMDComputeProfile"], ","); got != "cmdLaunch" {
+		t.Fatalf("planAMDComputeProfile called from %q", got)
 	}
 }

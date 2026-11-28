@@ -74,34 +74,57 @@ selects an AMD card on a host with GPUs of more than one vendor.
 
 **Power profile on Vulkan.** Under ROCm the amdgpu driver switches a card to its
 COMPUTE power profile while a compute process runs. Under Vulkan nothing does, and a
-bursty load, such as a mixture-of-experts model with experts on the CPU, then runs
+bursty load, such as a mixture-of-experts model with experts on the CPU, can then run
 near the idle clock (one measured case: 12.8 tok/s instead of 16.2 tok/s). When a
-launch runs a Vulkan backend on selected amdgpu cards, ggrun therefore sets COMPUTE
-on each of them (`power_dpm_force_performance_level` to `manual` where the driver
-requires it, then the COMPUTE entry of `pp_power_profile_mode`) and puts the previous
-profile and level back when ggrun stops, however it stops. The launch log names what
-was set and what will be restored.
+`ggrun launch` (or a TUI launch) runs a Vulkan backend on selected amdgpu cards, ggrun
+sets COMPUTE on each of them at the first backend start, after planning and memory
+admission: `power_dpm_force_performance_level` to `manual` where the driver requires
+it, then the COMPUTE entry of `pp_power_profile_mode`. A launch refused before that
+point changes nothing. The launch log names what was set, what will be restored, and
+the command that undoes it by hand. Calibration results are kept apart for launches
+with and without COMPUTE. Dry runs, probes and other commands never change a card.
 
 A card is left as it is when its profile list is missing or unreadable, COMPUTE is
 already active, a CUSTOM profile is active, or the performance level is anything
 other than `auto`: those are someone else's settings, and ggrun does not restore
-them away. ROCm launches, NVIDIA cards and
-unselected cards are never touched. Two ggrun launches on one card: the first sets
-COMPUTE and restores it when it stops, even if the second still runs.
+them away. ROCm launches, NVIDIA cards and unselected cards are never touched.
 
-The two files are root-only on a stock system. ggrun never calls sudo; without write
-access it changes nothing and prints one line. To allow it for members of the
-`render` group, install this rule as `/etc/udev/rules.d/70-amdgpu-power-profile.rules`:
+**Restore.** A second `ggrun` process (the restore guardian, visible in `ps` for the
+life of the launch) puts the previous profile and level back when the launch process
+ends: on a normal stop, an error, Ctrl+C, or a kill of the launch process alone. When
+ggrun restarts itself (after a backend update or a re-plan), the guardian restores
+first and the new process sets the profile again. When both processes are killed at
+once (a kill by name such as `killall -9 ggrun`, a cgroup or out-of-memory kill), the
+card keeps COMPUTE until the next `ggrun launch`, which repairs it from a journal in
+the cache directory; or undo it by hand with the command from the launch log. Two
+launches on one card: the first sets COMPUTE and restores it when it stops, even if
+the second still runs.
+
+**Permissions.** The two files are root-only on a stock system. ggrun never calls
+sudo; without write access it changes nothing and prints one line. To let members of
+a group change them for one card, install a rule such as this as
+`/etc/udev/rules.d/70-amdgpu-power-profile.rules`, with your card's PCI address and a
+group that exists on your system (`render` on many distributions):
 
 ```
-ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ATTRS{vendor}=="0x1002", RUN+="/bin/sh -c 'd=/sys%p/device; for f in power_dpm_force_performance_level pp_power_profile_mode; do [ -e $d/$f ] && chgrp render $d/$f && chmod g+w $d/$f; done'"
+ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ENV{DEVTYPE}=="drm_minor", KERNELS=="0000:0c:00.0", RUN+="/bin/sh -c 'd=/sys%p/device; for f in power_dpm_force_performance_level pp_power_profile_mode; do [ -e $d/$f ] && chgrp render $d/$f && chmod g+w $d/$f; done'"
 ```
 
-Then apply it with `sudo udevadm control --reload && sudo udevadm trigger --action=add --subsystem-match=drm`
-(or reboot), and make sure your user is in `render` (`groups`). Any member of the group
-can then change the card's power settings.
+It takes effect at the next boot. For the current boot, run the same two commands once:
 
-Turn it off with `GGRUN_AMD_COMPUTE_PROFILE=0`.
+```
+a=0000:0c:00.0
+for f in power_dpm_force_performance_level pp_power_profile_mode; do sudo chgrp render /sys/bus/pci/devices/$a/$f && sudo chmod g+w /sys/bus/pci/devices/$a/$f; done
+```
+
+What this grants: every member of the group can set that card's performance level
+(including `high` or `profile_peak`, which hold the clocks at their maximum, with more
+power and heat, which matters on a card with weak cooling) and its power profile,
+including the parameters of the CUSTOM profile. Make sure your user is in the group
+(`groups`).
+
+Turn it off with `GGRUN_AMD_COMPUTE_PROFILE=0` (any value other than `1`, `on`,
+`true` or `yes` also turns it off).
 
 ## Contained memory probes
 

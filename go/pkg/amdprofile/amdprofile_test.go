@@ -1,6 +1,8 @@
 package amdprofile
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -206,18 +208,18 @@ func TestApplyPowerplaySetsManualThenComputeAndRestores(t *testing.T) {
 	h := newFakeHost(t)
 	c := h.add(t, addrA, 0, "auto")
 	s := h.sysfs()
-	out := s.Apply([]string{addrA})
+	out := s.Apply([]string{addrA}, &recHolder{})
 	if len(out) != 1 || !out[0].Set {
 		t.Fatalf("outcome %+v", out)
 	}
 	if c.level != "manual" || c.active != 5 {
 		t.Fatalf("card at %s/%d, want manual/COMPUTE", c.level, c.active)
 	}
-	want := Card{Address: addrA, PrevLevel: "auto", PrevProfile: 0, PrevName: "BOOTUP_DEFAULT", Compute: 5, WroteManual: true}
+	want := Card{Address: addrA, PrevLevel: "auto", PrevProfile: 0, PrevName: "BOOTUP_DEFAULT", Compute: 5, WroteManual: true, PostLevel: "manual", PostProfile: 5}
 	if out[0].Card != want {
 		t.Fatalf("card %+v, want %+v", out[0].Card, want)
 	}
-	if errs := s.Restore([]Card{out[0].Card}); len(errs) > 0 {
+	if errs := restoreErrs(s.Restore([]Card{out[0].Card})); len(errs) > 0 {
 		t.Fatal(errs)
 	}
 	if c.level != "auto" || c.active != 0 {
@@ -234,11 +236,11 @@ func TestApplySwsmuNeedsNoManual(t *testing.T) {
 	c := h.add(t, addrA, 0, "auto")
 	c.powerplay = false
 	s := h.sysfs()
-	out := s.Apply([]string{addrA})
+	out := s.Apply([]string{addrA}, &recHolder{})
 	if !out[0].Set || out[0].Card.WroteManual || c.level != "auto" || c.active != 5 {
 		t.Fatalf("outcome %+v, card %s/%d", out[0], c.level, c.active)
 	}
-	if errs := s.Restore([]Card{out[0].Card}); len(errs) > 0 || c.active != 0 || c.level != "auto" {
+	if errs := restoreErrs(s.Restore([]Card{out[0].Card})); len(errs) > 0 || c.active != 0 || c.level != "auto" {
 		t.Fatalf("restore %v, card %s/%d", errs, c.level, c.active)
 	}
 	for _, w := range c.writes {
@@ -261,7 +263,7 @@ func TestApplyNotWritableChangesNothing(t *testing.T) {
 	}
 	// The real writer: a permission refusal must come before any write.
 	s := Sysfs{Root: h.root}
-	out := s.Apply([]string{addrA})
+	out := s.Apply([]string{addrA}, &recHolder{})
 	if out[0].Set || !out[0].NotWritable {
 		t.Fatalf("outcome %+v", out[0])
 	}
@@ -288,7 +290,7 @@ func TestApplyLeavesCardsAlone(t *testing.T) {
 		h := newFakeHost(t)
 		c := newFakeCard(t, h.root, addrA, tc.names, tc.active, tc.level)
 		h.cards[addrA] = c
-		out := h.sysfs().Apply([]string{addrA})
+		out := h.sysfs().Apply([]string{addrA}, &recHolder{})
 		if out[0].Set || out[0].NotWritable || !strings.Contains(out[0].Note, tc.note) {
 			t.Fatalf("%s: outcome %+v", name, out[0])
 		}
@@ -297,7 +299,7 @@ func TestApplyLeavesCardsAlone(t *testing.T) {
 		}
 	}
 	h := newFakeHost(t)
-	if out := h.sysfs().Apply([]string{addrA}); out[0].Set || !strings.Contains(out[0].Note, "no power profile files") {
+	if out := h.sysfs().Apply([]string{addrA}, &recHolder{}); out[0].Set || !strings.Contains(out[0].Note, "no power profile files") {
 		t.Fatalf("missing files: %+v", out[0])
 	}
 }
@@ -306,7 +308,7 @@ func TestApplyFailedSecondWritePutsLevelBack(t *testing.T) {
 	h := newFakeHost(t)
 	c := h.add(t, addrA, 0, "auto")
 	c.failProfile = 2 // the write at auto and the one at manual
-	out := h.sysfs().Apply([]string{addrA})
+	out := h.sysfs().Apply([]string{addrA}, &recHolder{})
 	if out[0].Set {
 		t.Fatalf("outcome %+v", out[0])
 	}
@@ -324,7 +326,7 @@ func TestApplyUnconfirmedWritePutsLevelBack(t *testing.T) {
 	h := newFakeHost(t)
 	c := h.add(t, addrA, 0, "auto")
 	c.stuck = true
-	out := h.sysfs().Apply([]string{addrA})
+	out := h.sysfs().Apply([]string{addrA}, &recHolder{})
 	if out[0].Set || !strings.Contains(out[0].Note, "previous state put back") {
 		t.Fatalf("outcome %+v", out[0])
 	}
@@ -349,8 +351,8 @@ func TestApplyFailedLevelPutBackIsReported(t *testing.T) {
 		}
 		return inner(path, value)
 	}
-	out := s.Apply([]string{addrA})
-	if out[0].Set || !strings.Contains(out[0].Note, "stays at level manual") {
+	out := s.Apply([]string{addrA}, &recHolder{})
+	if out[0].Set || !strings.Contains(out[0].Note, "guardian retries") {
 		t.Fatalf("outcome %+v", out[0])
 	}
 }
@@ -360,7 +362,7 @@ func TestApplyTwoCardsIndependently(t *testing.T) {
 	a := h.add(t, addrA, 0, "auto")
 	b := h.add(t, addrB, 5, "manual") // already COMPUTE
 	s := h.sysfs()
-	out := s.Apply([]string{addrA, addrB})
+	out := s.Apply([]string{addrA, addrB}, &recHolder{})
 	if !out[0].Set || out[1].Set {
 		t.Fatalf("outcomes %+v", out)
 	}
@@ -370,7 +372,7 @@ func TestApplyTwoCardsIndependently(t *testing.T) {
 			held = append(held, o.Card)
 		}
 	}
-	if errs := s.Restore(held); len(errs) > 0 {
+	if errs := restoreErrs(s.Restore(held)); len(errs) > 0 {
 		t.Fatal(errs)
 	}
 	if a.level != "auto" || a.active != 0 {
@@ -385,13 +387,13 @@ func TestRestoreLeavesACardChangedSince(t *testing.T) {
 	h := newFakeHost(t)
 	c := h.add(t, addrA, 0, "auto")
 	s := h.sysfs()
-	out := s.Apply([]string{addrA})
+	out := s.Apply([]string{addrA}, &recHolder{})
 	if !out[0].Set {
 		t.Fatal(out[0])
 	}
 	_ = c.write(ProfileFile, "1") // the user picks another profile meanwhile
 	n := len(c.writes)
-	if errs := s.Restore([]Card{out[0].Card}); len(errs) > 0 || len(c.writes) != n {
+	if errs := restoreErrs(s.Restore([]Card{out[0].Card})); len(errs) > 0 || len(c.writes) != n {
 		t.Fatalf("restore %v wrote %v", errs, c.writes[n:])
 	}
 }
@@ -400,9 +402,9 @@ func TestRestoreLevelEvenWhenProfileRestoreFails(t *testing.T) {
 	h := newFakeHost(t)
 	c := h.add(t, addrA, 0, "auto")
 	s := h.sysfs()
-	out := s.Apply([]string{addrA})
+	out := s.Apply([]string{addrA}, &recHolder{})
 	c.failProfile = 1
-	if errs := s.Restore([]Card{out[0].Card}); len(errs) != 1 {
+	if errs := restoreErrs(s.Restore([]Card{out[0].Card})); len(errs) != 1 {
 		t.Fatalf("errors %v", errs)
 	}
 	if c.level != "auto" {
@@ -410,14 +412,172 @@ func TestRestoreLevelEvenWhenProfileRestoreFails(t *testing.T) {
 	}
 }
 
-// The guardian restores when its stdin reaches EOF, with the real writer.
+func restoreErrs(rs []RestoreResult) []error {
+	var errs []error
+	for _, r := range rs {
+		if r.Err != nil {
+			errs = append(errs, r.Err)
+		}
+	}
+	return errs
+}
+
+// recHolder records the holder calls, and the card writes made before each.
+type recHolder struct {
+	card      *fakeCard
+	ops       []string
+	failIntnt bool
+}
+
+func (r *recHolder) note(op string) {
+	n := 0
+	if r.card != nil {
+		n = len(r.card.writes)
+	}
+	r.ops = append(r.ops, op+"@"+strconv.Itoa(n))
+}
+
+func (r *recHolder) Intent(Card) error {
+	r.note("intent")
+	if r.failIntnt {
+		return errors.New("guardian gone")
+	}
+	return nil
+}
+func (r *recHolder) Held(Card) error { r.note("held"); return nil }
+func (r *recHolder) Drop(Card) error { r.note("drop"); return nil }
+
+// F6: the holder hears of a change before the first write and of its
+// result after the last; a refused intent writes nothing.
+func TestApplyAnnouncesBeforeWriting(t *testing.T) {
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 0, "auto")
+	rec := &recHolder{card: c}
+	out := h.sysfs().Apply([]string{addrA}, rec)
+	if !out[0].Set || strings.Join(rec.ops, " ") != "intent@0 held@3" {
+		t.Fatalf("outcome %+v ops %v writes %v", out[0], rec.ops, c.writes)
+	}
+	// F7: the observed post-state is recorded.
+	if out[0].Card.PostLevel != "manual" || out[0].Card.PostProfile != 5 {
+		t.Fatalf("post state %+v", out[0].Card)
+	}
+
+	h = newFakeHost(t)
+	c = h.add(t, addrA, 0, "auto")
+	rec = &recHolder{card: c, failIntnt: true}
+	out = h.sysfs().Apply([]string{addrA}, rec)
+	if out[0].Set || len(c.writes) != 0 || !strings.Contains(out[0].Note, "did not take") {
+		t.Fatalf("outcome %+v writes %v", out[0], c.writes)
+	}
+
+	h = newFakeHost(t)
+	c = h.add(t, addrA, 0, "auto")
+	c.failProfile = 2
+	rec = &recHolder{card: c}
+	_ = h.sysfs().Apply([]string{addrA}, rec)
+	if got := strings.Join(rec.ops, " "); !strings.HasPrefix(got, "intent@0 drop@") {
+		t.Fatalf("ops %v", got)
+	}
+}
+
+// F7: a kernel that moves the level along with the profile write.
+func TestRestorePutsBackALevelTheKernelChanged(t *testing.T) {
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 0, "auto")
+	c.powerplay = false
+	s := h.sysfs()
+	inner := s.Write
+	s.Write = func(path, value string) error {
+		err := inner(path, value)
+		if err == nil && filepath.Base(path) == ProfileFile && value == "5" {
+			c.level = "manual"
+			c.render()
+		}
+		return err
+	}
+	out := s.Apply([]string{addrA}, &recHolder{})
+	if !out[0].Set || out[0].Card.WroteManual || out[0].Card.PostLevel != "manual" {
+		t.Fatalf("outcome %+v", out[0])
+	}
+	if errs := restoreErrs(s.Restore([]Card{out[0].Card})); len(errs) > 0 || c.level != "auto" || c.active != 0 {
+		t.Fatalf("restore %v, card %s/%d", errs, c.level, c.active)
+	}
+}
+
+// A change only announced (the holder died during the writes) is put back
+// from every state those writes can leave, and nothing else.
+func TestRestoreFromAnnouncedChange(t *testing.T) {
+	intent := Card{Address: addrA, PrevLevel: "auto", PrevProfile: 0, PrevName: "BOOTUP_DEFAULT", Compute: 5}
+	for name, tc := range map[string]struct {
+		active       int
+		level        string
+		wantActive   int
+		wantLevel    string
+		wantNote     bool
+		wantNoWrites bool
+	}{
+		"never reached the card": {0, "auto", 0, "auto", false, true},
+		"plain write done":       {5, "auto", 0, "auto", false, false},
+		"manual written only":    {0, "manual", 0, "auto", false, false},
+		"manual and compute":     {5, "manual", 0, "auto", false, false},
+		"someone else's state":   {1, "high", 1, "high", true, true},
+	} {
+		h := newFakeHost(t)
+		c := h.add(t, addrA, tc.active, tc.level)
+		c.powerplay = tc.level == "manual" // auto + COMPUTE is a swsmu state
+		rs := h.sysfs().Restore([]Card{intent})
+		if rs[0].Err != nil || (rs[0].Note != "") != tc.wantNote || c.active != tc.wantActive || c.level != tc.wantLevel || (len(c.writes) == 0) != tc.wantNoWrites {
+			t.Fatalf("%s: %+v card %s/%d writes %v", name, rs[0], c.level, c.active, c.writes)
+		}
+	}
+}
+
+func TestParseProfilesRejectsAmbiguousLists(t *testing.T) {
+	for name, text := range map[string]string{
+		"duplicate index": " 0 BOOTUP_DEFAULT*:\n 0        COMPUTE :\n",
+		"duplicate name":  " 0 BOOTUP_DEFAULT*:\n 1 BOOTUP_DEFAULT :\n",
+		"two markers":     " 0 BOOTUP_DEFAULT*:\n 5        COMPUTE*:\n",
+		"two digits":      " 0 BOOTUP_DEFAULT*:\n 10       COMPUTE :\n",
+	} {
+		if ps := ParseProfiles(text); ps != nil {
+			t.Fatalf("%s: parsed %+v", name, ps)
+		}
+	}
+}
+
+func TestPredictWritesNothing(t *testing.T) {
+	h := newFakeHost(t)
+	h.add(t, addrA, 0, "auto")
+	h.add(t, addrB, 5, "manual")
+	s := h.sysfs()
+	s.Write = func(path, value string) error { t.Fatalf("Predict wrote %s=%s", path, value); return nil }
+	out := s.Predict([]string{addrA, addrB, "../../etc"})
+	if !out[0].Set || !out[0].Compute || out[1].Set || !out[1].Compute || out[2].Set || out[2].Compute {
+		t.Fatalf("%+v", out)
+	}
+}
+
+// The guardian restores at EOF what it was told, with the real writer, and
+// removes the journal.
 func TestGuardMainRestoresOnEOF(t *testing.T) {
 	h := newFakeHost(t)
 	h.add(t, addrA, 5, "manual") // as Apply left it
-	spec := `{"root":` + strconv.Quote(h.root) + `,"cards":[{"address":"` + addrA + `","prev_level":"auto","prev_profile":0,"prev_name":"BOOTUP_DEFAULT","compute":5,"wrote_manual":true}]}`
+	dir := t.TempDir()
+	journal := filepath.Join(dir, addrA+".json")
+	if err := os.WriteFile(journal, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	card := Card{Address: addrA, PrevLevel: "auto", PrevProfile: 0, PrevName: "BOOTUP_DEFAULT", Compute: 5, WroteManual: true, PostLevel: "manual", PostProfile: 5}
 	r, w := io.Pipe()
+	var acks bytes.Buffer
 	done := make(chan int)
-	go func() { done <- GuardMain([]string{spec}, r, io.Discard) }()
+	go func() { done <- GuardMain(h.root, []string{dir}, r, &acks) }()
+	for _, op := range []string{"intent", "held"} {
+		b, _ := json.Marshal(guardMessage{Op: op, Card: card})
+		if _, err := w.Write(append(b, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	}
 	select {
 	case <-done:
 		t.Fatal("guardian returned before EOF")
@@ -427,31 +587,87 @@ func TestGuardMainRestoresOnEOF(t *testing.T) {
 	if code := <-done; code != 0 {
 		t.Fatalf("exit %d", code)
 	}
-	dir := filepath.Join(h.root, addrA)
-	if b, _ := os.ReadFile(filepath.Join(dir, LevelFile)); string(b) != "auto" {
+	if acks.String() != "RAA" {
+		t.Fatalf("acks %q", acks.String())
+	}
+	cardDir := filepath.Join(h.root, addrA)
+	if b, _ := os.ReadFile(filepath.Join(cardDir, LevelFile)); string(b) != "auto" {
 		t.Fatalf("level %q", b)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, ProfileFile)); string(b) != "0" {
+	if b, _ := os.ReadFile(filepath.Join(cardDir, ProfileFile)); string(b) != "0" {
 		t.Fatalf("profile %q", b)
+	}
+	if _, err := os.Stat(journal); !os.IsNotExist(err) {
+		t.Fatalf("journal kept: %v", err)
 	}
 }
 
-func TestHoldFallsBackToImmediateRestore(t *testing.T) {
+// F7/F9: a card left as someone else changed it is reported to the next
+// launch; a bad address or argument is refused.
+func TestGuardMainReportsSkipsAndRefusesBadInput(t *testing.T) {
 	h := newFakeHost(t)
-	c := h.add(t, addrA, 0, "auto")
-	s := h.sysfs()
-	out := s.Apply([]string{addrA})
-	if _, err := s.Hold(filepath.Join(h.root, "no-such-binary"), []Card{out[0].Card}); err == nil || !strings.Contains(err.Error(), "put back") {
-		t.Fatalf("err %v", err)
+	h.add(t, addrA, 1, "high") // changed since
+	dir := t.TempDir()
+	card := Card{Address: addrA, PrevLevel: "auto", PrevProfile: 0, PrevName: "BOOTUP_DEFAULT", Compute: 5, PostLevel: "auto", PostProfile: 5}
+	b, _ := json.Marshal(guardMessage{Op: "held", Card: card})
+	bad, _ := json.Marshal(guardMessage{Op: "held", Card: Card{Address: "../../etc"}})
+	in := strings.NewReader(string(b) + "\n" + string(bad) + "\n")
+	if code := GuardMain(h.root, []string{dir}, in, io.Discard); code != 1 {
+		t.Fatalf("exit %d", code)
 	}
-	if c.level != "auto" || c.active != 0 {
-		t.Fatalf("card %s/%d", c.level, c.active)
+	lines := ReadReport(dir)
+	if len(lines) != 1 || !strings.Contains(lines[0], "changed since ggrun set it") {
+		t.Fatalf("report %v", lines)
+	}
+	if again := ReadReport(dir); len(again) != 0 {
+		t.Fatalf("report not cleared: %v", again)
+	}
+	if code := GuardMain(h.root, []string{"relative"}, strings.NewReader(""), io.Discard); code != 2 {
+		t.Fatalf("relative journal dir accepted: %d", code)
 	}
 }
+
+// F5: a journal whose launch and guardian are both gone is repaired.
+func TestReconcileRepairsAnOrphanedCard(t *testing.T) {
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 5, "manual")
+	dir := t.TempDir()
+	card := Card{Address: addrA, PrevLevel: "auto", PrevProfile: 0, PrevName: "BOOTUP_DEFAULT", Compute: 5, WroteManual: true, PostLevel: "manual", PostProfile: 5}
+	b, _ := json.Marshal(journalEntry{Card: card, Holder: 0, Guardian: 0})
+	if err := os.WriteFile(filepath.Join(dir, addrA+".json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lines := Reconcile(h.sysfs(), dir)
+	if len(lines) != 1 || !strings.Contains(lines[0], "put back BOOTUP_DEFAULT") || c.level != "auto" || c.active != 0 {
+		t.Fatalf("lines %v card %s/%d", lines, c.level, c.active)
+	}
+	if _, err := os.Stat(filepath.Join(dir, addrA+".json")); !os.IsNotExist(err) {
+		t.Fatal("journal kept")
+	}
+}
+
+func TestStartGuardFailsWithoutChanging(t *testing.T) {
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 0, "auto")
+	if _, err := StartGuard(h.sysfs(), GuardOptions{Exe: filepath.Join(h.root, "no-such-binary"), JournalDir: t.TempDir()}); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := StartGuard(h.sysfs(), GuardOptions{Exe: "/bin/true", JournalDir: "relative"}); err == nil {
+		t.Fatal("relative journal accepted")
+	}
+	if len(c.writes) != 0 {
+		t.Fatalf("wrote %v", c.writes)
+	}
+}
+
+const testRootEnv = "AMDPROFILE_TEST_ROOT"
 
 func TestMain(m *testing.M) {
 	if len(os.Args) == 3 && os.Args[1] == GuardCommand {
-		os.Exit(GuardMain(os.Args[2:], os.Stdin, os.Stderr))
+		os.Exit(GuardMain(os.Getenv(testRootEnv), os.Args[2:], os.Stdin, os.Stdout))
+	}
+	if os.Getenv(testHolderEnv) != "" {
+		os.Exit(holderMain())
 	}
 	os.Exit(m.Run())
 }

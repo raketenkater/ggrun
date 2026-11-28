@@ -22,6 +22,11 @@
 // any other level, an active COMPUTE (the user's, another process's, or the
 // kernel's own while a ROCm process runs) and a CUSTOM profile are left as
 // they are and never restored.
+//
+// Every change is announced to a Holder (the restore guardian and its
+// journal, guard.go) before the first write, and its observed result after
+// the last, so whatever ends the process, the previous state is known to
+// something that outlives it.
 package amdprofile
 
 import (
@@ -43,6 +48,13 @@ const (
 	custom      = "CUSTOM"
 )
 
+// pciAddress is the canonical sysfs name of a PCI function.
+var pciAddress = regexp.MustCompile(`^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
+
+// ValidAddress reports whether a is a canonical PCI address (lower-case hex,
+// "0000:0c:00.0"): nothing else is ever joined to the sysfs root.
+func ValidAddress(a string) bool { return pciAddress.MatchString(a) }
+
 // Profile is one line of pp_power_profile_mode.
 type Profile struct {
 	Index  int
@@ -61,44 +73,62 @@ var profileLine = regexp.MustCompile(`^\s*(\d+)\s+([A-Z0-9_]*[A-Z][A-Z0-9_]*)\s*
 // "0 BOOTUP_DEFAULT* 1 3D_FULL_SCREEN  2 POWER_SAVING ...".
 var profileCell = regexp.MustCompile(`(?:^|\s)(\d+) ([A-Z0-9_]*[A-Z][A-Z0-9_]*)(\*?)`)
 
-// ParseProfiles reads the profile list. An unrecognised layout yields none.
+// ParseProfiles reads the profile list. An unrecognised layout, a duplicate
+// index or name, more than one marker, or an index the kernel's one-digit
+// parser cannot take yields none.
 func ParseProfiles(text string) []Profile {
-	var out []Profile
 	var lines []string
 	sc := bufio.NewScanner(strings.NewReader(text))
 	for sc.Scan() {
 		lines = append(lines, sc.Text())
 	}
+	var out []Profile
 	for _, line := range lines {
 		m := profileLine.FindStringSubmatch(line)
 		if m == nil {
 			continue
 		}
-		n, err := strconv.Atoi(m[1])
-		if err != nil {
-			continue
+		if n, err := strconv.Atoi(m[1]); err == nil {
+			out = append(out, Profile{Index: n, Name: m[2], Active: m[3] == "*"})
 		}
-		out = append(out, Profile{Index: n, Name: m[2], Active: m[3] == "*"})
 	}
-	if len(out) > 0 {
-		return out
-	}
-	for _, line := range lines {
-		cells := profileCell.FindAllStringSubmatch(line, -1)
-		if len(cells) < 2 {
-			continue
-		}
-		for _, m := range cells {
-			if n, err := strconv.Atoi(m[1]); err == nil {
-				out = append(out, Profile{Index: n, Name: m[2], Active: m[3] == "*"})
+	if len(out) == 0 {
+		for _, line := range lines {
+			cells := profileCell.FindAllStringSubmatch(line, -1)
+			if len(cells) < 2 {
+				continue
 			}
+			for _, m := range cells {
+				if n, err := strconv.Atoi(m[1]); err == nil {
+					out = append(out, Profile{Index: n, Name: m[2], Active: m[3] == "*"})
+				}
+			}
+			break
 		}
-		return out
 	}
-	return nil
+	return saneProfiles(out)
 }
 
-// Card is what ggrun changed on one card, and so what a restore writes back.
+func saneProfiles(ps []Profile) []Profile {
+	index, name, active := map[int]bool{}, map[string]bool{}, 0
+	for _, p := range ps {
+		if p.Index < 0 || p.Index > 9 || index[p.Index] || name[p.Name] {
+			return nil
+		}
+		index[p.Index], name[p.Name] = true, true
+		if p.Active {
+			active++
+		}
+	}
+	if active > 1 {
+		return nil
+	}
+	return ps
+}
+
+// Card is what ggrun changes on one card: the state before, and once the
+// writes are done, the state it observed after them. A restore writes the
+// previous state back only while the card still shows that observed state.
 type Card struct {
 	Address     string `json:"address"`
 	PrevLevel   string `json:"prev_level"`
@@ -106,12 +136,26 @@ type Card struct {
 	PrevName    string `json:"prev_name"`
 	Compute     int    `json:"compute"`
 	WroteManual bool   `json:"wrote_manual"`
+	// PostLevel is "" while the change is only announced (the writes may be
+	// under way when the holder dies).
+	PostLevel   string `json:"post_level,omitempty"`
+	PostProfile int    `json:"post_profile"`
+}
+
+// Holder learns of every change: Intent before the first write to a card,
+// Held with the observed result, Drop when the card was put back at once. An
+// error from Intent stops the change before any write.
+type Holder interface {
+	Intent(Card) error
+	Held(Card) error
+	Drop(Card) error
 }
 
 // Outcome is the result for one requested card.
 type Outcome struct {
 	Address     string
-	Set         bool // Card is held and must be restored
+	Set         bool // ggrun set COMPUTE; Card is held and will be restored
+	Compute     bool // the card runs COMPUTE (Set, or someone else's COMPUTE)
 	Card        Card
 	NotWritable bool
 	Note        string
@@ -133,9 +177,9 @@ func (s Sysfs) write(path, value string) error {
 }
 
 // writeAttr writes a sysfs attribute the way a shell redirect does; it never
-// creates a file.
+// creates a file and never follows a symlink in the last component.
 func writeAttr(path, value string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC|oNoFollow, 0)
 	if err != nil {
 		return err
 	}
@@ -149,7 +193,7 @@ func writeAttr(path, value string) error {
 
 // writable opens the file for writing without writing anything.
 func writable(path string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	f, err := os.OpenFile(path, os.O_WRONLY|oNoFollow, 0)
 	if err != nil {
 		return err
 	}
@@ -182,6 +226,9 @@ func (st state) find(name string) (Profile, bool) {
 func (s Sysfs) dir(address string) string { return filepath.Join(s.Root, address) }
 
 func (s Sysfs) read(address string) (state, error) {
+	if !ValidAddress(address) {
+		return state{}, fmt.Errorf("%q is not a PCI address", address)
+	}
 	dir := s.dir(address)
 	level, err := os.ReadFile(filepath.Join(dir, LevelFile))
 	if err != nil {
@@ -194,18 +241,33 @@ func (s Sysfs) read(address string) (state, error) {
 	return state{level: strings.TrimSpace(string(level)), profiles: ParseProfiles(string(profiles))}, nil
 }
 
-// Apply sets COMPUTE on each address it may change. It never changes a card
-// it cannot fully restore: a failed profile write puts back the level it
-// wrote.
-func (s Sysfs) Apply(addresses []string) []Outcome {
+// Predict is Apply without writing: what each card would run. It reads only.
+func (s Sysfs) Predict(addresses []string) []Outcome {
 	out := make([]Outcome, 0, len(addresses))
 	for _, a := range addresses {
-		out = append(out, s.apply(a))
+		o, _, change := s.decide(a)
+		if change {
+			o.Set, o.Compute = true, true
+		}
+		out = append(out, o)
 	}
 	return out
 }
 
-func (s Sysfs) apply(address string) Outcome {
+// Apply sets COMPUTE on each address it may change, announcing each change
+// to h first. It never changes a card it cannot put back: a failed profile
+// write puts back the level it wrote, an unconfirmed write the whole state.
+func (s Sysfs) Apply(addresses []string, h Holder) []Outcome {
+	out := make([]Outcome, 0, len(addresses))
+	for _, a := range addresses {
+		out = append(out, s.apply(a, h))
+	}
+	return out
+}
+
+// decide reads one card and returns the change to make, or the reason to
+// leave it.
+func (s Sysfs) decide(address string) (Outcome, Card, bool) {
 	o := Outcome{Address: address}
 	st, err := s.read(address)
 	if err != nil {
@@ -214,92 +276,144 @@ func (s Sysfs) apply(address string) Outcome {
 		} else {
 			o.Note = fmt.Sprintf("power profile unreadable (%v); left as is", err)
 		}
-		return o
+		return o, Card{}, false
 	}
 	cp, ok := st.find(compute)
 	if !ok {
-		o.Note = "the card lists no COMPUTE power profile; left as is"
-		return o
+		o.Note = "the card lists no COMPUTE power profile (or a list ggrun cannot read); left as is"
+		return o, Card{}, false
 	}
 	cur, ok := st.active()
 	switch {
 	case !ok:
 		o.Note = "the active power profile is not marked; left as is"
-		return o
+		return o, Card{}, false
 	case cur.Name == compute:
+		o.Compute = true
 		o.Note = "COMPUTE is already active; left as is, and not restored by ggrun"
-		return o
+		return o, Card{}, false
 	case cur.Name == custom:
 		o.Note = "a CUSTOM power profile is active; left as is"
-		return o
+		return o, Card{}, false
 	case st.level != "auto":
 		o.Note = fmt.Sprintf("performance level is %q, an explicit setting; left as is", st.level)
+		return o, Card{}, false
+	}
+	for _, f := range []string{LevelFile, ProfileFile} {
+		if err := writable(filepath.Join(s.dir(address), f)); err != nil {
+			o.NotWritable = true
+			o.Note = fmt.Sprintf("%s is not writable (%v)", f, err)
+			return o, Card{}, false
+		}
+	}
+	return o, Card{Address: address, PrevLevel: st.level, PrevProfile: cur.Index, PrevName: cur.Name, Compute: cp.Index}, true
+}
+
+func (s Sysfs) apply(address string, h Holder) Outcome {
+	o, card, change := s.decide(address)
+	if !change {
+		return o
+	}
+	if err := h.Intent(card); err != nil {
+		o.Note = fmt.Sprintf("the restore guardian did not take the change (%v); left as is", err)
+		return o
+	}
+	drop := func(note string) Outcome {
+		o.Note = note
+		if err := h.Drop(card); err != nil {
+			o.Note += fmt.Sprintf("; the restore guardian keeps its record (%v) and checks the card when ggrun stops", err)
+		}
 		return o
 	}
 	levelPath := filepath.Join(s.dir(address), LevelFile)
 	profilePath := filepath.Join(s.dir(address), ProfileFile)
-	for _, p := range []string{levelPath, profilePath} {
-		if err := writable(p); err != nil {
-			o.NotWritable = true
-			o.Note = fmt.Sprintf("%s is not writable (%v)", filepath.Base(p), err)
-			return o
-		}
-	}
-	card := Card{Address: address, PrevLevel: st.level, PrevProfile: cur.Index, PrevName: cur.Name, Compute: cp.Index}
-	idx := strconv.Itoa(cp.Index)
+	idx := strconv.Itoa(card.Compute)
 	if err := s.write(profilePath, idx); err != nil {
 		// powerplay: a profile is accepted only at level manual.
 		if err := s.write(levelPath, "manual"); err != nil {
-			o.Note = fmt.Sprintf("setting level manual failed (%v); left as is", err)
-			return o
+			return drop(fmt.Sprintf("setting level manual failed (%v); left as is", err))
 		}
 		card.WroteManual = true
 		if err := s.write(profilePath, idx); err != nil {
-			o.Note = fmt.Sprintf("writing the COMPUTE profile failed (%v)", err)
-			if rerr := s.write(levelPath, st.level); rerr != nil {
-				o.Note += fmt.Sprintf("; putting back level %s also failed (%v): the card stays at level manual until reset", st.level, rerr)
-			} else {
-				o.Note += fmt.Sprintf("; level %s put back", st.level)
+			note := fmt.Sprintf("writing the COMPUTE profile failed (%v)", err)
+			if rerr := s.write(levelPath, card.PrevLevel); rerr != nil {
+				// Keep the guardian's record: it retries when ggrun stops.
+				o.Note = note + fmt.Sprintf("; putting back level %s also failed (%v); the restore guardian retries when ggrun stops", card.PrevLevel, rerr)
+				return o
 			}
-			return o
+			return drop(note + fmt.Sprintf("; level %s put back", card.PrevLevel))
 		}
 	}
-	if now, err := s.read(address); err == nil {
-		if a, ok := now.active(); !ok || a.Name != compute {
-			o.Note = "the card did not report COMPUTE active after the write"
-			if errs := s.putBack(card); len(errs) > 0 {
-				o.Note += fmt.Sprintf("; putting back the previous state failed: %v", errors.Join(errs...))
-			} else {
-				o.Note += "; previous state put back"
-			}
+	now, err := s.read(address)
+	a, ok := now.active()
+	if err != nil || !ok || a.Name != compute {
+		note := "the card did not report COMPUTE active after the write"
+		if err != nil {
+			note = fmt.Sprintf("the card could not be read after the write (%v)", err)
+		}
+		if errs := s.putBack(card); len(errs) > 0 {
+			o.Note = note + fmt.Sprintf("; putting back the previous state failed (%v); the restore guardian retries when ggrun stops", errors.Join(errs...))
 			return o
 		}
+		return drop(note + "; previous state put back")
 	}
-	o.Set, o.Card = true, card
+	card.PostLevel, card.PostProfile = now.level, a.Index
+	if err := h.Held(card); err != nil {
+		// The guardian holds the intent; its restore accepts this state too.
+		o.Note = fmt.Sprintf("the restore guardian did not confirm the result (%v); it restores from the announced change", err)
+	}
+	o.Set, o.Compute, o.Card = true, true, card
 	return o
+}
+
+// RestoreResult is what a restore did to one card.
+type RestoreResult struct {
+	Address string
+	Note    string // set when the card was left as is
+	Err     error
 }
 
 // Restore writes back what Apply changed: the previous profile first (it may
 // need level manual), then the previous level. A card that no longer shows
-// what ggrun set was changed by someone else and is left as is.
-func (s Sysfs) Restore(cards []Card) []error {
-	var errs []error
+// what ggrun set was changed by someone else and is left as is, with a note.
+// A card whose change was only announced is put back from any state the
+// interrupted writes can leave.
+func (s Sysfs) Restore(cards []Card) []RestoreResult {
+	out := make([]RestoreResult, 0, len(cards))
 	for _, c := range cards {
+		r := RestoreResult{Address: c.Address}
 		st, err := s.read(c.Address)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", c.Address, err))
+			r.Err = err
+			out = append(out, r)
 			continue
 		}
-		wantLevel := c.PrevLevel
-		if c.WroteManual {
-			wantLevel = "manual"
+		a, ok := st.active()
+		switch {
+		case !ok:
+			r.Note = "the active profile is not marked; left as is"
+		case c.PostLevel != "":
+			if a.Index != c.PostProfile || st.level != c.PostLevel {
+				r.Note = fmt.Sprintf("changed since ggrun set it (now %s at level %s); left as is", a.Name, st.level)
+				break
+			}
+			// A level the kernel changed along with the profile goes back too.
+			c.WroteManual = c.WroteManual || c.PostLevel != c.PrevLevel
+			r.Err = errors.Join(s.putBack(c)...)
+		case st.level == c.PrevLevel && a.Index == c.PrevProfile:
+			// The announced change never reached the card.
+		case st.level == c.PrevLevel && a.Index == c.Compute:
+			c.WroteManual = false
+			r.Err = errors.Join(s.putBack(c)...)
+		case st.level == "manual" && (a.Index == c.Compute || a.Index == c.PrevProfile):
+			c.WroteManual = true
+			r.Err = errors.Join(s.putBack(c)...)
+		default:
+			r.Note = fmt.Sprintf("not in a state ggrun's change can leave (%s at level %s); left as is", a.Name, st.level)
 		}
-		if a, ok := st.active(); !ok || a.Index != c.Compute || st.level != wantLevel {
-			continue
-		}
-		errs = append(errs, s.putBack(c)...)
+		out = append(out, r)
 	}
-	return errs
+	return out
 }
 
 // putBack writes the previous profile, then the previous level when ggrun
@@ -316,4 +430,14 @@ func (s Sysfs) putBack(c Card) []error {
 		}
 	}
 	return errs
+}
+
+// UndoHint is the line a user can run as root to undo a change by hand.
+func UndoHint(root string, c Card) string {
+	dir := filepath.Join(root, c.Address)
+	hint := fmt.Sprintf("echo %d > %s", c.PrevProfile, filepath.Join(dir, ProfileFile))
+	if c.WroteManual {
+		hint += fmt.Sprintf("; echo %s > %s", c.PrevLevel, filepath.Join(dir, LevelFile))
+	}
+	return hint
 }
