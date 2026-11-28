@@ -67,6 +67,41 @@ ggrun models rm model.gguf --yes
 Unknown flags are passed through to `llama-server`, so upstream options remain available
 without wrapper changes.
 
+## AMD cards (experimental)
+
+With `GGRUN_EXPERIMENTAL_AMD=1` on Linux, `--gpus amd:<n>` or `--gpus pci:<address>`
+selects an AMD card on a host with GPUs of more than one vendor.
+
+**Power profile on Vulkan.** Under ROCm the amdgpu driver switches a card to its
+COMPUTE power profile while a compute process runs. Under Vulkan nothing does, and a
+bursty load, such as a mixture-of-experts model with experts on the CPU, then runs
+near the idle clock (one measured case: 12.8 tok/s instead of 16.2 tok/s). When a
+launch runs a Vulkan backend on selected amdgpu cards, ggrun therefore sets COMPUTE
+on each of them (`power_dpm_force_performance_level` to `manual` where the driver
+requires it, then the COMPUTE entry of `pp_power_profile_mode`) and puts the previous
+profile and level back when ggrun stops, however it stops. The launch log names what
+was set and what will be restored.
+
+A card is left as it is when COMPUTE is already active, a CUSTOM profile is active,
+or the performance level is anything other than `auto`: those are someone else's
+settings, and ggrun does not restore them away. ROCm launches, NVIDIA cards and
+unselected cards are never touched. Two ggrun launches on one card: the first sets
+COMPUTE and restores it when it stops, even if the second still runs.
+
+The two files are root-only on a stock system. ggrun never calls sudo; without write
+access it changes nothing and prints one line. To allow it for members of the
+`render` group, install this rule as `/etc/udev/rules.d/70-amdgpu-power-profile.rules`:
+
+```
+ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ATTRS{vendor}=="0x1002", RUN+="/bin/sh -c 'd=/sys%p/device; for f in power_dpm_force_performance_level pp_power_profile_mode; do [ -e $d/$f ] && chgrp render $d/$f && chmod g+w $d/$f; done'"
+```
+
+Then apply it with `sudo udevadm control --reload && sudo udevadm trigger --action=add --subsystem-match=drm`
+(or reboot), and make sure your user is in `render` (`groups`). Any member of the group
+can then change the card's power settings.
+
+Turn it off with `GGRUN_AMD_COMPUTE_PROFILE=0`.
+
 ## Contained memory probes
 
 `ggrun memory-probe <model> --json` runs the same bounded memory fixed-point

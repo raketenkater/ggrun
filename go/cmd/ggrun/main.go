@@ -62,6 +62,7 @@ func main() {
 	}
 
 	args := os.Args[1:]
+	runAMDProfileGuard(args)
 	if dispatchCompat(args) {
 		return
 	}
@@ -7225,6 +7226,7 @@ func cmdLaunch(args []string) {
 		caps = selected
 		fmt.Fprintf(os.Stderr, "[launch] %s\n", note)
 	}
+	holdAMDComputeProfile(req, be, os.Stderr)
 	if env := applyGPUVisibility(req, backendDialect(be)); env != "" {
 		fmt.Printf("[launch] GPU restriction: %s\n", env)
 	}

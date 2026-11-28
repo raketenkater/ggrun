@@ -139,6 +139,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `GGML_OP_OFFLOAD_MIN_BATCH`
 - `GGRUN_ADVISOR_CONSENT`
 - `GGRUN_ALLOW_LIVE_MEMORY_PROBE`
+- `GGRUN_AMD_COMPUTE_PROFILE`
 - `GGRUN_APP_HOME`
 - `GGRUN_ASSUME_YES`
 - `GGRUN_BACKEND`
