@@ -1,6 +1,9 @@
 package main
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"strings"
 	"testing"
 
@@ -109,5 +112,78 @@ func TestRecoverySelectorDerateKeepsVulkanDeviceNames(t *testing.T) {
 	}
 	if entry.OTString != want {
 		t.Fatalf("derated cache entry -ot %q, want %q", entry.OTString, want)
+	}
+}
+
+// The shared recovery entry point must keep the launch backend's device names
+// in both the argv and the strategy that is cached and relaunched.
+func TestSharedMemoryRecoveryKeepsVulkanDeviceNames(t *testing.T) {
+	ot := `blk\.(0|1|2|3|4|5|6|7|8|9|10|11|12)\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=Vulkan1,blk\.(13|14|15|16|17|18)\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=Vulkan0,blk\.(19|20|21|22)\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=Vulkan2,exps=CPU`
+	args := []string{
+		"llama-server", "--ctx-size", "262144", "-b", "2048", "-ub", "256",
+		"--parallel", "1", "-ngl", "999", "--split-mode", "layer",
+		"-ot", ot, "--n-cpu-moe", "22",
+	}
+	model := &placement.ModelProfile{NumLayers: 48, ExpertBytes: int64(52) * 1024 * 1024 * 1024}
+	caps := &detect.Capabilities{GPUs: []detect.GPU{{Index: 0, VRAMTotalMB: 24564}, {Index: 1, VRAMTotalMB: 32752}, {Index: 2, VRAMTotalMB: 12288}}}
+	outcome := preflightOutcome{Device: 2, AllocMB: 101, DeficitMB: 101, DoesNotFit: true}
+	current := &placement.Strategy{UBatchSize: 256, NCPUMoE: 22, OTString: ot}
+
+	next, nextArgs, method, ok := applyMemoryRecoverySelection(
+		nil, current, args, nil, model, caps, "vulkan", outcome)
+	if !ok || method != "expert-derate" || next != current {
+		t.Fatalf("shared recovery = method %q ok=%v", method, ok)
+	}
+	var argvOT string
+	for i, a := range nextArgs {
+		if a == "-ot" && i+1 < len(nextArgs) {
+			argvOT = nextArgs[i+1]
+		}
+	}
+	if !strings.Contains(argvOT, "Vulkan") || strings.Contains(argvOT, "CUDA") {
+		t.Fatalf("argv -ot lost the Vulkan device names: %q", argvOT)
+	}
+	if !strings.Contains(next.OTString, "Vulkan") || strings.Contains(next.OTString, "CUDA") {
+		t.Fatalf("strategy OTString lost the Vulkan device names: %q", next.OTString)
+	}
+	if next.NCPUMoE != 23 || next.OTString != argvOT {
+		t.Fatalf("strategy and argv disagree: n-cpu-moe=%d strategy -ot %q argv -ot %q", next.NCPUMoE, next.OTString, argvOT)
+	}
+}
+
+// Both production callers must hand the launch backend's dialect to the shared
+// recovery entry point; passing "" silently restores CUDA device names.
+func TestMemoryRecoveryCallSitesPassTheBackendDialect(t *testing.T) {
+	for _, file := range []string{"main.go", "preflight_recovery.go"} {
+		f, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sites := 0
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if id, ok := call.Fun.(*ast.Ident); !ok || id.Name != "applyMemoryRecoverySelection" {
+				return true
+			}
+			sites++
+			ok = false
+			if len(call.Args) > 6 {
+				if c, isCall := call.Args[6].(*ast.CallExpr); isCall && len(c.Args) == 1 {
+					fn, _ := c.Fun.(*ast.Ident)
+					arg, _ := c.Args[0].(*ast.Ident)
+					ok = fn != nil && arg != nil && fn.Name == "backendDialect" && arg.Name == "be"
+				}
+			}
+			if !ok {
+				t.Errorf("%s: applyMemoryRecoverySelection must be passed backendDialect(be) as its backend tag", file)
+			}
+			return true
+		})
+		if sites == 0 {
+			t.Errorf("%s: no applyMemoryRecoverySelection call found; update this guard", file)
+		}
 	}
 }
