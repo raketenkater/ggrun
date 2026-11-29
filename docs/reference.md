@@ -155,6 +155,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `GGRUN_CLAUDE_REVIEWER_MODEL`
 - `GGRUN_CTX_SIZE`
 - `GGRUN_DOWNLOADER`
+- `GGRUN_EXPERIMENTAL_AMD`
 - `GGRUN_HEALTH_TIMEOUT`
 - `GGRUN_HOST`
 - `GGRUN_INSTALL_CLAUDE`
