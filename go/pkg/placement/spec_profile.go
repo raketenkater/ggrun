@@ -20,6 +20,11 @@ const SpecProfileSchemaVersion = 1
 
 // SpecProfileScope is the exact runtime shape for which a speculative result
 // was measured. Changing any field invalidates the cached decision.
+//
+// It has no power profile component (CalibrationScopeKey.PowerProfile): no
+// code writes a spec profile today (SaveSpecPerformanceProfile has no
+// caller). A writer that measures on a launch holding a power profile must
+// add the component here (omitempty, so other keys stay unchanged).
 type SpecProfileScope struct {
 	TargetIdentity    string `json:"target_identity"`
 	CompanionIdentity string `json:"companion_identity"`

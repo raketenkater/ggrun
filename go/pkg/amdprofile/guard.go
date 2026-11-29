@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -45,10 +46,16 @@ type guardMessage struct {
 	Card Card   `json:"card"`
 }
 
+// journalEntry is one card's record. The start times (clock ticks since
+// boot) tell a live process from a reused PID; the boot id tells a record of
+// an earlier boot, whose card the reboot already reset.
 type journalEntry struct {
-	Card     Card `json:"card"`
-	Holder   int  `json:"holder_pid"`
-	Guardian int  `json:"guardian_pid"`
+	Card          Card   `json:"card"`
+	Holder        int    `json:"holder_pid"`
+	HolderStart   uint64 `json:"holder_start,omitempty"`
+	Guardian      int    `json:"guardian_pid"`
+	GuardianStart uint64 `json:"guardian_start,omitempty"`
+	BootID        string `json:"boot_id,omitempty"`
 }
 
 // GuardOptions start a guardian.
@@ -73,6 +80,7 @@ type Guard struct {
 	mu      sync.Mutex
 	cards   map[string]Card
 	release bool
+	broken  bool // a reply timed out: later replies cannot be matched
 	lost    sync.Once
 }
 
@@ -165,15 +173,45 @@ func (g *Guard) await(want byte) error {
 			return errors.New("it exited")
 		}
 		if b != want {
+			g.markBroken()
 			return fmt.Errorf("unexpected reply %q", b)
 		}
 		return nil
 	case <-time.After(guardTimeout):
+		g.markBroken()
 		return errors.New("no reply")
 	}
 }
 
+func (g *Guard) markBroken() {
+	g.mu.Lock()
+	g.broken = true
+	g.mu.Unlock()
+}
+
+// gone reports whether the guardian exited, waiting up to wait for it: a
+// failed write to its pipe can come just before its exit is seen.
+func (g *Guard) gone(wait time.Duration) bool {
+	select {
+	case <-g.exited:
+		return true
+	case <-time.After(wait):
+		return false
+	}
+}
+
+// Lock takes the card's lock file in the journal directory.
+func (g *Guard) Lock(address string) (func(), error) {
+	return lockCard(g.opts.JournalDir, address)
+}
+
 func (g *Guard) send(op string, c Card) error {
+	g.mu.Lock()
+	broken := g.broken
+	g.mu.Unlock()
+	if broken {
+		return errors.New("an earlier reply of the restore guardian timed out")
+	}
 	b, err := json.Marshal(guardMessage{Op: op, Card: c})
 	if err != nil {
 		return err
@@ -189,7 +227,9 @@ func (g *Guard) journalPath(address string) string {
 }
 
 func (g *Guard) journal(c Card) error {
-	b, err := json.Marshal(journalEntry{Card: c, Holder: os.Getpid(), Guardian: g.cmd.Process.Pid})
+	gpid := g.cmd.Process.Pid
+	b, err := json.Marshal(journalEntry{Card: c, Holder: os.Getpid(), HolderStart: processStart(os.Getpid()),
+		Guardian: gpid, GuardianStart: processStart(gpid), BootID: bootID()})
 	if err != nil {
 		return err
 	}
@@ -225,6 +265,9 @@ func (g *Guard) Held(c Card) error {
 	g.mu.Unlock()
 	jerr := g.journal(c)
 	if err := g.send("held", c); err != nil {
+		if g.gone(time.Second) {
+			return ErrGuardianGone
+		}
 		return err
 	}
 	return jerr
@@ -301,18 +344,34 @@ func ReleaseAll(timeout time.Duration) []error {
 // with, and returns a line for each card it left or failed on.
 func restoreAndClear(s Sysfs, dir string, cards []Card) []string {
 	var lines []string
-	for _, r := range s.Restore(cards) {
-		switch {
-		case r.Err != nil:
-			lines = append(lines, fmt.Sprintf("%s: restore failed: %v", r.Address, r.Err))
+	for _, c := range cards {
+		if !ValidAddress(c.Address) {
 			continue
-		case r.Note != "":
-			lines = append(lines, fmt.Sprintf("%s: %s", r.Address, r.Note))
 		}
-		if ValidAddress(r.Address) {
-			_ = os.Remove(filepath.Join(dir, r.Address+".json"))
+		unlock, lerr := lockCard(dir, c.Address)
+		if lerr != nil {
+			unlock = func() {}
 		}
+		lines = append(lines, restoreLocked(s, dir, c)...)
+		unlock()
 	}
+	return lines
+}
+
+// restoreLocked restores one card under its lock and drops its journal when
+// done with it, or when the card itself is gone.
+func restoreLocked(s Sysfs, dir string, c Card) []string {
+	var lines []string
+	r := s.Restore([]Card{c})[0]
+	switch {
+	case r.Err != nil && errors.Is(r.Err, fs.ErrNotExist):
+		lines = append(lines, fmt.Sprintf("%s: the card is gone; its record was dropped", r.Address))
+	case r.Err != nil:
+		return append(lines, fmt.Sprintf("%s: restore failed: %v", r.Address, r.Err))
+	case r.Note != "":
+		lines = append(lines, fmt.Sprintf("%s: %s", r.Address, r.Note))
+	}
+	_ = os.Remove(filepath.Join(dir, c.Address+".json"))
 	return lines
 }
 
@@ -426,22 +485,37 @@ func Reconcile(s Sysfs, dir string) []string {
 		if !strings.HasSuffix(name, ".json") || !ValidAddress(address) || !e.Type().IsRegular() {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			continue
-		}
-		var j journalEntry
-		if json.Unmarshal(b, &j) != nil || j.Card.Address != address {
-			continue
-		}
-		if processRuns(j.Guardian, GuardCommand) || processRuns(j.Holder, "ggrun") {
-			continue
-		}
-		if res := restoreAndClear(s, dir, []Card{j.Card}); len(res) > 0 {
-			lines = append(lines, "a previous launch ended without restoring its power profile: "+strings.Join(res, "; "))
-		} else {
-			lines = append(lines, fmt.Sprintf("%s: a previous launch ended without restoring its power profile; put back %s at level %s", address, j.Card.PrevName, j.Card.PrevLevel))
+		if line := reconcileCard(s, dir, address); line != "" {
+			lines = append(lines, line)
 		}
 	}
 	return lines
+}
+
+func reconcileCard(s Sysfs, dir, address string) string {
+	unlock, err := lockCard(dir, address)
+	if err != nil {
+		return ""
+	}
+	defer unlock()
+	path := filepath.Join(dir, address+".json")
+	b, err := os.ReadFile(path) // again under the lock: another launch may have handled it
+	if err != nil {
+		return ""
+	}
+	var j journalEntry
+	if json.Unmarshal(b, &j) != nil || j.Card.Address != address {
+		return ""
+	}
+	if boot := bootID(); j.BootID != "" && boot != "" && j.BootID != boot {
+		_ = os.Remove(path) // the reboot reset the card
+		return ""
+	}
+	if processRuns(j.Guardian, j.GuardianStart) || processRuns(j.Holder, j.HolderStart) {
+		return ""
+	}
+	if res := restoreLocked(s, dir, j.Card); len(res) > 0 {
+		return "a previous launch ended without restoring its power profile: " + strings.Join(res, "; ")
+	}
+	return fmt.Sprintf("%s: a previous launch ended without restoring its power profile; put back %s at level %s", address, j.Card.PrevName, j.Card.PrevLevel)
 }

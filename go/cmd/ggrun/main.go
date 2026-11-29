@@ -6902,7 +6902,7 @@ func saveVerifiedConfigForLaunch(cfg *config.Config, req *launchRequest, model *
 	strategy = strategyForServedArgs(strategy, servedArgs)
 	// --no-cached-config is the escape hatch: do not write a verified config for
 	// a launch that explicitly asked to derive fresh.
-	if req.NoCachedConfig || req.CalibrationScreened || req.CalibrationPending {
+	if req.NoCachedConfig || req.CalibrationScreened || req.CalibrationPending || !amdProfileEvidenceSettled(req, os.Stderr) {
 		return
 	}
 	reviewer := ""
@@ -7230,7 +7230,7 @@ func cmdLaunch(args []string) {
 		caps = selected
 		fmt.Fprintf(os.Stderr, "[launch] %s\n", note)
 	}
-	planAMDComputeProfile(req, be, cfg.CacheDir, os.Stderr)
+	planAMDComputeProfile(req, be, amdPCIDevicesRoot, cfg.CacheDir, os.Stderr)
 	if env := applyGPUVisibility(req, backendDialect(be)); env != "" {
 		fmt.Printf("[launch] GPU restriction: %s\n", env)
 	}
@@ -7557,6 +7557,9 @@ func cmdLaunch(args []string) {
 	// measured+headroom now that a wrong pre-launch plan would have already
 	// failed.
 	resizeScopeToMeasuredFootprint(req, runtimeCaps, strategy, p)
+	if pendingCalibration != nil && !amdProfileEvidenceSettled(req, os.Stderr) {
+		pendingCalibration = nil // req.CalibrationPending stays set: nothing of it is saved
+	}
 	if pendingCalibration != nil {
 		scope := launchProfileScope(req, model, be, runtimeCaps)
 		active := controller.Store{CacheDir: cfg.CacheDir}.IsActive(scope, controller.HashArgs(serverArgs))

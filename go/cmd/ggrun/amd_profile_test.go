@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/raketenkater/ggrun/pkg/amdprofile"
 	"github.com/raketenkater/ggrun/pkg/detect"
@@ -90,6 +91,7 @@ func markerSysfs(root string) amdprofile.Sysfs {
 
 type fakeAMDHolder struct{ intents, helds int }
 
+func (f *fakeAMDHolder) Lock(string) (func(), error)  { return func() {}, nil }
 func (f *fakeAMDHolder) Intent(amdprofile.Card) error { f.intents++; return nil }
 func (f *fakeAMDHolder) Held(amdprofile.Card) error   { f.helds++; return nil }
 func (f *fakeAMDHolder) Drop(amdprofile.Card) error   { return nil }
@@ -105,7 +107,7 @@ func TestAMDComputeProfilePlanReadsOnly(t *testing.T) {
 		return nil
 	}}
 	started := false
-	p := newAMDProfilePlan(sys, []string{"0000:0d:00.0", "0000:0c:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string) (amdprofile.Holder, error) {
+	p := newAMDProfilePlan(sys, []string{"0000:0d:00.0", "0000:0c:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string, func(string)) (amdprofile.Holder, error) {
 		started = true
 		return nil, errors.New("unused")
 	})
@@ -146,7 +148,7 @@ func TestReleaseReArmsTheAppliedPlan(t *testing.T) {
 	root := t.TempDir()
 	fakeAMDCard(t, root, "0000:0c:00.0", "auto\n", amdProfilesDefault)
 	holder := &fakeAMDHolder{}
-	p := newAMDProfilePlan(markerSysfs(root), []string{"0000:0c:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string) (amdprofile.Holder, error) { return holder, nil })
+	p := newAMDProfilePlan(markerSysfs(root), []string{"0000:0c:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string, func(string)) (amdprofile.Holder, error) { return holder, nil })
 	req := &launchRequest{amdProfile: p}
 	var log bytes.Buffer
 	ensureAMDComputeProfile(req, &log)
@@ -171,7 +173,7 @@ func TestEnsureAMDComputeProfileOncePerLaunch(t *testing.T) {
 	fakeAMDCard(t, root, "0000:0d:00.0", "manual\n", amdProfilesCompute)
 	holder := &fakeAMDHolder{}
 	starts := 0
-	p := newAMDProfilePlan(markerSysfs(root), []string{"0000:0c:00.0", "0000:0d:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string) (amdprofile.Holder, error) {
+	p := newAMDProfilePlan(markerSysfs(root), []string{"0000:0c:00.0", "0000:0d:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string, func(string)) (amdprofile.Holder, error) {
 		starts++
 		return holder, nil
 	})
@@ -210,7 +212,7 @@ func TestAMDComputeProfileNotWritableIsOneNeutralLine(t *testing.T) {
 		}
 	}
 	started := false
-	p := newAMDProfilePlan(amdprofile.Sysfs{Root: root}, []string{"0000:0c:00.0", "0000:0d:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string) (amdprofile.Holder, error) {
+	p := newAMDProfilePlan(amdprofile.Sysfs{Root: root}, []string{"0000:0c:00.0", "0000:0d:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string, func(string)) (amdprofile.Holder, error) {
 		started = true
 		return &fakeAMDHolder{}, nil
 	})
@@ -236,15 +238,23 @@ func TestAMDComputeProfileGuardFailureChangesNothing(t *testing.T) {
 	inner := sys.Write
 	writes := 0
 	sys.Write = func(path, value string) error { writes++; return inner(path, value) }
-	p := newAMDProfilePlan(sys, []string{"0000:0c:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string) (amdprofile.Holder, error) {
+	p := newAMDProfilePlan(sys, []string{"0000:0c:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string, func(string)) (amdprofile.Holder, error) {
 		return nil, errors.New("exec failed")
 	})
 	var log bytes.Buffer
 	p.apply(&log)
 	out := log.String()
-	if writes != 0 || !strings.Contains(out, "not changed on 0000:0c:00.0: the restore guardian did not start (exec failed)") ||
-		!strings.Contains(out, "keyed as COMPUTE") {
+	if writes != 0 || !strings.Contains(out, "not changed on 0000:0c:00.0: the restore guardian did not start (exec failed)") {
 		t.Fatalf("writes %d log:\n%s", writes, out)
+	}
+	// The launch runs idle while its keys say COMPUTE: nothing is saved.
+	req := &launchRequest{amdProfile: p}
+	var save bytes.Buffer
+	if amdProfileEvidenceSettled(req, &save) || amdProfileEvidenceSettled(req, &save) {
+		t.Fatal("evidence settled although the card never ran COMPUTE")
+	}
+	if n := strings.Count(save.String(), "saves no calibration decision"); n != 1 {
+		t.Fatalf("want the line once, got:\n%s", save.String())
 	}
 }
 
@@ -321,7 +331,83 @@ func TestAMDComputeProfileCallSites(t *testing.T) {
 	if got := callers["startLaunchProcess"]; len(got) != 1 {
 		t.Fatalf("startLaunchProcess called from %v", got)
 	}
-	if got := strings.Join(callers["planAMDComputeProfile"], ","); got != "cmdLaunch" {
+	if got := strings.Join(callers["planAMDComputeProfile"], ","); got != "cmdLaunch,planLaunch" && got != "planLaunch,cmdLaunch" {
 		t.Fatalf("planAMDComputeProfile called from %q", got)
+	}
+}
+
+// R5-1: the evidence gate follows what the cards run, in both directions,
+// and stays closed once it closed.
+func TestAMDProfileEvidenceFollowsTheOutcome(t *testing.T) {
+	root := t.TempDir()
+	fakeAMDCard(t, root, "0000:0c:00.0", "auto\n", amdProfilesDefault)
+	holder := &fakeAMDHolder{}
+	p := newAMDProfilePlan(markerSysfs(root), []string{"0000:0c:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string, func(string)) (amdprofile.Holder, error) { return holder, nil })
+	req := &launchRequest{amdProfile: p}
+	var log bytes.Buffer
+	if !amdProfileEvidenceSettled(req, &log) {
+		t.Fatal("not applied yet: nothing to gate")
+	}
+	ensureAMDComputeProfile(req, &log)
+	if !amdProfileEvidenceSettled(req, &log) {
+		t.Fatalf("settled launch gated:\n%s", log.String())
+	}
+	// The kernel (or another launch's restore) drops COMPUTE during the hold.
+	fakeAMDCard(t, root, "0000:0c:00.0", "auto\n", amdProfilesDefault)
+	if amdProfileEvidenceSettled(req, &log) {
+		t.Fatal("dropped profile not noticed")
+	}
+	fakeAMDCard(t, root, "0000:0c:00.0", "manual\n", amdProfilesCompute)
+	if amdProfileEvidenceSettled(req, &log) {
+		t.Fatal("the gate reopened")
+	}
+	activeAMDPlan = nil
+
+	// Reverse: predicted idle (an explicit level at selection), COMPUTE at the start.
+	root = t.TempDir()
+	fakeAMDCard(t, root, "0000:0c:00.0", "high\n", amdProfilesDefault)
+	p = newAMDProfilePlan(markerSysfs(root), []string{"0000:0c:00.0"}, t.TempDir(), func(amdprofile.Sysfs, string, func(string)) (amdprofile.Holder, error) { return &fakeAMDHolder{}, nil })
+	if p.scope != "" {
+		t.Fatalf("scope %q", p.scope)
+	}
+	fakeAMDCard(t, root, "0000:0c:00.0", "auto\n", amdProfilesDefault)
+	req = &launchRequest{amdProfile: p}
+	ensureAMDComputeProfile(req, &log)
+	if amdProfileEvidenceSettled(req, &log) || !strings.Contains(log.String(), "keyed on its previous profile") {
+		t.Fatalf("reverse mismatch not gated:\n%s", log.String())
+	}
+	activeAMDPlan = nil
+}
+
+// R5-4: a key without the profile hashes exactly as on the base commit
+// (626cb60, computed there).
+func TestVerifiedScopeKeyGoldenWithoutProfile(t *testing.T) {
+	t.Setenv("GGRUN_EXPERIMENTAL_AMD", "")
+	model := &placement.ModelProfile{Path: "/m.gguf", SizeBytes: 1 << 30, ModelArch: "llama", NumLayers: 32}
+	be := &backendInfo{Dialect: "vulkan", Path: "/llama-server", Identity: "id"}
+	opts := placement.Options{ContextSize: 4096, Parallel: 1}
+	const golden = "e334ac896c7623e61fb282a0f353cb66aa98158a6884b92198d79c3d28a6ce58-plan6"
+	if got := verifiedScopeKeyString(model, be, &detect.Capabilities{}, opts, ""); got != golden {
+		t.Fatalf("key without a profile changed: %s", got)
+	}
+	if got := verifiedScopeKeyString(model, be, &detect.Capabilities{}, opts, "compute:0000:0c:00.0"); got == golden {
+		t.Fatal("profile not in the key")
+	}
+}
+
+// The real guardian entry of the ggrun binary (this package's test binary,
+// see TestMain), with a truly empty environment: it gets ready and exits
+// cleanly on release. No change is announced, so it touches no sysfs file.
+func TestRealGuardianEntryWithEmptyEnvironment(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := amdprofile.StartGuard(amdprofile.Sysfs{Root: t.TempDir()}, amdprofile.GuardOptions{Exe: exe, JournalDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("guardian: %v", err)
+	}
+	if err := g.Release(10 * time.Second); err != nil {
+		t.Fatalf("release: %v", err)
 	}
 }

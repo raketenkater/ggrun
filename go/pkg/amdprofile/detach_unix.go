@@ -3,10 +3,11 @@
 package amdprofile
 
 import (
-	"bytes"
 	"errors"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -14,23 +15,73 @@ const oNoFollow = syscall.O_NOFOLLOW
 
 func detachedAttr() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setsid: true} }
 
-// processRuns reports whether pid is alive and its command line contains
-// want (a guard against a reused PID). Without /proc an alive PID counts.
-func processRuns(pid int, want string) bool {
+// processRuns reports whether pid is alive and, when start is known, is the
+// same process that was recorded (not a reused PID).
+func processRuns(pid int, start uint64) bool {
 	if pid <= 0 {
 		return false
 	}
 	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
 		return false
 	}
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
-	if err != nil {
-		return !procMounted()
+	if start == 0 {
+		return true
 	}
-	return bytes.Contains(b, []byte(want))
+	now := processStart(pid)
+	return now == 0 || now == start
 }
 
-func procMounted() bool {
-	_, err := os.Stat("/proc/self")
-	return err == nil
+// processStart is the process's start time in clock ticks since boot
+// (/proc/<pid>/stat field 22), or 0 when unknown.
+func processStart(pid int) uint64 {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return 0
+	}
+	s := string(b)
+	i := strings.LastIndexByte(s, ')') // the command name may contain spaces
+	if i < 0 {
+		return 0
+	}
+	fields := strings.Fields(s[i+1:])
+	if len(fields) < 20 { // field 3 is fields[0]; field 22 is fields[19]
+		return 0
+	}
+	v, _ := strconv.ParseUint(fields[19], 10, 64)
+	return v
+}
+
+// bootID identifies the current boot, or "" when unknown.
+func bootID() string {
+	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// lockCard takes an exclusive lock on <dir>/<address>.lock, shared by every
+// ggrun process of this user.
+func lockCard(dir, address string) (func(), error) {
+	if !ValidAddress(address) {
+		return nil, errors.New("not a PCI address")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, address+".lock"), os.O_RDWR|os.O_CREATE|oNoFollow, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return func() { _ = f.Close() }, nil
 }

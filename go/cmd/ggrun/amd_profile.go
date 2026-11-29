@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/raketenkater/ggrun/pkg/amdprofile"
@@ -24,6 +26,10 @@ import (
 //     run COMPUTE. That prediction is a calibration scope component
 //     (amdPowerProfileScope), so performance evidence measured under one
 //     profile is never reused under the other.
+//   - amdProfileEvidenceSettled gates every performance-evidence save: when
+//     the cards do not run (or at an earlier check did not run) the profile
+//     the keys name, nothing is saved, so no record is filed under a key
+//     that does not describe how it was measured.
 //   - ensureAMDComputeProfile, at the first production backend start (after
 //     planning and admission, so a refused launch never touches a card),
 //     writes, once per launch. A restore guardian (pkg/amdprofile) puts the
@@ -46,7 +52,11 @@ type amdProfilePlan struct {
 	applied   bool
 	// journalDir and startGuard are the guardian's; tests replace startGuard.
 	journalDir string
-	startGuard func(amdprofile.Sysfs, string) (amdprofile.Holder, error)
+	startGuard func(sys amdprofile.Sysfs, journalDir string, onLost func(string)) (amdprofile.Holder, error)
+
+	mu        sync.Mutex
+	unsettled string // why this launch's evidence does not match its key; sticky
+	told      bool
 }
 
 // runAMDProfileGuard runs the restore guardian and exits when args name it;
@@ -97,18 +107,15 @@ func amdComputeProfileAddresses(goos string, gate bool, switchValue string, req 
 
 // planAMDComputeProfile is the selection-time step: it reads the cards and
 // keeps the plan on req. It writes nothing.
-func planAMDComputeProfile(req *launchRequest, be *backendInfo, cacheDir string, w io.Writer) {
+func planAMDComputeProfile(req *launchRequest, be *backendInfo, root, cacheDir string, w io.Writer) {
 	addresses, note := amdComputeProfileAddresses(runtime.GOOS, detect.ExperimentalAMD(), os.Getenv(amdComputeProfileEnv), req, be)
 	if note != "" {
 		fmt.Fprintf(w, "[launch] %s\n", note)
 	}
-	if len(addresses) == 0 || req == nil {
+	if len(addresses) == 0 || req == nil || root == "" {
 		return
 	}
-	if abs, err := filepath.Abs(cacheDir); err == nil {
-		cacheDir = abs
-	}
-	req.amdProfile = newAMDProfilePlan(amdprofile.Sysfs{Root: amdPCIDevicesRoot}, addresses, filepath.Join(cacheDir, "amd-profile"), startAMDProfileGuard)
+	req.amdProfile = newAMDProfilePlan(amdprofile.Sysfs{Root: root}, addresses, amdProfileStateDir(cacheDir), startAMDProfileGuard)
 	if req.amdProfile.scope != "" {
 		// The verified-config key is cached on req: derive it again with the
 		// profile component.
@@ -116,7 +123,21 @@ func planAMDComputeProfile(req *launchRequest, be *backendInfo, cacheDir string,
 	}
 }
 
-func newAMDProfilePlan(sys amdprofile.Sysfs, addresses []string, journalDir string, start func(amdprofile.Sysfs, string) (amdprofile.Holder, error)) *amdProfilePlan {
+// amdProfileStateDir holds the journal and the per-card locks. The card state
+// is global, so the directory is per user and independent of HOME and of the
+// cache directory: <home from the password database>/.local/state/ggrun/
+// amd-profile, the cache directory only when the user is unknown.
+func amdProfileStateDir(cacheDir string) string {
+	if u, err := user.Current(); err == nil && filepath.IsAbs(u.HomeDir) {
+		return filepath.Join(u.HomeDir, ".local", "state", "ggrun", "amd-profile")
+	}
+	if abs, err := filepath.Abs(cacheDir); err == nil {
+		cacheDir = abs
+	}
+	return filepath.Join(cacheDir, "amd-profile")
+}
+
+func newAMDProfilePlan(sys amdprofile.Sysfs, addresses []string, journalDir string, start func(amdprofile.Sysfs, string, func(string)) (amdprofile.Holder, error)) *amdProfilePlan {
 	p := &amdProfilePlan{sys: sys, addresses: addresses, predicted: map[string]bool{}, journalDir: journalDir, startGuard: start}
 	var computeCards []string
 	for _, o := range sys.Predict(addresses) {
@@ -139,6 +160,52 @@ func amdPowerProfileScope(req *launchRequest) string {
 		return ""
 	}
 	return req.amdProfile.scope
+}
+
+// markUnsettled records, once, why the evidence of this launch does not
+// match its key.
+func (p *amdProfilePlan) markUnsettled(why string) {
+	p.mu.Lock()
+	if p.unsettled == "" {
+		p.unsettled = why
+	}
+	p.mu.Unlock()
+}
+
+// check compares which cards run COMPUTE now with the prediction the keys
+// were built from.
+func (p *amdProfilePlan) check() {
+	running := p.sys.Running(p.addresses)
+	for _, a := range p.addresses {
+		switch {
+		case p.predicted[a] && !running[a]:
+			p.markUnsettled(a + " no longer runs COMPUTE, which this launch's evidence is keyed on")
+		case !p.predicted[a] && running[a]:
+			p.markUnsettled(a + " runs COMPUTE, but this launch's evidence is keyed on its previous profile")
+		}
+	}
+}
+
+// amdProfileEvidenceSettled is the gate of every performance-evidence save
+// (calibration decision, verified config): false when the selected cards do
+// not run, or did not run at some check, the profile the keys name. It says
+// so once.
+func amdProfileEvidenceSettled(req *launchRequest, w io.Writer) bool {
+	if req == nil || req.amdProfile == nil || !req.amdProfile.applied {
+		return true
+	}
+	p := req.amdProfile
+	p.check()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.unsettled == "" {
+		return true
+	}
+	if !p.told {
+		p.told = true
+		fmt.Fprintf(w, "[launch] AMD power profile: %s; this launch saves no calibration decision or verified config\n", p.unsettled)
+	}
+	return false
 }
 
 // ensureAMDComputeProfile is the start-time step, called by the production
@@ -167,15 +234,14 @@ func (p *amdProfilePlan) apply(w io.Writer) {
 		needGuard = needGuard || o.Set
 	}
 	var holder amdprofile.Holder = refuseHolder{}
+	defer p.check() // the outcome against the prediction, whatever happens below
 	if needGuard {
-		h, err := p.startGuard(p.sys, p.journalDir)
+		h, err := p.startGuard(p.sys, p.journalDir, func(msg string) {
+			fmt.Fprintf(os.Stderr, "[launch] AMD power profile: %s\n", msg)
+			p.markUnsettled("the restore guardian exited early and the cards were put back")
+		})
 		if err != nil {
 			fmt.Fprintf(w, "[launch] AMD power profile: not changed on %s: the restore guardian did not start (%v)\n", strings.Join(p.addresses, ", "), err)
-			for _, o := range p.sys.Predict(p.addresses) {
-				if o.Set && p.predicted[o.Address] {
-					fmt.Fprintf(w, "[launch] AMD power profile: %s runs its previous profile, but this launch's calibration evidence is keyed as COMPUTE\n", o.Address)
-				}
-			}
 			return
 		}
 		holder = h
@@ -194,9 +260,6 @@ func (p *amdProfilePlan) apply(w io.Writer) {
 		case o.Note != "":
 			fmt.Fprintf(w, "[launch] AMD power profile: %s: %s\n", o.Address, o.Note)
 		}
-		if p.predicted[o.Address] && !o.Compute {
-			fmt.Fprintf(w, "[launch] AMD power profile: %s runs its previous profile, but this launch's calibration evidence is keyed as COMPUTE\n", o.Address)
-		}
 	}
 	if len(locked) > 0 {
 		fmt.Fprintf(w, "[launch] AMD power profile: not changed on %s (power files not writable); to let ggrun select COMPUTE for Vulkan, see \"AMD cards\" in docs/usage.md, or set %s=0\n",
@@ -207,11 +270,12 @@ func (p *amdProfilePlan) apply(w io.Writer) {
 // refuseHolder stands in when no guardian runs: nothing is changed.
 type refuseHolder struct{}
 
+func (refuseHolder) Lock(string) (func(), error)  { return func() {}, nil }
 func (refuseHolder) Intent(amdprofile.Card) error { return fmt.Errorf("no restore guardian") }
 func (refuseHolder) Held(amdprofile.Card) error   { return nil }
 func (refuseHolder) Drop(amdprofile.Card) error   { return nil }
 
-func startAMDProfileGuard(sys amdprofile.Sysfs, journalDir string) (amdprofile.Holder, error) {
+func startAMDProfileGuard(sys amdprofile.Sysfs, journalDir string, onLost func(string)) (amdprofile.Holder, error) {
 	exe := "/proc/self/exe" // still runs after the binary was replaced on disk
 	if runtime.GOOS != "linux" {
 		var err error
@@ -221,7 +285,7 @@ func startAMDProfileGuard(sys amdprofile.Sysfs, journalDir string) (amdprofile.H
 	}
 	return amdprofile.StartGuard(sys, amdprofile.GuardOptions{
 		Exe: exe, Argv0: "ggrun", JournalDir: journalDir,
-		OnLost: func(msg string) { fmt.Fprintf(os.Stderr, "[launch] AMD power profile: %s\n", msg) },
+		OnLost: onLost,
 	})
 }
 

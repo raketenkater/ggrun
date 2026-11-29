@@ -16,9 +16,14 @@ func TestCalibrationScopeKeyPowerProfileAppendedOnlyWhenSet(t *testing.T) {
 	if other.String() == held.String() {
 		t.Fatal("COMPUTE on other cards must differ")
 	}
-	again := base
-	again.PowerProfile = ""
-	if again.String() != base.String() {
-		t.Fatal("an empty component changed the key")
+	// Golden hashes computed on the base commit (626cb60), before the
+	// component existed.
+	gated := CalibrationScopeKey{ModelIdentity: "m", BackendIdentity: "b", HardwareID: "h", WorkloadProfile: "parallel", ContextSize: 4096, Parallel: 1, AdmissionRows: "noncuda-v1"}
+	if got := gated.String(); got != "c1dc49bd0060c6e582cbf832c480cd06a67e493e46da4a2161c37c2e1876f2cf" {
+		t.Fatalf("key without a profile changed: %s", got)
+	}
+	plain := CalibrationScopeKey{ModelIdentity: "m", BackendIdentity: "b", HardwareID: "h", WorkloadProfile: "parallel"}
+	if got := plain.String(); got != "974bed4cd307de17cf968bed1c93a273158fda9cdf1534afe2dc24e2009ef7b6" {
+		t.Fatalf("key without a profile changed: %s", got)
 	}
 }

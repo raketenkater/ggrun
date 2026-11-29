@@ -465,6 +465,8 @@ func (r *recHolder) note(op string) {
 	r.ops = append(r.ops, op+"@"+strconv.Itoa(n))
 }
 
+func (r *recHolder) Lock(string) (func(), error) { r.note("lock"); return func() {}, nil }
+
 func (r *recHolder) Intent(Card) error {
 	r.note("intent")
 	if r.failIntnt {
@@ -482,7 +484,7 @@ func TestApplyAnnouncesBeforeWriting(t *testing.T) {
 	c := h.add(t, addrA, 0, "auto")
 	rec := &recHolder{card: c}
 	out := h.sysfs().Apply([]string{addrA}, rec)
-	if !out[0].Set || strings.Join(rec.ops, " ") != "intent@0 held@3" {
+	if !out[0].Set || strings.Join(rec.ops, " ") != "lock@0 intent@0 held@3" {
 		t.Fatalf("outcome %+v ops %v writes %v", out[0], rec.ops, c.writes)
 	}
 	// F7: the observed post-state is recorded.
@@ -503,7 +505,7 @@ func TestApplyAnnouncesBeforeWriting(t *testing.T) {
 	c.failProfile = 2
 	rec = &recHolder{card: c}
 	_ = h.sysfs().Apply([]string{addrA}, rec)
-	if got := strings.Join(rec.ops, " "); !strings.HasPrefix(got, "intent@0 drop@") {
+	if got := strings.Join(rec.ops, " "); !strings.HasPrefix(got, "lock@0 intent@0 drop@") {
 		t.Fatalf("ops %v", got)
 	}
 }
@@ -698,4 +700,87 @@ func TestMain(m *testing.M) {
 		os.Exit(holderMain())
 	}
 	os.Exit(m.Run())
+}
+
+type goneHolder struct{ recHolder }
+
+func (g *goneHolder) Held(Card) error { return ErrGuardianGone }
+
+// R5-3b: the guardian exits between intent and held: the card goes back at
+// once and is not reported as held.
+func TestApplyPutsBackWhenTheGuardianIsGone(t *testing.T) {
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 0, "auto")
+	out := h.sysfs().Apply([]string{addrA}, &goneHolder{})
+	if out[0].Set || out[0].Compute || c.level != "auto" || c.active != 0 || !strings.Contains(out[0].Note, "exited during the change") {
+		t.Fatalf("outcome %+v card %s/%d", out[0], c.level, c.active)
+	}
+}
+
+func TestRunningReadsOnly(t *testing.T) {
+	h := newFakeHost(t)
+	h.add(t, addrA, 5, "manual")
+	h.add(t, addrB, 0, "auto")
+	s := h.sysfs()
+	s.Write = func(string, string) error { t.Fatal("wrote"); return nil }
+	r := s.Running([]string{addrA, addrB, "0000:ff:00.0"})
+	if !r[addrA] || r[addrB] || len(r) != 1 {
+		t.Fatalf("%v", r)
+	}
+}
+
+func writeJournal(t *testing.T, dir string, j journalEntry) string {
+	t.Helper()
+	b, _ := json.Marshal(j)
+	p := filepath.Join(dir, j.Card.Address+".json")
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// A journal of an earlier boot is dropped without touching the card; a
+// reused PID (start time differs) does not keep a dead launch's journal; a
+// journal of a card that is gone is dropped.
+func TestReconcileBootPIDReuseAndVanishedCard(t *testing.T) {
+	card := Card{Address: addrA, PrevLevel: "auto", PrevProfile: 0, PrevName: "BOOTUP_DEFAULT", Compute: 5, WroteManual: true, PostLevel: "manual", PostProfile: 5}
+
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 5, "manual")
+	dir := t.TempDir()
+	p := writeJournal(t, dir, journalEntry{Card: card, BootID: "another-boot"})
+	if lines := Reconcile(h.sysfs(), dir); len(lines) != 0 || len(c.writes) != 0 {
+		t.Fatalf("earlier boot: %v writes %v", lines, c.writes)
+	}
+	if _, err := os.Stat(p); bootID() != "" && !os.IsNotExist(err) {
+		t.Fatal("journal of an earlier boot kept")
+	}
+
+	// This process is alive, but recorded with another start time: a reused PID.
+	h = newFakeHost(t)
+	c = h.add(t, addrA, 5, "manual")
+	dir = t.TempDir()
+	writeJournal(t, dir, journalEntry{Card: card, Holder: os.Getpid(), HolderStart: processStart(os.Getpid()) + 1, BootID: bootID()})
+	if lines := Reconcile(h.sysfs(), dir); processStart(os.Getpid()) != 0 && (len(lines) != 1 || c.level != "auto") {
+		t.Fatalf("reused PID kept the journal: %v card %s", lines, c.level)
+	}
+	// The same process with its real start time is alive: left alone.
+	h = newFakeHost(t)
+	c = h.add(t, addrA, 5, "manual")
+	dir = t.TempDir()
+	writeJournal(t, dir, journalEntry{Card: card, Holder: os.Getpid(), HolderStart: processStart(os.Getpid()), BootID: bootID()})
+	if lines := Reconcile(h.sysfs(), dir); len(lines) != 0 || len(c.writes) != 0 {
+		t.Fatalf("live holder reconciled: %v", lines)
+	}
+
+	// The card is gone.
+	h = newFakeHost(t)
+	dir = t.TempDir()
+	p = writeJournal(t, dir, journalEntry{Card: card, BootID: bootID()})
+	if lines := Reconcile(h.sysfs(), dir); len(lines) != 1 || !strings.Contains(lines[0], "card is gone") {
+		t.Fatalf("vanished card: %v", lines)
+	}
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Fatal("journal of a vanished card kept")
+	}
 }

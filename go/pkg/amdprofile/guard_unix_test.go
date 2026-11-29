@@ -182,3 +182,64 @@ func TestReconcileLeavesALiveGuardian(t *testing.T) {
 		t.Fatalf("reconciled a live guardian's card: %v", lines)
 	}
 }
+
+// R5-6: the card lock excludes a second holder until the first releases it.
+func TestLockCardExcludes(t *testing.T) {
+	dir := t.TempDir()
+	unlock, err := lockCard(dir, addrA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan struct{})
+	go func() {
+		u, err := lockCard(dir, addrA)
+		if err == nil {
+			u()
+		}
+		close(got)
+	}()
+	select {
+	case <-got:
+		t.Fatal("second lock taken while the first is held")
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second lock never taken")
+	}
+	if _, err := lockCard(dir, "../x"); err == nil {
+		t.Fatal("bad address locked")
+	}
+}
+
+// Two launches race for one idle card: exactly one sets COMPUTE and journals
+// it; the other finds it already active and leaves it.
+func TestTwoLaunchesOneCard(t *testing.T) {
+	h := newFakeHost(t)
+	h.add(t, addrA, 0, "auto")
+	journal := t.TempDir()
+	var mu sync.Mutex
+	sys := h.sysfs()
+	inner := sys.Write
+	sys.Write = func(p, v string) error { mu.Lock(); defer mu.Unlock(); return inner(p, v) }
+	var wg sync.WaitGroup
+	outs := make([]Outcome, 2)
+	for i := range outs {
+		g, err := StartGuard(sys, testGuardOptions(t, h.root, journal))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = g.Release(5 * time.Second) }()
+		wg.Add(1)
+		go func(i int, g *Guard) {
+			defer wg.Done()
+			outs[i] = sys.Apply([]string{addrA}, g)[0]
+		}(i, g)
+	}
+	wg.Wait()
+	if outs[0].Set == outs[1].Set || !outs[0].Compute || !outs[1].Compute {
+		t.Fatalf("outcomes %+v", outs)
+	}
+}

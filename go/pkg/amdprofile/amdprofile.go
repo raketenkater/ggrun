@@ -144,12 +144,18 @@ type Card struct {
 
 // Holder learns of every change: Intent before the first write to a card,
 // Held with the observed result, Drop when the card was put back at once. An
-// error from Intent stops the change before any write.
+// error from Intent stops the change before any write. Lock excludes other
+// ggrun processes from the card between the first read and the last report.
 type Holder interface {
+	Lock(address string) (unlock func(), err error)
 	Intent(Card) error
 	Held(Card) error
 	Drop(Card) error
 }
+
+// ErrGuardianGone is Held's error when the guardian has exited: nobody holds
+// the card, so it is put back at once.
+var ErrGuardianGone = errors.New("the restore guardian has exited")
 
 // Outcome is the result for one requested card.
 type Outcome struct {
@@ -310,6 +316,11 @@ func (s Sysfs) decide(address string) (Outcome, Card, bool) {
 }
 
 func (s Sysfs) apply(address string, h Holder) Outcome {
+	unlock, err := h.Lock(address)
+	if err != nil {
+		return Outcome{Address: address, Note: fmt.Sprintf("the card's lock failed (%v); left as is", err)}
+	}
+	defer unlock()
 	o, card, change := s.decide(address)
 	if !change {
 		return o
@@ -358,12 +369,33 @@ func (s Sysfs) apply(address string, h Holder) Outcome {
 		return drop(note + "; previous state put back")
 	}
 	card.PostLevel, card.PostProfile = now.level, a.Index
-	if err := h.Held(card); err != nil {
+	if err := h.Held(card); errors.Is(err, ErrGuardianGone) {
+		if errs := s.putBack(card); len(errs) > 0 {
+			o.Note = fmt.Sprintf("the restore guardian exited during the change; putting back the previous state failed (%v); undo by hand: %s", errors.Join(errs...), UndoHint(s.Root, card))
+		} else {
+			o.Note = "the restore guardian exited during the change; previous state put back"
+		}
+		return o
+	} else if err != nil {
 		// The guardian holds the intent; its restore accepts this state too.
 		o.Note = fmt.Sprintf("the restore guardian did not confirm the result (%v); it restores from the announced change", err)
 	}
 	o.Set, o.Compute, o.Card = true, true, card
 	return o
+}
+
+// Running reports which of the addresses run COMPUTE now. It reads only; an
+// unreadable card counts as not running it.
+func (s Sysfs) Running(addresses []string) map[string]bool {
+	out := map[string]bool{}
+	for _, a := range addresses {
+		if st, err := s.read(a); err == nil {
+			if p, ok := st.active(); ok && p.Name == compute {
+				out[a] = true
+			}
+		}
+	}
+	return out
 }
 
 // RestoreResult is what a restore did to one card.

@@ -16,6 +16,7 @@ import (
 	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/devicelist"
+	"github.com/raketenkater/ggrun/pkg/placement"
 )
 
 // A synthetic multi-vendor host (made-up addresses and ids, round sizes): a
@@ -587,7 +588,9 @@ func TestPlanLaunchAMDSelection(t *testing.T) {
 		loader := fakeVulkanLoader{devices: []fakeVulkanDevice{vkCPU, vkNV24,
 			{name: name, driver: "radv", totalMB: synthAMDT, uuid: "amd", priority: 1}, vkNV12}, driverLines: true}
 		hip := "Available devices:\n  ROCm0: " + name + " (32768 MiB, 32000 MiB free)\n"
+		profileRoot := ""
 		type outcome struct {
+			req      *launchRequest
 			plan     *launchPlan
 			err      *planError
 			json     string
@@ -616,7 +619,9 @@ func TestPlanLaunchAMDSelection(t *testing.T) {
 			in.ListVulkan = func(string) ([]listedDevice, error) { o.listings++; return loader.defaultListing(), nil }
 			in.ListVulkanUnder = func(_, visible string) (string, error) { o.listings++; return loader.output(visible, true), nil }
 			in.ListUnderEnv = func(_ string, env []string) (string, error) { o.listings++; o.hipEnv = env; return hip, nil }
+			in.AMDProfileRoot = profileRoot
 			planLaunchCollect(&in)
+			o.req = req
 			o.plan, o.err = planLaunch(req, in)
 			if o.err == nil && o.plan != nil && o.plan.Refusal == nil {
 				data, err := json.Marshal(goldenPlanJSONOf(o.plan))
@@ -664,6 +669,25 @@ func TestPlanLaunchAMDSelection(t *testing.T) {
 		if strings.ReplaceAll(vkArgv, "Vulkan0", "ROCm0") != hipArgv {
 			t.Fatalf("the dialects plan different argv:\nVulkan %s\nHIP    %s", vkArgv, hipArgv)
 		}
+
+		// The dry run predicts the power profile as the launch does and looks up
+		// the same profile-keyed verified config; the argv does not change.
+		if v.req.amdProfile != nil {
+			t.Fatal("a plan without a profile root predicted a profile")
+		}
+		profileRoot = t.TempDir()
+		fakeAMDCard(t, profileRoot, synthAMD, "auto\n", amdProfilesDefault)
+		vp := run("pci:0000:0c:00.0", "vulkan", false)
+		if argvOf(vp) != vkArgv || vp.req.amdProfile == nil || amdPowerProfileScope(vp.req) != "compute:"+synthAMD {
+			t.Fatalf("profile-predicting dry run: argv %q plan %+v", argvOf(vp), vp.req.amdProfile)
+		}
+		// The keys the dry run looks up read this request's plan (amdPowerProfileScope):
+		model := &placement.ModelProfile{Path: "/m.gguf"}
+		be := &backendInfo{Dialect: "vulkan"}
+		if calibrationScopeKey(vp.req, model, be, &detect.Capabilities{}, nil) == calibrationScopeKey(v.req, model, be, &detect.Capabilities{}, nil) {
+			t.Fatal("the dry run's calibration key does not carry the predicted profile")
+		}
+		profileRoot = ""
 
 		// pci: of an NVIDIA card is the numeric plan, byte for byte.
 		numeric, byPCI := run("1", "llama", false), run("pci:0000:0b:00.0", "llama", false)
