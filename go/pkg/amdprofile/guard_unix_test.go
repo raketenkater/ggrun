@@ -249,10 +249,9 @@ func TestGuardianGoneLeavesNoRecord(t *testing.T) {
 	h := newFakeHost(t)
 	c := h.add(t, addrA, 0, "auto")
 	journal := t.TempDir()
-	var mu sync.Mutex
-	lost := ""
+	lostCh := make(chan string, 1)
 	opts := testGuardOptions(t, h.root, journal)
-	opts.OnLost = func(m string) { mu.Lock(); lost = m; mu.Unlock() }
+	opts.OnLost = func(m string) { lostCh <- m }
 	g, err := StartGuard(h.sysfs(), opts)
 	if err != nil {
 		t.Fatal(err)
@@ -272,14 +271,115 @@ func TestGuardianGoneLeavesNoRecord(t *testing.T) {
 	if out[0].Set || c.level != "auto" || c.active != 0 || !strings.Contains(out[0].Note, "exited during the change") {
 		t.Fatalf("outcome %+v card %s/%d", out[0], c.level, c.active)
 	}
-	time.Sleep(100 * time.Millisecond)
-	mu.Lock()
-	defer mu.Unlock()
-	if strings.Contains(lost, "changed since") {
-		t.Fatalf("misleading line: %q", lost)
+	writes := len(c.writes)
+	select {
+	case m := <-lostCh:
+		if m != "the restore guardian exited early; the previous state was put back" {
+			t.Fatalf("lost message %q", m)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no OnLost")
+	}
+	if len(c.writes) != writes {
+		t.Fatalf("a write after Apply: %v", c.writes[writes:])
 	}
 	if _, err := os.Stat(filepath.Join(journal, addrA+".json")); !os.IsNotExist(err) {
 		t.Fatalf("journal kept: %v", err)
+	}
+}
+
+// notifyWriter signals once per Write.
+type notifyWriter struct{ ch chan string }
+
+func (w notifyWriter) Write(b []byte) (int, error) {
+	select {
+	case w.ch <- string(b):
+	default:
+	}
+	return len(b), nil
+}
+
+// lostGuardian takes the card's lock and restores only a card that is still
+// held: one the launch put back and dropped while the lock was taken is left
+// alone, so a later launch's change is never undone.
+func TestLostGuardianLocksAndChecksStill(t *testing.T) {
+	oldAfter, oldOut := lockNoticeAfter, lockNoticeOut
+	waiting := make(chan string, 1)
+	lockNoticeAfter, lockNoticeOut = time.Millisecond, notifyWriter{waiting}
+	defer func() { lockNoticeAfter, lockNoticeOut = oldAfter, oldOut }()
+	for _, dropped := range []bool{true, false} {
+		h := newFakeHost(t)
+		c := h.add(t, addrA, 0, "auto")
+		held := h.sysfs().Apply([]string{addrA}, &recHolder{})[0].Card
+		if c.level != "manual" || c.active != 5 {
+			t.Fatalf("setup: card %s/%d", c.level, c.active)
+		}
+		journal := t.TempDir()
+		unlock, err := lockCard(journal, addrA) // an apply holds the card
+		if err != nil {
+			t.Fatal(err)
+		}
+		lostCh := make(chan string, 1)
+		g := &Guard{sys: h.sysfs(), opts: GuardOptions{JournalDir: journal, OnLost: func(m string) { lostCh <- m }}, cards: map[string]Card{addrA: held}}
+		go g.lostGuardian()
+		select { // it has its snapshot and waits for the lock
+		case <-waiting:
+		case <-time.After(5 * time.Second):
+			t.Fatal("lostGuardian did not wait for the card's lock")
+		}
+		writes := len(c.writes)
+		if dropped {
+			g.mu.Lock()
+			delete(g.cards, addrA) // what Drop does
+			g.mu.Unlock()
+		}
+		if len(c.writes) != writes {
+			t.Fatalf("a write while the lock was held: %v", c.writes[writes:])
+		}
+		unlock()
+		var msg string
+		select {
+		case msg = <-lostCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("no OnLost")
+		}
+		if msg != "the restore guardian exited early; the previous state was put back" {
+			t.Fatalf("dropped=%v message %q", dropped, msg)
+		}
+		if dropped && (len(c.writes) != writes || c.level != "manual" || c.active != 5) {
+			t.Fatalf("a dropped card was written: %v card %s/%d", c.writes[writes:], c.level, c.active)
+		}
+		if !dropped && (c.level != "auto" || c.active != 0) {
+			t.Fatalf("a held card not restored: %s/%d", c.level, c.active)
+		}
+	}
+}
+
+// A launch that waits for a card's lock longer than lockNoticeAfter says so
+// once, and still gives up at lockWait.
+func TestLockWaitPrintsOneLine(t *testing.T) {
+	oldWait, oldAfter, oldOut := lockWait, lockNoticeAfter, lockNoticeOut
+	var buf strings.Builder
+	lockWait, lockNoticeAfter, lockNoticeOut = 400*time.Millisecond, 100*time.Millisecond, &buf
+	defer func() { lockWait, lockNoticeAfter, lockNoticeOut = oldWait, oldAfter, oldOut }()
+	dir := t.TempDir()
+	unlock, err := lockCard(dir, addrA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("a free lock printed %q", buf.String())
+	}
+	if _, err := lockCard(dir, addrA); err == nil || !strings.Contains(err.Error(), "held the card's lock") {
+		t.Fatalf("bound not hit: %v", err)
+	}
+	want := "[launch] AMD power profile: waiting for another ggrun launch to finish changing the power profile of " + addrA + "\n"
+	if buf.String() != want {
+		t.Fatalf("printed %q, want %q", buf.String(), want)
+	}
+	unlock()
+	if ReleaseWait() <= lockWait {
+		t.Fatalf("ReleaseWait %s not above lockWait %s", ReleaseWait(), lockWait)
 	}
 }
 

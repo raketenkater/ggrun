@@ -284,6 +284,15 @@ func (g *Guard) Drop(c Card) error {
 	return os.Remove(g.journalPath(c.Address))
 }
 
+// lockWait bounds the wait for a card's lock: a holder hung in a sysfs write
+// or on a stalled home directory must not stop every later launch.
+var lockWait = 10 * time.Second
+
+// ReleaseWait is the time to give ReleaseAll: above the lock bound, so a
+// guardian waiting for a card's lock is not reported as late at the very
+// moment its own wait ends.
+func ReleaseWait() time.Duration { return lockWait + 2*time.Second }
+
 // Release ends the guardian now: it restores and exits, and Release waits
 // for that (bounded). Used before this process replaces itself with exec.
 func (g *Guard) Release(timeout time.Duration) error {

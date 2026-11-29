@@ -5,6 +5,7 @@ package amdprofile
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -75,7 +76,9 @@ func lockCard(dir, address string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(lockWait)
+	start := time.Now()
+	deadline := start.Add(lockWait)
+	told := false
 	for {
 		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
@@ -89,10 +92,17 @@ func lockCard(dir, address string) (func(), error) {
 			_ = f.Close()
 			return nil, fmt.Errorf("another ggrun process has held the card's lock for %s", lockWait)
 		}
+		if !told && time.Since(start) > lockNoticeAfter {
+			told = true
+			fmt.Fprintf(lockNoticeOut, "[launch] AMD power profile: waiting for another ggrun launch to finish changing the power profile of %s\n", address)
+		}
 		time.Sleep(50 * time.Millisecond)
 	}
 }
 
-// lockWait bounds the wait for a card's lock: a holder hung in a sysfs write
-// or on a stalled home directory must not stop every later launch.
-var lockWait = 10 * time.Second
+// lockNoticeAfter is how long a wait for a card's lock is silent; lockNoticeOut
+// receives the one line printed after it.
+var (
+	lockNoticeAfter           = time.Second
+	lockNoticeOut   io.Writer = os.Stderr
+)

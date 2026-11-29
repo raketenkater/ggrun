@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/raketenkater/ggrun/pkg/amdprofile"
 	"github.com/raketenkater/ggrun/pkg/detect"
@@ -293,7 +292,7 @@ func startAMDProfileGuard(sys amdprofile.Sysfs, journalDir string, onLost func(s
 // itself with exec: the new image plans and applies again from the restored
 // state.
 func releaseAMDComputeProfile() {
-	for _, err := range amdprofile.ReleaseAll(10 * time.Second) {
+	for _, err := range amdprofile.ReleaseAll(amdprofile.ReleaseWait()) {
 		fmt.Fprintf(os.Stderr, "[launch] AMD power profile: %v\n", err)
 	}
 	// If the exec fails and this process starts a backend after all, the next
