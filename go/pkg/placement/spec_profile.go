@@ -21,10 +21,15 @@ const SpecProfileSchemaVersion = 1
 // SpecProfileScope is the exact runtime shape for which a speculative result
 // was measured. Changing any field invalidates the cached decision.
 //
-// It has no power profile component (CalibrationScopeKey.PowerProfile): no
-// code writes a spec profile today (SaveSpecPerformanceProfile has no
-// caller). A writer that measures on a launch holding a power profile must
-// add the component here (omitempty, so other keys stay unchanged).
+// It has no power profile component (CalibrationScopeKey.PowerProfile). The
+// only writer, ggrun spec-test, cannot select an AMD card (no amd:/pci:
+// selectors, no vendor selection), so it never measures under a profile ggrun
+// holds; and the GPU list in HardwareIdentity of an AMD-selection launch,
+// the only launch that holds one, includes the selected amdgpu cards, which
+// spec-test's never does, so such a launch never finds a spec-test profile
+// (TestSpecTestNeverMeasuresAnAMDSelection). A writer that can measure on an
+// AMD selection must add the component here (omitempty, so other keys stay
+// unchanged).
 type SpecProfileScope struct {
 	TargetIdentity    string `json:"target_identity"`
 	CompanionIdentity string `json:"companion_identity"`

@@ -275,8 +275,8 @@ func (g *Guard) Held(c Card) error {
 
 // Drop forgets a card that was put back at once.
 func (g *Guard) Drop(c Card) error {
-	if err := g.send("drop", c); err != nil {
-		return err
+	if err := g.send("drop", c); err != nil && !g.gone(time.Second) {
+		return err // the guardian still holds it and checks the card at its end
 	}
 	g.mu.Lock()
 	delete(g.cards, c.Address)
@@ -314,7 +314,20 @@ func (g *Guard) lostGuardian() {
 		if len(cards) == 0 {
 			return
 		}
-		lines := restoreAndClear(g.sys, g.opts.JournalDir, cards)
+		var lines []string
+		for _, c := range cards {
+			unlock, err := lockCard(g.opts.JournalDir, c.Address)
+			if err != nil {
+				unlock = func() {} // restore anyway: the state check keeps it safe
+			}
+			g.mu.Lock()
+			_, still := g.cards[c.Address] // a launch that put it back dropped it
+			g.mu.Unlock()
+			if still {
+				lines = append(lines, restoreLocked(g.sys, g.opts.JournalDir, c)...)
+			}
+			unlock()
+		}
 		msg := "the restore guardian exited early; the previous state was put back"
 		if len(lines) > 0 {
 			msg = "the restore guardian exited early: " + strings.Join(lines, "; ")
@@ -350,6 +363,8 @@ func restoreAndClear(s Sysfs, dir string, cards []Card) []string {
 		}
 		unlock, lerr := lockCard(dir, c.Address)
 		if lerr != nil {
+			// Restore anyway: leaving the card changed is worse, and the
+			// state check leaves a card someone else set alone.
 			unlock = func() {}
 		}
 		lines = append(lines, restoreLocked(s, dir, c)...)
@@ -495,7 +510,7 @@ func Reconcile(s Sysfs, dir string) []string {
 func reconcileCard(s Sysfs, dir, address string) string {
 	unlock, err := lockCard(dir, address)
 	if err != nil {
-		return ""
+		return fmt.Sprintf("%s: a record of an earlier launch is not checked now: %v", address, err)
 	}
 	defer unlock()
 	path := filepath.Join(dir, address+".json")

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -107,7 +108,8 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		note(planNote{Stream: planStderr, Text: "[dry-run] " + selectNote + "\n"})
 		// The launch's read-only power profile prediction, so the dry run looks
 		// up the same calibration and verified-config keys.
-		planAMDComputeProfile(req, be, in.AMDProfileRoot, cfg.CacheDir, planNoteWriter{stream: planStderr, note: note})
+		// Silent: the launch prints the switch note.
+		planAMDComputeProfile(req, be, in.AMDProfileRoot, cfg.CacheDir, io.Discard)
 	}
 	// Match cmdLaunch exactly: Claude Auto's helper consumes VRAM before the
 	// main model is packed. Without this reservation a dry-run can claim one

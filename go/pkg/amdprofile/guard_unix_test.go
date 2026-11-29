@@ -214,6 +214,75 @@ func TestLockCardExcludes(t *testing.T) {
 	}
 }
 
+// R6-2: a lock held by a hung holder is given up after lockWait, and the
+// card is left as is with a note.
+func TestLockWaitIsBounded(t *testing.T) {
+	old := lockWait
+	lockWait = 200 * time.Millisecond
+	defer func() { lockWait = old }()
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 0, "auto")
+	journal := t.TempDir()
+	unlock, err := lockCard(journal, addrA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	g, err := StartGuard(h.sysfs(), testGuardOptions(t, h.root, journal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = g.Release(5 * time.Second) }()
+	start := time.Now()
+	out := h.sysfs().Apply([]string{addrA}, g)
+	if out[0].Set || len(c.writes) != 0 || !strings.Contains(out[0].Note, "held the card's lock") || time.Since(start) > 3*time.Second {
+		t.Fatalf("outcome %+v writes %v after %s", out[0], c.writes, time.Since(start))
+	}
+	if lines := Reconcile(h.sysfs(), journal); len(lines) != 0 {
+		t.Fatalf("no journal, yet %v", lines)
+	}
+}
+
+// R6-3: the guardian exits between intent and held: the card is put back,
+// and neither a late lostGuardian restore nor the next launch sees a record.
+func TestGuardianGoneLeavesNoRecord(t *testing.T) {
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 0, "auto")
+	journal := t.TempDir()
+	var mu sync.Mutex
+	lost := ""
+	opts := testGuardOptions(t, h.root, journal)
+	opts.OnLost = func(m string) { mu.Lock(); lost = m; mu.Unlock() }
+	g, err := StartGuard(h.sysfs(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sys := h.sysfs()
+	inner := sys.Write
+	killed := false
+	sys.Write = func(p, v string) error {
+		if !killed { // the guardian dies after the intent, before the writes
+			killed = true
+			_ = g.cmd.Process.Kill()
+			<-g.exited
+		}
+		return inner(p, v)
+	}
+	out := sys.Apply([]string{addrA}, g)
+	if out[0].Set || c.level != "auto" || c.active != 0 || !strings.Contains(out[0].Note, "exited during the change") {
+		t.Fatalf("outcome %+v card %s/%d", out[0], c.level, c.active)
+	}
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Contains(lost, "changed since") {
+		t.Fatalf("misleading line: %q", lost)
+	}
+	if _, err := os.Stat(filepath.Join(journal, addrA+".json")); !os.IsNotExist(err) {
+		t.Fatalf("journal kept: %v", err)
+	}
+}
+
 // Two launches race for one idle card: exactly one sets COMPUTE and journals
 // it; the other finds it already active and leaves it.
 func TestTwoLaunchesOneCard(t *testing.T) {

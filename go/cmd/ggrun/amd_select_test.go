@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -686,6 +687,15 @@ func TestPlanLaunchAMDSelection(t *testing.T) {
 		be := &backendInfo{Dialect: "vulkan"}
 		if calibrationScopeKey(vp.req, model, be, &detect.Capabilities{}, nil) == calibrationScopeKey(v.req, model, be, &detect.Capabilities{}, nil) {
 			t.Fatal("the dry run's calibration key does not carry the predicted profile")
+		}
+		// The launch's own step on the same request gives the same keys.
+		launchReq := *vp.req
+		launchReq.amdProfile = nil
+		planAMDComputeProfile(&launchReq, vp.plan.Backend, profileRoot, t.TempDir(), io.Discard)
+		if calibrationScopeKey(&launchReq, model, be, &detect.Capabilities{}, nil) != calibrationScopeKey(vp.req, model, be, &detect.Capabilities{}, nil) ||
+			verifiedScopeKeyString(model, be, &detect.Capabilities{}, placement.Options{}, amdPowerProfileScope(&launchReq)) !=
+				verifiedScopeKeyString(model, be, &detect.Capabilities{}, placement.Options{}, amdPowerProfileScope(vp.req)) {
+			t.Fatal("dry-run and launch keys differ for the same request")
 		}
 		profileRoot = ""
 

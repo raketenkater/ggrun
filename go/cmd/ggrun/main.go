@@ -7557,6 +7557,10 @@ func cmdLaunch(args []string) {
 	// measured+headroom now that a wrong pre-launch plan would have already
 	// failed.
 	resizeScopeToMeasuredFootprint(req, runtimeCaps, strategy, p)
+	// Evidence measured at another power profile than its key names is not
+	// kept, not even as a bounded-baseline record: the next launch searches
+	// again. Intended: the causes are per launch (a failed guardian, a profile
+	// dropped during the run), and the line says how to turn the feature off.
 	if pendingCalibration != nil && !amdProfileEvidenceSettled(req, os.Stderr) {
 		pendingCalibration = nil // req.CalibrationPending stays set: nothing of it is saved
 	}

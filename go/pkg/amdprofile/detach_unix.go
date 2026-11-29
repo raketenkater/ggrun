@@ -4,11 +4,13 @@ package amdprofile
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const oNoFollow = syscall.O_NOFOLLOW
@@ -73,15 +75,24 @@ func lockCard(dir, address string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	deadline := time.Now().Add(lockWait)
 	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-		if !errors.Is(err, syscall.EINTR) {
-			break
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { _ = f.Close() }, nil
 		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			_ = f.Close()
+			return nil, err
+		}
+		if time.Now().After(deadline) {
+			_ = f.Close()
+			return nil, fmt.Errorf("another ggrun process has held the card's lock for %s", lockWait)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return func() { _ = f.Close() }, nil
 }
+
+// lockWait bounds the wait for a card's lock: a holder hung in a sysfs write
+// or on a stalled home directory must not stop every later launch.
+var lockWait = 10 * time.Second

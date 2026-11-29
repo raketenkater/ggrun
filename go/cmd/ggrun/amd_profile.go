@@ -203,7 +203,7 @@ func amdProfileEvidenceSettled(req *launchRequest, w io.Writer) bool {
 	}
 	if !p.told {
 		p.told = true
-		fmt.Fprintf(w, "[launch] AMD power profile: %s; this launch saves no calibration decision or verified config\n", p.unsettled)
+		fmt.Fprintf(w, "[launch] AMD power profile: %s; this launch saves no calibration decision or verified config (%s=0 turns the profile off)\n", p.unsettled, amdComputeProfileEnv)
 	}
 	return false
 }

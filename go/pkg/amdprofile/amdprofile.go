@@ -371,9 +371,11 @@ func (s Sysfs) apply(address string, h Holder) Outcome {
 	card.PostLevel, card.PostProfile = now.level, a.Index
 	if err := h.Held(card); errors.Is(err, ErrGuardianGone) {
 		if errs := s.putBack(card); len(errs) > 0 {
+			// The record stays: the next launch retries.
 			o.Note = fmt.Sprintf("the restore guardian exited during the change; putting back the previous state failed (%v); undo by hand: %s", errors.Join(errs...), UndoHint(s.Root, card))
 		} else {
 			o.Note = "the restore guardian exited during the change; previous state put back"
+			_ = h.Drop(card) // the record and journal go: nothing is held
 		}
 		return o
 	} else if err != nil {

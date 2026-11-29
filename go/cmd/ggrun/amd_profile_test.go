@@ -411,3 +411,45 @@ func TestRealGuardianEntryWithEmptyEnvironment(t *testing.T) {
 		t.Fatalf("release: %v", err)
 	}
 }
+
+// R6-1: spec-test, the only writer of speculative performance profiles,
+// never measures on an AMD selection, and an AMD-selection launch (the only
+// launch that holds a power profile) never finds a spec-test profile.
+func TestSpecTestNeverMeasuresAnAMDSelection(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GGRUN_EXPERIMENTAL_AMD", "1")
+	old := gpuSelectorsAccepted
+	gpuSelectorsAccepted = false // as in every command but launch and dry-run
+	defer func() { gpuSelectorsAccepted = old }()
+	if _, err := parseLaunchArgs([]string{"m.gguf", "--gpus", "amd:0"}); err == nil {
+		t.Fatal("spec-test's argument parser accepted an AMD selector")
+	}
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "spec_test_cmd.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			if id, ok := x.Fun.(*ast.Ident); ok {
+				switch id.Name {
+				case "resolveGPUSelectors", "applyVendorSelection", "planAMDComputeProfile", "ensureAMDComputeProfile":
+					t.Fatalf("spec-test calls %s", id.Name)
+				}
+			}
+		case *ast.Ident:
+			if x.Name == "gpuSelectorsAccepted" {
+				t.Fatal("spec-test touches gpuSelectorsAccepted")
+			}
+		}
+		return true
+	})
+	nvidia := &detect.Capabilities{GPUs: []detect.GPU{{Index: 0, Name: "NVIDIA", PCIBusID: "0000:0b:00.0", Driver: "nvidia", VRAMTotalMB: 24576}}}
+	selected := *nvidia
+	selected.GPUs = append(append([]detect.GPU(nil), nvidia.GPUs...), vendorDeviceGPU(vendorDevice{Host: 1, Name: "AMD",
+		Display: detect.PCIDisplay{Address: "0000:0c:00.0", Vendor: "amd", Driver: "amdgpu", VRAMTotalMB: 32768}}))
+	if placement.SpecHardwareIdentity(&selected) == placement.SpecHardwareIdentity(nvidia) {
+		t.Fatal("an AMD-selection launch shares spec-test's hardware identity")
+	}
+}
