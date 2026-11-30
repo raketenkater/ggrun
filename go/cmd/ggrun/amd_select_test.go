@@ -270,8 +270,9 @@ func TestAMDSelectionOnVulkan(t *testing.T) {
 }
 
 // Two identical AMD cards: one selected pairs with the candidate at its rank
-// by PCI address and is planned on the fuller twin's memory; both selected
-// pair in order; a twin count the listing does not show is ambiguous.
+// by PCI address; the listing's budget names the card before load, or the
+// plan charges the fuller twin; both selected pair in order; a twin count the
+// listing does not show is ambiguous.
 func TestAMDSelectionOnVulkanPairsIdenticalCards(t *testing.T) {
 	selectorsOn(t)
 	twin := func(address, id string, usedMB int) detect.PCIDisplay {
@@ -279,23 +280,33 @@ func TestAMDSelectionOnVulkanPairsIdenticalCards(t *testing.T) {
 	}
 	// The second card holds another model.
 	inv := append(synthInventory(false), twin(synthAMD, "1111", 300), twin("0000:0d:00.0", "2222", 20000))
-	a := fakeVulkanDevice{name: "AMD Test MI50 (RADV TEST)", driver: "radv", totalMB: synthAMDT, uuid: "a", priority: 1}
+	// The listing's budget shows the same uses (100 MiB of driver use
+	// included), in PCI order.
+	a := fakeVulkanDevice{name: "AMD Test MI50 (RADV TEST)", driver: "radv", totalMB: synthAMDT, uuid: "a", priority: 1, usedMB: 200}
 	b := a
-	b.uuid = "b"
+	b.uuid, b.usedMB = "b", 19900
 	loader := fakeVulkanLoader{devices: []fakeVulkanDevice{vkNV24, a, b, vkNV12}, driverLines: true}
+	noBudget := loader
+	noBudget.noBudget = true
 	vulkan := func() *backendInfo { return &backendInfo{Path: "/x/llama-server-vulkan", Dialect: "vulkan"} }
 
-	for _, c := range []struct{ flag, raw, address string }{
-		{"amd:0", "1", synthAMD},
-		{"amd:1", "2", "0000:0d:00.0"},
-		{"pci:0000:0d:00.0", "2", "0000:0d:00.0"},
+	for _, c := range []struct {
+		flag, raw, address string
+		loader             fakeVulkanLoader
+		used               int
+	}{
+		{"amd:0", "1", synthAMD, loader, 300},
+		{"amd:1", "2", "0000:0d:00.0", loader, 20000},
+		{"pci:0000:0d:00.0", "2", "0000:0d:00.0", loader, 20000},
+		// No budget: which twin the ordinal is stays unproven before load.
+		{"amd:0", "1", synthAMD, noBudget, 20000},
 	} {
 		req := &launchRequest{GPUsFlag: c.flag}
 		if _, err := resolveGPUSelectors(req, synthTwoNVIDIA(), func() []detect.PCIDisplay { return inv }); err != nil {
 			t.Fatal(err)
 		}
 		var calls []string
-		caps, _, err := applyVendorSelection(req, vulkan(), synthTwoNVIDIA(), vendorVulkanListers(loader, &calls))
+		caps, _, err := applyVendorSelection(req, vulkan(), synthTwoNVIDIA(), vendorVulkanListers(c.loader, &calls))
 		if err != nil {
 			t.Fatalf("%s: %v", c.flag, err)
 		}
@@ -303,9 +314,8 @@ func TestAMDSelectionOnVulkanPairsIdenticalCards(t *testing.T) {
 		if sel.VisValue != c.raw || req.GPUsFlag != "2" || sel.Devices[0].Display.Address != c.address || sel.Devices[0].Row != "Vulkan0" {
 			t.Fatalf("%s: %+v flag %q", c.flag, sel, req.GPUsFlag)
 		}
-		// Which twin Vulkan0 is is proven only after load: plan on the fuller.
-		if g := caps.GPUs[2]; g.PCIBusID != c.address || g.VRAMUsedMB != 20000 || g.VRAMFreeMB() != synthAMDT-20000 {
-			t.Fatalf("%s: planned GPU %+v", c.flag, g)
+		if g := caps.GPUs[2]; g.PCIBusID != c.address || g.VRAMUsedMB != c.used {
+			t.Fatalf("%s: planned GPU %+v, want %d MiB used", c.flag, g, c.used)
 		}
 		// The post-load check stops a launch whose Vulkan0 is the other twin,
 		// and advises a HIP build, not another single-card selection.
@@ -322,7 +332,21 @@ func TestAMDSelectionOnVulkanPairsIdenticalCards(t *testing.T) {
 		}
 	}
 
-	req := &launchRequest{GPUsFlag: "amd:1,amd:0"}
+	// The budget shows the uses the other way round: the Vulkan order is not
+	// the PCI order, refused before any load.
+	swapped := loader
+	swapped.devices = []fakeVulkanDevice{vkNV24, b, a, vkNV12}
+	req := &launchRequest{GPUsFlag: "amd:0"}
+	if _, err := resolveGPUSelectors(req, synthTwoNVIDIA(), func() []detect.PCIDisplay { return inv }); err != nil {
+		t.Fatal(err)
+	}
+	var swappedCalls []string
+	if _, _, err := applyVendorSelection(req, vulkan(), synthTwoNVIDIA(), vendorVulkanListers(swapped, &swappedCalls)); err == nil ||
+		!strings.Contains(err.Error(), "not the PCI order") {
+		t.Fatalf("swapped order: %v", err)
+	}
+
+	req = &launchRequest{GPUsFlag: "amd:1,amd:0"}
 	if _, err := resolveGPUSelectors(req, synthTwoNVIDIA(), func() []detect.PCIDisplay { return inv }); err != nil {
 		t.Fatal(err)
 	}

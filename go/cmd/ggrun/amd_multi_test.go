@@ -75,14 +75,19 @@ func vulkaninfoMI50Caps(n int) *detect.Capabilities {
 }
 
 // mi50Loader is a Vulkan loader listing a CPU renderer first and then the n
-// cards in PCI order (the Linux loader's order).
-func mi50Loader(n int, withNVIDIA bool) fakeVulkanLoader {
+// cards in PCI order (the Linux loader's order); usedMB[k] is card k's use
+// as its memory budget shows it.
+func mi50Loader(n int, withNVIDIA bool, usedMB ...int) fakeVulkanLoader {
 	devices := []fakeVulkanDevice{vkCPU}
 	if withNVIDIA {
 		devices = append(devices, vkNV24)
 	}
 	for k := 0; k < n; k++ {
-		devices = append(devices, fakeVulkanDevice{name: mi50VulkanName, driver: "radv", totalMB: 32752, uuid: "mi50-" + strconv.Itoa(k), priority: 1})
+		used := 0
+		if k < len(usedMB) {
+			used = max(0, usedMB[k]-100)
+		}
+		devices = append(devices, fakeVulkanDevice{name: mi50VulkanName, driver: "radv", totalMB: 32752, uuid: "mi50-" + strconv.Itoa(k), priority: 1, usedMB: used})
 	}
 	if withNVIDIA {
 		devices = append(devices, vkNV12)
@@ -115,7 +120,9 @@ func TestAMDOnlyHostSelection(t *testing.T) {
 		planUsed []int // VRAMUsedMB planned per picked card on Vulkan
 	}{
 		{name: "two MI50, both", cards: 2, flag: "amd:0,amd:1", picked: []int{0, 1}, vkRaw: "1,2", vkFlag: "0,1", usedMBs: []int{0, 0}, planUsed: []int{0, 0}},
-		{name: "two MI50, the second beside a served model", cards: 2, flag: "amd:1", picked: []int{1}, vkRaw: "2", vkFlag: "0", usedMBs: []int{20000, 0}, planUsed: []int{20000}},
+		// The budget names the card: the served model's card is not charged.
+		{name: "two MI50, the second beside a served model", cards: 2, flag: "amd:1", picked: []int{1}, vkRaw: "2", vkFlag: "0", usedMBs: []int{20000, 0}, planUsed: []int{100}},
+		{name: "two MI50, the served card", cards: 2, flag: "amd:0", picked: []int{0}, vkRaw: "1", vkFlag: "0", usedMBs: []int{20000, 0}, planUsed: []int{20000}},
 		{name: "two MI50, by address", cards: 2, flag: "pci:" + mi50Address(0), picked: []int{0}, vkRaw: "1", vkFlag: "0", usedMBs: []int{0, 500}, planUsed: []int{500}},
 		{name: "six MI50, two in the middle", cards: 6, flag: "amd:4,amd:3", picked: []int{3, 4}, vkRaw: "4,5", vkFlag: "0,1", usedMBs: []int{0, 0, 0, 100, 200, 0}, planUsed: []int{200, 200}},
 	} {
@@ -134,7 +141,7 @@ func TestAMDOnlyHostSelection(t *testing.T) {
 			}
 			var calls []string
 			be := &backendInfo{Path: "/x/llama-server-vulkan", Tag: "vulkan", Dialect: "vulkan"}
-			caps, note, err := applyVendorSelection(req, be, detected, vendorVulkanListers(mi50Loader(c.cards, false), &calls))
+			caps, note, err := applyVendorSelection(req, be, detected, vendorVulkanListers(mi50Loader(c.cards, false, c.usedMBs...), &calls))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -204,6 +211,15 @@ func TestAMDOnlyHostSelection(t *testing.T) {
 		!strings.Contains(err.Error(), "more than one vendor or with AMD GPUs only") {
 		t.Fatalf("NVIDIA-only host: %v", err)
 	}
+	// Beside an Intel GPU (two vendors, no NVIDIA): vulkaninfo's GPUs are
+	// replaced too.
+	intel := append(sysfsDisplays(t, fakeMI50Sysfs(t, 2, false), nil)(), detect.PCIDisplay{Address: "0000:00:02.0", Vendor: "intel", Driver: "i915"})
+	withIntel := vulkaninfoMI50Caps(2)
+	withIntel.GPUs = append(withIntel.GPUs, detect.GPU{Index: 2, Name: "Intel(R) UHD Graphics 630 (CFL GT2)", VRAMTotalMB: 2048})
+	req := &launchRequest{GPUsFlag: "amd:1"}
+	if _, err := resolveGPUSelectors(req, withIntel, func() []detect.PCIDisplay { return intel }); err != nil || req.vendorSelection == nil || !req.vendorSelection.Replace {
+		t.Fatalf("beside an Intel GPU: %v %+v", err, req.vendorSelection)
+	}
 	root := fakeMI50Sysfs(t, 2, false)
 	withPCI := vulkaninfoMI50Caps(2)
 	withPCI.GPUs[0].PCIBusID = "0000:65:00.0"
@@ -235,7 +251,7 @@ func TestAMDOnlyHostAdmissionRows(t *testing.T) {
 	}
 	be := &backendInfo{Path: "/x/llama-server-vulkan", Tag: "vulkan", Dialect: "vulkan"}
 	var calls []string
-	caps, _, err := applyVendorSelection(req, be, detected, vendorVulkanListers(mi50Loader(2, false), &calls))
+	caps, _, err := applyVendorSelection(req, be, detected, vendorVulkanListers(mi50Loader(2, false, 20000, 0), &calls))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,8 +263,8 @@ func TestAMDOnlyHostAdmissionRows(t *testing.T) {
 		t.Fatalf("rows %s", rows.summary())
 	}
 	for pos, d := range rows.devices {
-		// Both ordinals are charged the fuller card: which one is which is
-		// proven after load.
+		// Both ordinals are charged the fuller card: the admission listing
+		// reports no budget, and the cards are indistinguishable.
 		if !d.FreeOK || d.FreeMB != synthAMDT-20000 || d.PCI != mi50Address(pos) || d.Vendor != "amd" || d.Row != "Vulkan"+strconv.Itoa(pos) {
 			t.Fatalf("row %d: %+v (%s)", pos, d, rows.summary())
 		}

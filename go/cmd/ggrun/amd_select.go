@@ -59,6 +59,10 @@ type vendorDevice struct {
 	Row     string // the backend's device name: prefix + ordinal, e.g. "ROCm0"
 	Name    string // as the backend lists it
 	TotalMB int    // as the backend lists it
+	// ListedFreeMB is the free memory the backend's listing under the
+	// launch's visibility reports for this ordinal (Vulkan); it is below
+	// TotalMB only when the driver reports a memory budget.
+	ListedFreeMB int
 }
 
 // vendorSelection is a resolved AMD selection. Dialect and the visibility
@@ -70,7 +74,7 @@ type vendorSelection struct {
 	VisKey   string
 	VisValue string
 	Unset    []string // variables the backend must not inherit
-	// Replace is set on a host whose GPUs are all AMD: the selected cards
+	// Replace is set on a host without an NVIDIA card: the selected cards
 	// replace the detected GPUs (vulkaninfo's, without a PCI address) instead
 	// of being appended after nvidia-smi's.
 	Replace bool
@@ -191,8 +195,7 @@ func resolveGPUSelectors(req *launchRequest, caps *detect.Capabilities, displays
 	if displays != nil {
 		inv = displays()
 	}
-	amdOnly := amdOnlyInventory(inv)
-	if n := inventoryGPUVendors(inv); n < 2 && !amdOnly {
+	if n := inventoryGPUVendors(inv); n < 2 && !amdOnlyInventory(inv) {
 		return "", fmt.Errorf("--gpus %s: amd:<n> and pci:<address> select a card on a host with GPUs of more than one vendor or with AMD GPUs only; the PCI inventory shows %d vendor(s) (%s); use numeric --gpus", flag, n, inventoryGPUList(inv))
 	}
 	byAddress := map[string]detect.PCIDisplay{}
@@ -299,11 +302,13 @@ func resolveGPUSelectors(req *launchRequest, caps *detect.Capabilities, displays
 	// cards nvidia-smi reports: GPUs detected another way (vulkaninfo, without
 	// a PCI address) may already include the AMD card. On a host whose GPUs
 	// are all AMD the detected GPUs are vulkaninfo's, which carry no address;
-	// the selection replaces them.
+	// the selection replaces them. The same holds beside an Intel GPU: without
+	// an NVIDIA card no detected GPU came from nvidia-smi.
+	replace := !inventoryHasNVIDIA(inv)
 	if caps != nil {
 		for _, g := range caps.GPUs {
 			address, ok := detect.CanonicalPCIAddress(g.PCIBusID)
-			if amdOnly && !ok {
+			if replace && !ok {
 				continue
 			}
 			if d, found := byAddress[address]; !ok || !found || d.Vendor != "nvidia" {
@@ -314,7 +319,7 @@ func resolveGPUSelectors(req *launchRequest, caps *detect.Capabilities, displays
 	if req.ClaudeCode && !req.ClaudeReviewerDisabled {
 		return "", fmt.Errorf("--gpus %s: the separate Claude Code reviewer is placed on the NVIDIA GPUs by index and is not supported beside an AMD selection yet; add --claude-reviewer off", flag)
 	}
-	sel := &vendorSelection{Flag: flag, Replace: amdOnly}
+	sel := &vendorSelection{Flag: flag, Replace: replace}
 	for _, p := range picks {
 		d := p.display
 		if d.Driver != "amdgpu" {
@@ -350,6 +355,17 @@ func amdOnlyInventory(inv []detect.PCIDisplay) bool {
 	}
 	for _, d := range inv {
 		if d.Vendor == "amd" && d.Driver == "amdgpu" {
+			return true
+		}
+	}
+	return false
+}
+
+// inventoryHasNVIDIA reports whether the inventory holds an NVIDIA card a
+// backend could open.
+func inventoryHasNVIDIA(inv []detect.PCIDisplay) bool {
+	for _, d := range inv {
+		if d.Vendor == "nvidia" && d.Driver != "" && d.Driver != "vfio-pci" {
 			return true
 		}
 	}
@@ -465,8 +481,8 @@ func applyVendorSelection(req *launchRequest, be *backendInfo, caps *detect.Capa
 		g := vendorDeviceGPU(sel.Devices[k])
 		if sel.Dialect == "vulkan" {
 			// Which of identical cards a Vulkan ordinal is, is proven only
-			// after load; plan on the fullest of them.
-			g.VRAMUsedMB = twinsUsedMB(sel.Devices[k])
+			// after load (vulkanPlannedUsedMB).
+			g.VRAMUsedMB, _ = vulkanPlannedUsedMB(sel.Devices[k])
 		}
 		out.GPUs = append(out.GPUs, g)
 		hosts = append(hosts, strconv.Itoa(sel.Devices[k].Host))
@@ -490,17 +506,46 @@ func (sel *vendorSelection) describe() string {
 
 var pcieLaneMBps = map[int]int{1: 250, 2: 500, 3: 985, 4: 1969, 5: 3938}
 
-// twinsUsedMB is the largest memory use among d's unselected-or-selected twins
-// (d's own when it has none): with a Vulkan build the ordinal is paired with
-// a card by order, and the post-load check is what proves the pairing, so
-// planning and admission (which never exceeds the plan's figure) charge the
-// fullest card the ordinal could be.
-func twinsUsedMB(d vendorDevice) int {
-	used := d.Display.VRAMUsedMB
-	for _, t := range d.Twins {
-		used = max(used, t.VRAMUsedMB)
+// twinUseToleranceMB is how far a listing's budget-derived use and amdgpu's
+// whole-card use may differ for one card (driver and firmware reservations).
+const twinUseToleranceMB = 1024
+
+// vulkanPlannedUsedMB is the memory use a Vulkan ordinal of an AMD selection
+// is planned (and so admitted, which never exceeds the plan) with. A card
+// without twins: its own. With twins the ordinal is paired by order and the
+// post-load check proves it; before load:
+//   - when the twins' uses agree within the tolerance, any of them is the
+//     ordinal's for capacity: the largest;
+//   - when the listing reports a budget, the use it implies names the card:
+//     the planned twin's use matches it (planned with the larger of the two),
+//     or only another twin's does and the pairing is refused;
+//   - otherwise (no budget, or no twin matches) the fullest twin's.
+func vulkanPlannedUsedMB(d vendorDevice) (int, error) {
+	own := d.Display.VRAMUsedMB
+	if len(d.Twins) <= 1 {
+		return own, nil
 	}
-	return used
+	worst, least := own, own
+	for _, t := range d.Twins {
+		worst, least = max(worst, t.VRAMUsedMB), min(least, t.VRAMUsedMB)
+	}
+	if worst-least <= twinUseToleranceMB || d.TotalMB <= 0 || d.ListedFreeMB >= d.TotalMB {
+		return worst, nil
+	}
+	listedUsed := d.TotalMB - d.ListedFreeMB
+	near := func(used int) bool {
+		return used-listedUsed <= twinUseToleranceMB && listedUsed-used <= twinUseToleranceMB
+	}
+	if near(own) {
+		return max(own, listedUsed), nil
+	}
+	for _, t := range d.Twins {
+		if t.Address != d.Display.Address && near(t.VRAMUsedMB) {
+			return 0, fmt.Errorf("%s (%s) reports %d MiB in use, which matches the identical card at %s (%d MiB), not the selected %s at %s (%d MiB): the Vulkan order is not the PCI order here; use a HIP (ROCm) build",
+				d.Row, d.Name, listedUsed, t.Address, t.VRAMUsedMB, d.Token, d.Display.Address, own)
+		}
+	}
+	return worst, nil
 }
 
 // vendorDeviceGPU is the launch's view of a selected card: name and listing
@@ -547,9 +592,20 @@ func selectOnVulkan(sel *vendorSelection, be *backendInfo, caps *detect.Capabili
 	if err != nil {
 		return fmt.Errorf("the listing under %s=%s does not show the selection: %v", vulkanVisibleDevicesKey, value, err)
 	}
+	free := map[int]int{}
+	for _, m := range parseListedMemory("Vulkan", out) {
+		free[m.Ordinal] = m.FreeMB
+	}
 	for k := range sel.Devices {
 		sel.Devices[k].Row = "Vulkan" + strconv.Itoa(k)
 		sel.Devices[k].Name, sel.Devices[k].TotalMB = launch[k].Name, launch[k].TotalMB
+		sel.Devices[k].ListedFreeMB = launch[k].TotalMB
+		if f, ok := free[k]; ok {
+			sel.Devices[k].ListedFreeMB = f
+		}
+		if _, err := vulkanPlannedUsedMB(sel.Devices[k]); err != nil {
+			return err
+		}
 	}
 	sel.Dialect, sel.VisKey, sel.VisValue, sel.Unset = "vulkan", vulkanVisibleDevicesKey, value, nil
 	return nil
@@ -562,7 +618,7 @@ func selectOnVulkan(sel *vendorSelection, be *backendInfo, caps *detect.Capabili
 // its inventory twins (identical cards, in PCI address order) when the twins
 // and the candidates are equally many, whether or not every twin is selected;
 // the post-load check is the authority on which is which, and the plan charges
-// the fullest twin (twinsUsedMB). Otherwise the match is ambiguous and refused.
+// what vulkanPlannedUsedMB can prove. Otherwise the match is ambiguous and refused.
 func vulkanVendorDevices(sel *vendorSelection, caps *detect.Capabilities, listed []listedDevice) ([]listedDevice, error) {
 	detected := map[string]bool{}
 	if caps != nil && !sel.Replace {
