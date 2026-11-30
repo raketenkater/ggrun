@@ -269,40 +269,96 @@ func TestAMDSelectionOnVulkan(t *testing.T) {
 	}
 }
 
-// Two identical AMD cards: one selected is ambiguous and refused; both
-// selected pair with the listing in order, and the post-load check decides.
-func TestAMDSelectionOnVulkanRefusesAnAmbiguousMatch(t *testing.T) {
+// Two identical AMD cards: one selected pairs with the candidate at its rank
+// by PCI address and is planned on the fuller twin's memory; both selected
+// pair in order; a twin count the listing does not show is ambiguous.
+func TestAMDSelectionOnVulkanPairsIdenticalCards(t *testing.T) {
 	selectorsOn(t)
-	twin := func(address, id string) detect.PCIDisplay {
-		return detect.PCIDisplay{Address: address, Vendor: "amd", Driver: "amdgpu", Name: "AMD GPU 0x66a1", VRAMTotalMB: synthAMDT, KFDUniqueID: id}
+	twin := func(address, id string, usedMB int) detect.PCIDisplay {
+		return detect.PCIDisplay{Address: address, Vendor: "amd", Driver: "amdgpu", DeviceID: "0x66a1", Name: "AMD GPU 0x66a1", VRAMTotalMB: synthAMDT, VRAMUsedMB: usedMB, KFDUniqueID: id}
 	}
-	inv := append(synthInventory(false), twin(synthAMD, "1111"), twin("0000:0d:00.0", "2222"))
+	// The second card holds another model.
+	inv := append(synthInventory(false), twin(synthAMD, "1111", 300), twin("0000:0d:00.0", "2222", 20000))
 	a := fakeVulkanDevice{name: "AMD Test MI50 (RADV TEST)", driver: "radv", totalMB: synthAMDT, uuid: "a", priority: 1}
 	b := a
 	b.uuid = "b"
 	loader := fakeVulkanLoader{devices: []fakeVulkanDevice{vkNV24, a, b, vkNV12}, driverLines: true}
 	vulkan := func() *backendInfo { return &backendInfo{Path: "/x/llama-server-vulkan", Dialect: "vulkan"} }
 
-	req := &launchRequest{GPUsFlag: "amd:0"}
+	for _, c := range []struct{ flag, raw, address string }{
+		{"amd:0", "1", synthAMD},
+		{"amd:1", "2", "0000:0d:00.0"},
+		{"pci:0000:0d:00.0", "2", "0000:0d:00.0"},
+	} {
+		req := &launchRequest{GPUsFlag: c.flag}
+		if _, err := resolveGPUSelectors(req, synthTwoNVIDIA(), func() []detect.PCIDisplay { return inv }); err != nil {
+			t.Fatal(err)
+		}
+		var calls []string
+		caps, _, err := applyVendorSelection(req, vulkan(), synthTwoNVIDIA(), vendorVulkanListers(loader, &calls))
+		if err != nil {
+			t.Fatalf("%s: %v", c.flag, err)
+		}
+		sel := req.vendorSelection
+		if sel.VisValue != c.raw || req.GPUsFlag != "2" || sel.Devices[0].Display.Address != c.address || sel.Devices[0].Row != "Vulkan0" {
+			t.Fatalf("%s: %+v flag %q", c.flag, sel, req.GPUsFlag)
+		}
+		// Which twin Vulkan0 is is proven only after load: plan on the fuller.
+		if g := caps.GPUs[2]; g.PCIBusID != c.address || g.VRAMUsedMB != 20000 || g.VRAMFreeMB() != synthAMDT-20000 {
+			t.Fatalf("%s: planned GPU %+v", c.flag, g)
+		}
+		// The post-load check stops a launch whose Vulkan0 is the other twin,
+		// and advises a HIP build, not another single-card selection.
+		other := "0000:0d:00.0"
+		if c.address == other {
+			other = synthAMD
+		}
+		err = checkUsingDevices(sel, "llama_prepare_model_devices: using device Vulkan0 (AMD Test MI50 (RADV TEST)) ("+other+") - 32000 MiB free\n", true)
+		if err == nil || !strings.Contains(err.Error(), "use a HIP (ROCm) build") {
+			t.Fatalf("%s: swapped twin: %v", c.flag, err)
+		}
+		if err := checkUsingDevices(sel, "llama_prepare_model_devices: using device Vulkan0 (AMD Test MI50 (RADV TEST)) ("+c.address+") - 32000 MiB free\n", true); err != nil {
+			t.Fatalf("%s: right twin: %v", c.flag, err)
+		}
+	}
+
+	req := &launchRequest{GPUsFlag: "amd:1,amd:0"}
 	if _, err := resolveGPUSelectors(req, synthTwoNVIDIA(), func() []detect.PCIDisplay { return inv }); err != nil {
 		t.Fatal(err)
 	}
 	var calls []string
-	if _, _, err := applyVendorSelection(req, vulkan(), synthTwoNVIDIA(), vendorVulkanListers(loader, &calls)); err == nil ||
-		!strings.Contains(err.Error(), "matches 2 Vulkan devices by name and total") || !strings.Contains(err.Error(), "ambiguous") || len(calls) != 0 {
-		t.Fatalf("one of two identical cards: %v, listings %q", err, calls)
-	}
-
-	req = &launchRequest{GPUsFlag: "amd:1,amd:0"}
-	if _, err := resolveGPUSelectors(req, synthTwoNVIDIA(), func() []detect.PCIDisplay { return inv }); err != nil {
-		t.Fatal(err)
-	}
 	if _, _, err := applyVendorSelection(req, vulkan(), synthTwoNVIDIA(), vendorVulkanListers(loader, &calls)); err != nil {
 		t.Fatal(err)
 	}
 	sel := req.vendorSelection
 	if sel.VisValue != "1,2" || req.GPUsFlag != "2,3" || sel.Devices[0].Display.Address != synthAMD || sel.Devices[0].Row != "Vulkan0" || sel.Devices[1].Row != "Vulkan1" {
 		t.Fatalf("both cards: %+v flag %q", sel, req.GPUsFlag)
+	}
+
+	// Three identical cards in the inventory, two in the listing (the third
+	// is not listed): which two is unknown, so refused before any listing.
+	three := append(append([]detect.PCIDisplay(nil), inv...), twin("0000:0e:00.0", "3333", 0))
+	req = &launchRequest{GPUsFlag: "amd:0"}
+	if _, err := resolveGPUSelectors(req, synthTwoNVIDIA(), func() []detect.PCIDisplay { return three }); err != nil {
+		t.Fatal(err)
+	}
+	calls = nil
+	if _, _, err := applyVendorSelection(req, vulkan(), synthTwoNVIDIA(), vendorVulkanListers(loader, &calls)); err == nil ||
+		!strings.Contains(err.Error(), "matches 2 Vulkan devices by name and total") || !strings.Contains(err.Error(), "ambiguous") || len(calls) != 0 {
+		t.Fatalf("two listed of three identical cards: %v, listings %q", err, calls)
+	}
+
+	// HIP names each twin by its KFD id: no twin charge there.
+	req = &launchRequest{GPUsFlag: "amd:0"}
+	if _, err := resolveGPUSelectors(req, synthTwoNVIDIA(), func() []detect.PCIDisplay { return inv }); err != nil {
+		t.Fatal(err)
+	}
+	hip := vendorListers{ListUnderEnv: func(string, []string) (string, error) {
+		return "Available devices:\n  ROCm0: AMD Instinct Test (32768 MiB, 32000 MiB free)\n", nil
+	}, Environ: func() []string { return nil }}
+	caps, _, err := applyVendorSelection(req, &backendInfo{Path: "/x/llama-server", Dialect: "llama"}, synthTwoNVIDIA(), hip)
+	if err != nil || caps.GPUs[2].VRAMUsedMB != 300 {
+		t.Fatalf("HIP: %v %+v", err, caps)
 	}
 
 	// No device of the card's size apart from the detected ones: refused.
