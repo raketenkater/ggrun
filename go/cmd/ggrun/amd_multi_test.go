@@ -396,3 +396,112 @@ func TestTwinSelectionsKeepSeparateIdentities(t *testing.T) {
 		t.Fatal("two different cards share one hardware identity")
 	}
 }
+
+// resolveMI50Selection resolves flag on an AMD-only host of n identical cards
+// (usedMB[k] in use on card k) and applies it to listers' Vulkan backend.
+func resolveMI50Selection(t *testing.T, root, flag string, n int, loader fakeVulkanLoader, calls *[]string) (*launchRequest, *detect.Capabilities, error) {
+	t.Helper()
+	detected := vulkaninfoMI50Caps(n)
+	req := &launchRequest{GPUsFlag: flag}
+	if _, err := resolveGPUSelectors(req, detected, sysfsDisplays(t, root, nil)); err != nil {
+		t.Fatal(err)
+	}
+	be := &backendInfo{Path: "/x/llama-server-vulkan", Tag: "vulkan", Dialect: "vulkan"}
+	caps, _, err := applyVendorSelection(req, be, detected, vendorVulkanListers(loader, calls))
+	return req, caps, err
+}
+
+// Several identical cards in the inventory and a different number in the
+// Vulkan listing (one hidden from Vulkan) leave every ordinal unknown, even
+// when the listing holds a single candidate: refused before a card is picked
+// and before any listing under a visibility list. Equal counts still launch.
+func TestAMDSelectionRefusesTwinCountMismatch(t *testing.T) {
+	selectorsOn(t)
+	root := fakeMI50Sysfs(t, 2, false)
+	var calls []string
+	_, _, err := resolveMI50Selection(t, root, "amd:0", 2, mi50Loader(1, false), &calls)
+	if err == nil || !strings.Contains(err.Error(), "matches 1 Vulkan device(s) by name and total") ||
+		!strings.Contains(err.Error(), "the PCI inventory has 2 such card(s)") || !strings.Contains(err.Error(), "ambiguous") || len(calls) != 0 {
+		t.Fatalf("one candidate, two twins: %v, listings %q", err, calls)
+	}
+	// Two listed, one of two selected: the same card count, so it launches.
+	req, _, err := resolveMI50Selection(t, root, "amd:1", 2, mi50Loader(2, false), &calls)
+	if err != nil || req.vendorSelection.VisValue != "2" {
+		t.Fatalf("equal counts: %v %+v", err, req.vendorSelection)
+	}
+	// One card in the inventory and in the listing: no twin, no pairing.
+	req, _, err = resolveMI50Selection(t, fakeMI50Sysfs(t, 1, false), "amd:0", 1, mi50Loader(1, false), &calls)
+	if err != nil || req.vendorSelection.VisValue != "1" {
+		t.Fatalf("single card: %v %+v", err, req.vendorSelection)
+	}
+}
+
+// A twin whose memory cannot be read (runtime-suspended) is not counted among
+// the twins; the refusal names it and how to bring it back instead of
+// reporting a count that is short by one.
+func TestAMDSelectionNamesUnreadableTwin(t *testing.T) {
+	selectorsOn(t)
+	root := fakeMI50Sysfs(t, 2, false)
+	suspended := mi50Address(1)
+	writeSysfs(t, filepath.Join(root, "sys", "bus", "pci", "devices", suspended), filepath.Join("power", "runtime_status"), "suspended")
+	var calls []string
+	_, _, err := resolveMI50Selection(t, root, "amd:0", 2, mi50Loader(2, false), &calls)
+	if err == nil {
+		t.Fatal("two listed cards, one readable twin: launched")
+	}
+	for _, want := range []string{"the PCI inventory has 1 such card(s) and 1 more of the same model that could not be read", suspended + ": not read: the card is runtime-suspended", "power/control", "ambiguous"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal lacks %q: %v", want, err)
+		}
+	}
+}
+
+// Selecting both twins runs the proof listing once, not once per twin, and
+// both read the one result.
+func TestAMDSelectionProvesTwinGroupOnce(t *testing.T) {
+	selectorsOn(t)
+	root := fakeMI50Sysfs(t, 2, false, 300, 20000)
+	loader := mi50Loader(2, false, 300, 20000)
+	detected := vulkaninfoMI50Caps(2)
+	req := &launchRequest{GPUsFlag: "amd:0,amd:1"}
+	if _, err := resolveGPUSelectors(req, detected, sysfsDisplays(t, root, nil)); err != nil {
+		t.Fatal(err)
+	}
+	var cached, fresh []string
+	listers := vendorVulkanListers(loader, &cached)
+	listers.ListVulkanFresh = func(_, visible string) (string, error) {
+		fresh = append(fresh, visible)
+		return loader.output(visible, true), nil
+	}
+	be := &backendInfo{Path: "/x/llama-server-vulkan", Tag: "vulkan", Dialect: "vulkan"}
+	caps, _, err := applyVendorSelection(req, be, detected, listers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fresh) != 1 || fresh[0] != "1,2" {
+		t.Fatalf("fresh proof listings %q, want one under 1,2", fresh)
+	}
+	if caps.GPUs[0].VRAMUsedMB != 300 || caps.GPUs[1].VRAMUsedMB != 20000 {
+		t.Fatalf("planned uses %d and %d, want each twin's own", caps.GPUs[0].VRAMUsedMB, caps.GPUs[1].VRAMUsedMB)
+	}
+}
+
+// A budget figure that is not a budget (free above the total) proves nothing,
+// even when the other twin's figure fits: the idle twin's "use" would read as
+// negative and pass the tolerance, lowering the charge of a card whose
+// ordinal was never shown.
+func TestAMDSelectionTwinProofRejectsFreeAboveTotal(t *testing.T) {
+	selectorsOn(t)
+	root := fakeMI50Sysfs(t, 2, false, 300, 20000)
+	loader := mi50Loader(2, false, 300, 20000)
+	var calls []string
+	_, caps, err := resolveMI50Selection(t, root, "amd:0", 2, loader, &calls)
+	if err != nil || caps.GPUs[0].VRAMUsedMB != 300 {
+		t.Fatalf("honest budget: %v, planned %+v", err, caps)
+	}
+	loader.devices[1].usedMB = -300 // free = total + 200
+	_, caps, err = resolveMI50Selection(t, root, "amd:0", 2, loader, &calls)
+	if err != nil || caps.GPUs[0].VRAMUsedMB != 20000 {
+		t.Fatalf("free above total: %v, planned %+v, want the fuller twin's 20000", err, caps)
+	}
+}

@@ -187,7 +187,8 @@ func estimateVRAMFromName(name string) int {
 		return 8192
 	// Vega 20 compute parts. RADV names the MI50 "AMD Instinct MI60 / MI50",
 	// a name shared by 16 GiB and 32 GiB boards, so the smaller is assumed
-	// until the heap lookup gives the real size.
+	// until the heap lookup gives the real size. The MI100 (Arcturus) was
+	// only built with 32 GiB.
 	case strings.Contains(lower, "mi100"):
 		return 32768
 	case strings.Contains(lower, "mi50"), strings.Contains(lower, "mi60"), strings.Contains(lower, "radeon vii"), strings.Contains(lower, "radeon pro vii"):

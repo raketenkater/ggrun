@@ -28,9 +28,10 @@ import (
 //
 // The gate (nonCUDAAdmissionApplies) is GGRUN_EXPERIMENTAL_AMD=1 on Linux, a
 // non-CUDA backend dialect, and an OS inventory with GPUs of more than one
-// vendor, or an AMD --gpus selection on a host whose GPUs are all AMD. Every host without the opt-in, and every CUDA-family backend, reads
-// nothing new. With the opt-in and a Vulkan backend each gate check reads the
-// sysfs PCI inventory; on a single-vendor host that read is all, and the
+// vendor, or an AMD --gpus selection on a host whose GPUs are all AMD. Every
+// host without the opt-in, and every CUDA-family backend, reads nothing new.
+// With the opt-in and a Vulkan backend each gate check reads the sysfs PCI
+// inventory; on a single-vendor host that read is all, and the
 // launch is today's byte for byte (no listing, no reader).
 
 // admissionRowsScopeVersion is the calibration and verified-config scope of
@@ -59,9 +60,15 @@ func admissionRowPrefix(be *backendInfo) string {
 // third condition (a device outside the primary group, or a backend API that
 // is not the primary group's) always holds. ROCm is the AMD group's own API,
 // so it applies only with an AMD card beside a GPU of another vendor: caps
-// holds a GPU the inventory names AMD at its PCI address. The answer does not
-// depend on which other GPUs caps holds, so the detection-time and runtime
-// capabilities agree.
+// holds a GPU the inventory names AMD at its PCI address.
+//
+// The answer depends on caps only through the GPUs it holds at a PCI address:
+// on a multi-vendor host any caps agree, but on a single-vendor AMD host the
+// detection-time caps (vulkaninfo, no address) answer false and the caps after
+// an AMD selection answer true. Every caller therefore passes the caps of the
+// launch after applyVendorSelection (cmdLaunch and planLaunch), so the scope
+// key agrees at lookup and save; a caller holding detection-time caps would
+// not (TestAMDOnlyHostSelection pins both answers).
 func nonCUDAAdmissionApplies(be *backendInfo, caps *detect.Capabilities, inventory func() []detect.PCIDisplay) bool {
 	if be == nil || caps == nil || len(caps.GPUs) == 0 || inventory == nil || !detect.ExperimentalAMD() {
 		return false

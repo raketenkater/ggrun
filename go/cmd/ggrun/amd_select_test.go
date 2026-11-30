@@ -384,7 +384,7 @@ func TestAMDSelectionOnVulkanPairsIdenticalCards(t *testing.T) {
 	}
 	calls = nil
 	if _, _, err := applyVendorSelection(req, vulkan(), synthTwoNVIDIA(), vendorVulkanListers(loader, &calls)); err == nil ||
-		!strings.Contains(err.Error(), "matches 2 Vulkan devices by name and total") || !strings.Contains(err.Error(), "ambiguous") || len(calls) != 0 {
+		!strings.Contains(err.Error(), "matches 2 Vulkan device(s) by name and total") || !strings.Contains(err.Error(), "ambiguous") || len(calls) != 0 {
 		t.Fatalf("two listed of three identical cards: %v, listings %q", err, calls)
 	}
 

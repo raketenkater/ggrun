@@ -25,8 +25,9 @@ import (
 //   - Vulkan: no listing prints a PCI address, so the card is found in the
 //     backend's default listing by its total memory, leaving out every device
 //     named like a detected GPU or another vendor; identical cards pair with
-//     their candidates in PCI address order (vulkanVendorDevices). The export is the card's raw Vulkan index (vulkanRawIndices),
-//     and the listing under it must show exactly the selected cards;
+//     their candidates in PCI address order (vulkanVendorDevices). The export
+//     is the card's raw Vulkan index (vulkanRawIndices), and the listing under
+//     it must show exactly the selected cards;
 //   - HIP (ROCm): ROCR_VISIBLE_DEVICES names each card by its KFD unique id,
 //     so the listing under it shows only those; count and totals must match.
 //     ROCr surfaces the listed GPUs in the order of the list's tokens (its
@@ -53,7 +54,11 @@ type vendorDevice struct {
 	// Twins are the inventory's AMD cards that no Vulkan listing can tell
 	// from this one (same device id and total, amdgpu-driven), itself among
 	// them, in PCI address order.
-	Twins   []detect.PCIDisplay
+	Twins []detect.PCIDisplay
+	// Unread are the amdgpu cards of this card's device id whose memory
+	// could not be read (a runtime-suspended card): they are not in Twins,
+	// yet a Vulkan listing may show them.
+	Unread  []detect.PCIDisplay
 	Token   string // the --gpus token that named it
 	Host    int    // its index in the launch's GPU list, after the detected GPUs
 	Row     string // the backend's device name: prefix + ordinal, e.g. "ROCm0"
@@ -338,7 +343,7 @@ func resolveGPUSelectors(req *launchRequest, caps *detect.Capabilities, displays
 			}
 			return "", fmt.Errorf("--gpus %s: the memory of %s at %s is unknown (%s); %s, then retry", flag, d.Name, d.Address, why, next)
 		}
-		sel.Devices = append(sel.Devices, vendorDevice{Display: d, Token: p.token, Twins: amdTwins(d, amd)})
+		sel.Devices = append(sel.Devices, vendorDevice{Display: d, Token: p.token, Twins: amdTwins(d, amd), Unread: amdUnread(d, amd)})
 	}
 	sort.Slice(sel.Devices, func(i, j int) bool { return sel.Devices[i].Display.Address < sel.Devices[j].Display.Address })
 	req.vendorSelection = sel
@@ -384,6 +389,38 @@ func amdTwins(d detect.PCIDisplay, amd []detect.PCIDisplay) []detect.PCIDisplay 
 	}
 	sort.Slice(twins, func(i, j int) bool { return twins[i].Address < twins[j].Address })
 	return twins
+}
+
+// amdUnread are the amdgpu cards of amd that have d's device id and no
+// readable VRAM total (runtime-suspended, say), d excluded: amdTwins cannot
+// count them, so a refusal that compares counts must say they exist.
+func amdUnread(d detect.PCIDisplay, amd []detect.PCIDisplay) []detect.PCIDisplay {
+	var out []detect.PCIDisplay
+	for _, o := range amd {
+		if o.Address != d.Address && o.DeviceID == d.DeviceID && o.VRAMTotalMB <= 0 {
+			out = append(out, o)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Address < out[j].Address })
+	return out
+}
+
+// unreadTwinsNote is the part of a count refusal that names cards of the same
+// device id whose memory was not read, and how to bring them back into the
+// count; "" when there are none.
+func unreadTwinsNote(unread []detect.PCIDisplay) string {
+	if len(unread) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(unread))
+	for _, u := range unread {
+		why := u.MemoryNote
+		if why == "" {
+			why = "amdgpu reports no VRAM total"
+		}
+		parts = append(parts, u.Address+": "+why)
+	}
+	return fmt.Sprintf(" and %d more of the same model that could not be read (%s), so the count may be short: wake each one (run any GPU job on it, or as root write \"on\" to its power/control) and retry, or take it out of the backend's device list", len(unread), strings.Join(parts, "; "))
 }
 
 // vendorListers are the backend listings applyVendorSelection runs.
@@ -540,6 +577,20 @@ func vulkanPlannedUsedMB(d vendorDevice) int {
 	return worst
 }
 
+// twinGroupKey names a twin group and the listed devices paired with it: what
+// vulkanTwinOrderProven's answer depends on.
+func twinGroupKey(twins []detect.PCIDisplay, cands []listedDevice) string {
+	var b strings.Builder
+	for _, t := range twins {
+		b.WriteString(t.Address + ",")
+	}
+	b.WriteString("|")
+	for _, c := range cands {
+		b.WriteString(strconv.Itoa(c.Index) + ",")
+	}
+	return b.String()
+}
+
 // vulkanTwinOrderProven lists all twins (cands, the default-listing devices
 // that match them, in the order they are paired with the twins' PCI
 // addresses) under their raw indexes, uncached, and reports whether each
@@ -576,6 +627,9 @@ func vulkanTwinOrderProven(twins []detect.PCIDisplay, cands, listed, raw []liste
 		return false
 	}
 	for j, m := range mem {
+		// A free figure at or above the total is no budget (or a nonsense
+		// one): its "use" would read as zero or negative and could pass the
+		// tolerance of an idle twin, so it proves nothing.
 		used := m.TotalMB - m.FreeMB
 		if m.Ordinal != j || m.FreeMB >= m.TotalMB || used-twins[j].VRAMUsedMB > twinUseToleranceMB || twins[j].VRAMUsedMB-used > twinUseToleranceMB {
 			return false
@@ -632,12 +686,21 @@ func selectOnVulkan(sel *vendorSelection, be *backendInfo, caps *detect.Capabili
 	if fresh == nil {
 		fresh = in.ListVulkanUnder
 	}
+	// One proof listing per twin group: selected twins share their group's
+	// listing and its result.
+	proven := map[string]bool{}
 	for k := range sel.Devices {
 		sel.Devices[k].Row = "Vulkan" + strconv.Itoa(k)
 		sel.Devices[k].Name, sel.Devices[k].TotalMB = launch[k].Name, launch[k].TotalMB
 		if len(sel.Devices[k].Twins) > 1 {
-			sel.Devices[k].TwinOrderProven = vulkanTwinOrderProven(sel.Devices[k].Twins, twins[k], listed, raw,
-				func(visible string) (string, error) { return fresh(be.Path, visible) })
+			key := twinGroupKey(sel.Devices[k].Twins, twins[k])
+			ok, done := proven[key]
+			if !done {
+				ok = vulkanTwinOrderProven(sel.Devices[k].Twins, twins[k], listed, raw,
+					func(visible string) (string, error) { return fresh(be.Path, visible) })
+				proven[key] = ok
+			}
+			sel.Devices[k].TwinOrderProven = ok
 		}
 	}
 	sel.Dialect, sel.VisKey, sel.VisValue, sel.Unset = "vulkan", vulkanVisibleDevicesKey, value, nil
@@ -685,14 +748,16 @@ func vulkanVendorDevices(sel *vendorSelection, caps *detect.Capabilities, listed
 			return nil, nil, fmt.Errorf("the backend's Vulkan listing shows no device like %s at %s (%d MiB); listed: %s", d.Display.Name, d.Display.Address, d.Display.VRAMTotalMB, describeListed(listed))
 		}
 		pick := c[0]
-		if len(c) > 1 {
+		if len(c) > 1 || len(d.Twins) > 1 {
 			// Identical cards: the k-th of them by PCI address is the k-th
 			// candidate by Vulkan index (the Linux Vulkan loader sorts
 			// physical devices of one type by PCI bus); the post-load check
-			// proves it or stops the launch.
+			// proves it or stops the launch. Twins the listing shows in
+			// another number (one hidden from Vulkan) leave the ordinal
+			// unknown, so that is refused before any card is picked.
 			rank := slices.IndexFunc(d.Twins, func(t detect.PCIDisplay) bool { return t.Address == d.Display.Address })
 			if len(d.Twins) != len(c) || rank < 0 {
-				return nil, nil, fmt.Errorf("%s at %s matches %d Vulkan devices by name and total (%s), the PCI inventory has %d such card(s), and no Vulkan listing gives a PCI address; the match is ambiguous: use a HIP (ROCm) build", d.Display.Name, d.Display.Address, len(c), describeListed(c), len(d.Twins))
+				return nil, nil, fmt.Errorf("%s at %s matches %d Vulkan device(s) by name and total (%s), the PCI inventory has %d such card(s)%s, and no Vulkan listing gives a PCI address; the match is ambiguous: use a HIP (ROCm) build", d.Display.Name, d.Display.Address, len(c), describeListed(c), len(d.Twins), unreadTwinsNote(d.Unread))
 			}
 			pick = c[rank]
 		}
