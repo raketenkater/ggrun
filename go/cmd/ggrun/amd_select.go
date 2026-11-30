@@ -59,10 +59,9 @@ type vendorDevice struct {
 	Row     string // the backend's device name: prefix + ordinal, e.g. "ROCm0"
 	Name    string // as the backend lists it
 	TotalMB int    // as the backend lists it
-	// ListedFreeMB is the free memory the backend's listing under the
-	// launch's visibility reports for this ordinal (Vulkan); it is below
-	// TotalMB only when the driver reports a memory budget.
-	ListedFreeMB int
+	// TwinOrderProven is set (Vulkan) when a fresh listing of all of this
+	// card's twins, in the assumed order, showed each twin's own amdgpu use.
+	TwinOrderProven bool
 }
 
 // vendorSelection is a resolved AMD selection. Dialect and the visibility
@@ -391,12 +390,26 @@ func amdTwins(d detect.PCIDisplay, amd []detect.PCIDisplay) []detect.PCIDisplay 
 type vendorListers struct {
 	ListVulkan      func(path string) ([]listedDevice, error)
 	ListVulkanUnder func(path, visible string) (string, error)
+	// ListVulkanFresh is ListVulkanUnder never served from the cache, for
+	// the free figures of the twin check; nil uses ListVulkanUnder (a
+	// one-shot dry run, whose cache holds only its own listings).
+	ListVulkanFresh func(path, visible string) (string, error)
 	ListUnderEnv    func(path string, env []string) (string, error)
 	Environ         func() []string
 }
 
 func launchVendorListers() vendorListers {
-	return vendorListers{ListVulkan: listVulkanDevices, ListVulkanUnder: listVulkanOutputUnder, ListUnderEnv: listDevicesUnderEnv, Environ: os.Environ}
+	return vendorListers{ListVulkan: listVulkanDevices, ListVulkanUnder: listVulkanOutputUnder, ListVulkanFresh: listVulkanOutputUnderFresh, ListUnderEnv: listDevicesUnderEnv, Environ: os.Environ}
+}
+
+// listVulkanOutputUnderFresh is listVulkanOutputUnder without the cache: its
+// "MiB free" figures are read.
+func listVulkanOutputUnderFresh(path, visible string) (string, error) {
+	listing := devicelist.Run(devicelist.Probe{Binary: path, Env: vulkanListingEnv(visible, true), Timeout: devicelist.DefaultTimeout, NoCache: true})
+	if listing.Output == "" && listing.Err != nil {
+		return "", fmt.Errorf("%s --list-devices: %w", path, listing.Err)
+	}
+	return listing.Output, nil
 }
 
 // listDevicesUnderEnv is the backend's listing under exactly env.
@@ -482,7 +495,7 @@ func applyVendorSelection(req *launchRequest, be *backendInfo, caps *detect.Capa
 		if sel.Dialect == "vulkan" {
 			// Which of identical cards a Vulkan ordinal is, is proven only
 			// after load (vulkanPlannedUsedMB).
-			g.VRAMUsedMB, _ = vulkanPlannedUsedMB(sel.Devices[k])
+			g.VRAMUsedMB = vulkanPlannedUsedMB(sel.Devices[k])
 		}
 		out.GPUs = append(out.GPUs, g)
 		hosts = append(hosts, strconv.Itoa(sel.Devices[k].Host))
@@ -511,41 +524,64 @@ var pcieLaneMBps = map[int]int{1: 250, 2: 500, 3: 985, 4: 1969, 5: 3938}
 const twinUseToleranceMB = 1024
 
 // vulkanPlannedUsedMB is the memory use a Vulkan ordinal of an AMD selection
-// is planned (and so admitted, which never exceeds the plan) with. A card
-// without twins: its own. With twins the ordinal is paired by order and the
-// post-load check proves it; before load:
-//   - when the twins' uses agree within the tolerance, any of them is the
-//     ordinal's for capacity: the largest;
-//   - when the listing reports a budget, the use it implies names the card:
-//     the planned twin's use matches it (planned with the larger of the two),
-//     or only another twin's does and the pairing is refused;
-//   - otherwise (no budget, or no twin matches) the fullest twin's.
-func vulkanPlannedUsedMB(d vendorDevice) (int, error) {
-	own := d.Display.VRAMUsedMB
-	if len(d.Twins) <= 1 {
-		return own, nil
+// is planned (and so admitted, which never exceeds the plan) with. Without
+// twins it is the card's own. With twins the ordinal is paired by order, and
+// the post-load check, which runs only after the model has loaded, is what
+// proves it; so the plan charges the fullest twin unless the pairing was
+// proven before load (vulkanTwinOrderProven), when the card's own use holds.
+func vulkanPlannedUsedMB(d vendorDevice) int {
+	if len(d.Twins) <= 1 || d.TwinOrderProven {
+		return d.Display.VRAMUsedMB
 	}
-	worst, least := own, own
+	worst := d.Display.VRAMUsedMB
 	for _, t := range d.Twins {
-		worst, least = max(worst, t.VRAMUsedMB), min(least, t.VRAMUsedMB)
+		worst = max(worst, t.VRAMUsedMB)
 	}
-	if worst-least <= twinUseToleranceMB || d.TotalMB <= 0 || d.ListedFreeMB >= d.TotalMB {
-		return worst, nil
+	return worst
+}
+
+// vulkanTwinOrderProven lists all twins (cands, the default-listing devices
+// that match them, in the order they are paired with the twins' PCI
+// addresses) under their raw indexes, uncached, and reports whether each
+// ordinal's budget-derived use is its paired twin's amdgpu use and the uses
+// tell the twins apart. That one listing shows the driver's budget counts
+// every process (a full twin reads full) and that the Vulkan order is the PCI
+// order. Twins of equal use prove nothing, and need nothing: any of them is
+// the ordinal's for capacity, and the fullest is charged.
+func vulkanTwinOrderProven(twins []detect.PCIDisplay, cands, listed, raw []listedDevice, listUnder func(visible string) (string, error)) bool {
+	if len(twins) < 2 || len(cands) != len(twins) || listUnder == nil {
+		return false
 	}
-	listedUsed := d.TotalMB - d.ListedFreeMB
-	near := func(used int) bool {
-		return used-listedUsed <= twinUseToleranceMB && listedUsed-used <= twinUseToleranceMB
-	}
-	if near(own) {
-		return max(own, listedUsed), nil
-	}
-	for _, t := range d.Twins {
-		if t.Address != d.Display.Address && near(t.VRAMUsedMB) {
-			return 0, fmt.Errorf("%s (%s) reports %d MiB in use, which matches the identical card at %s (%d MiB), not the selected %s at %s (%d MiB): the Vulkan order is not the PCI order here; use a HIP (ROCm) build",
-				d.Row, d.Name, listedUsed, t.Address, t.VRAMUsedMB, d.Token, d.Display.Address, own)
+	distinct := false
+	for i := range twins {
+		for j := range twins {
+			if d := twins[i].VRAMUsedMB - twins[j].VRAMUsedMB; d > twinUseToleranceMB {
+				distinct = true
+			}
 		}
 	}
-	return worst, nil
+	if !distinct {
+		return false
+	}
+	indices, err := vulkanRawIndices(listed, cands, raw)
+	if err != nil {
+		return false
+	}
+	out, err := listUnder(strings.Join(indices, ","))
+	if err != nil || vulkanVisibleListingMatches(cands, parseVulkanDeviceList(out)) != nil {
+		return false
+	}
+	mem := parseListedMemory("Vulkan", out)
+	if len(mem) != len(twins) {
+		return false
+	}
+	for j, m := range mem {
+		used := m.TotalMB - m.FreeMB
+		if m.Ordinal != j || m.FreeMB >= m.TotalMB || used-twins[j].VRAMUsedMB > twinUseToleranceMB || twins[j].VRAMUsedMB-used > twinUseToleranceMB {
+			return false
+		}
+	}
+	return true
 }
 
 // vendorDeviceGPU is the launch's view of a selected card: name and listing
@@ -571,7 +607,7 @@ func selectOnVulkan(sel *vendorSelection, be *backendInfo, caps *detect.Capabili
 	if err != nil {
 		return err
 	}
-	launch, err := vulkanVendorDevices(sel, caps, listed)
+	launch, twins, err := vulkanVendorDevices(sel, caps, listed)
 	if err != nil {
 		return err
 	}
@@ -592,19 +628,16 @@ func selectOnVulkan(sel *vendorSelection, be *backendInfo, caps *detect.Capabili
 	if err != nil {
 		return fmt.Errorf("the listing under %s=%s does not show the selection: %v", vulkanVisibleDevicesKey, value, err)
 	}
-	free := map[int]int{}
-	for _, m := range parseListedMemory("Vulkan", out) {
-		free[m.Ordinal] = m.FreeMB
+	fresh := in.ListVulkanFresh
+	if fresh == nil {
+		fresh = in.ListVulkanUnder
 	}
 	for k := range sel.Devices {
 		sel.Devices[k].Row = "Vulkan" + strconv.Itoa(k)
 		sel.Devices[k].Name, sel.Devices[k].TotalMB = launch[k].Name, launch[k].TotalMB
-		sel.Devices[k].ListedFreeMB = launch[k].TotalMB
-		if f, ok := free[k]; ok {
-			sel.Devices[k].ListedFreeMB = f
-		}
-		if _, err := vulkanPlannedUsedMB(sel.Devices[k]); err != nil {
-			return err
+		if len(sel.Devices[k].Twins) > 1 {
+			sel.Devices[k].TwinOrderProven = vulkanTwinOrderProven(sel.Devices[k].Twins, twins[k], listed, raw,
+				func(visible string) (string, error) { return fresh(be.Path, visible) })
 		}
 	}
 	sel.Dialect, sel.VisKey, sel.VisValue, sel.Unset = "vulkan", vulkanVisibleDevicesKey, value, nil
@@ -619,7 +652,7 @@ func selectOnVulkan(sel *vendorSelection, be *backendInfo, caps *detect.Capabili
 // and the candidates are equally many, whether or not every twin is selected;
 // the post-load check is the authority on which is which, and the plan charges
 // what vulkanPlannedUsedMB can prove. Otherwise the match is ambiguous and refused.
-func vulkanVendorDevices(sel *vendorSelection, caps *detect.Capabilities, listed []listedDevice) ([]listedDevice, error) {
+func vulkanVendorDevices(sel *vendorSelection, caps *detect.Capabilities, listed []listedDevice) ([]listedDevice, [][]listedDevice, error) {
 	detected := map[string]bool{}
 	if caps != nil && !sel.Replace {
 		for _, g := range caps.GPUs {
@@ -649,7 +682,7 @@ func vulkanVendorDevices(sel *vendorSelection, caps *detect.Capabilities, listed
 	for i, d := range sel.Devices {
 		c := candidates[i]
 		if len(c) == 0 {
-			return nil, fmt.Errorf("the backend's Vulkan listing shows no device like %s at %s (%d MiB); listed: %s", d.Display.Name, d.Display.Address, d.Display.VRAMTotalMB, describeListed(listed))
+			return nil, nil, fmt.Errorf("the backend's Vulkan listing shows no device like %s at %s (%d MiB); listed: %s", d.Display.Name, d.Display.Address, d.Display.VRAMTotalMB, describeListed(listed))
 		}
 		pick := c[0]
 		if len(c) > 1 {
@@ -659,17 +692,17 @@ func vulkanVendorDevices(sel *vendorSelection, caps *detect.Capabilities, listed
 			// proves it or stops the launch.
 			rank := slices.IndexFunc(d.Twins, func(t detect.PCIDisplay) bool { return t.Address == d.Display.Address })
 			if len(d.Twins) != len(c) || rank < 0 {
-				return nil, fmt.Errorf("%s at %s matches %d Vulkan devices by name and total (%s), the PCI inventory has %d such card(s), and no Vulkan listing gives a PCI address; the match is ambiguous: use a HIP (ROCm) build", d.Display.Name, d.Display.Address, len(c), describeListed(c), len(d.Twins))
+				return nil, nil, fmt.Errorf("%s at %s matches %d Vulkan devices by name and total (%s), the PCI inventory has %d such card(s), and no Vulkan listing gives a PCI address; the match is ambiguous: use a HIP (ROCm) build", d.Display.Name, d.Display.Address, len(c), describeListed(c), len(d.Twins))
 			}
 			pick = c[rank]
 		}
 		if used[pick.Index] {
-			return nil, fmt.Errorf("Vulkan%d matches more than one selected card", pick.Index)
+			return nil, nil, fmt.Errorf("Vulkan%d matches more than one selected card", pick.Index)
 		}
 		used[pick.Index] = true
 		launch[i] = pick
 	}
-	return launch, nil
+	return launch, candidates, nil
 }
 
 func describeListed(listed []listedDevice) string {

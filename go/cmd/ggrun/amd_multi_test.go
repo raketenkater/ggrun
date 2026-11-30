@@ -120,8 +120,9 @@ func TestAMDOnlyHostSelection(t *testing.T) {
 		planUsed []int // VRAMUsedMB planned per picked card on Vulkan
 	}{
 		{name: "two MI50, both", cards: 2, flag: "amd:0,amd:1", picked: []int{0, 1}, vkRaw: "1,2", vkFlag: "0,1", usedMBs: []int{0, 0}, planUsed: []int{0, 0}},
-		// The budget names the card: the served model's card is not charged.
-		{name: "two MI50, the second beside a served model", cards: 2, flag: "amd:1", picked: []int{1}, vkRaw: "2", vkFlag: "0", usedMBs: []int{20000, 0}, planUsed: []int{100}},
+		// A fresh listing shows both twins' uses in PCI order: the served
+		// model's card is not charged to the other.
+		{name: "two MI50, the second beside a served model", cards: 2, flag: "amd:1", picked: []int{1}, vkRaw: "2", vkFlag: "0", usedMBs: []int{20000, 0}, planUsed: []int{0}},
 		{name: "two MI50, the served card", cards: 2, flag: "amd:0", picked: []int{0}, vkRaw: "1", vkFlag: "0", usedMBs: []int{20000, 0}, planUsed: []int{20000}},
 		{name: "two MI50, by address", cards: 2, flag: "pci:" + mi50Address(0), picked: []int{0}, vkRaw: "1", vkFlag: "0", usedMBs: []int{0, 500}, planUsed: []int{500}},
 		{name: "six MI50, two in the middle", cards: 6, flag: "amd:4,amd:3", picked: []int{3, 4}, vkRaw: "4,5", vkFlag: "0,1", usedMBs: []int{0, 0, 0, 100, 200, 0}, planUsed: []int{200, 200}},
