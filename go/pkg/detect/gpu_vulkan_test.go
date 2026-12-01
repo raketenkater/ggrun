@@ -41,3 +41,24 @@ VkPhysicalDeviceMemoryProperties:
 		t.Fatalf("integrated GPU must be skipped (its DEVICE_LOCAL heap is shared RAM), got %d", heaps["AMD Radeon Graphics"])
 	}
 }
+
+// A Vega 20 card whose heap lookup failed is planned at the smallest board
+// its name covers, never at the 4 GiB default and never above the card.
+func TestEstimateVRAMFromNameVega20(t *testing.T) {
+	for name, want := range map[string]int{
+		"AMD Instinct MI60 / MI50 (RADV VEGA20)": 16384,
+		"AMD Radeon VII (RADV VEGA20)":           16384,
+		"AMD Radeon Pro VII (RADV VEGA20)":       16384,
+		"AMD Instinct MI100 (RADV ARCTURUS)":     32768,
+		"AMD Radeon RX 7900 XTX (RADV NAVI31)":   24576,
+		"Some Unknown GPU":                       4096,
+	} {
+		if got := estimateVRAMFromName(name); got != want {
+			t.Errorf("%s: %d MiB, want %d", name, got, want)
+		}
+	}
+	gpus := parseVulkanGPUs("GPU0:\n\tapiVersion = 1.3.255\n\tdeviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU\n\tdeviceName = AMD Instinct MI60 / MI50 (RADV VEGA20)\n")
+	if len(gpus) != 1 || gpus[0].VRAMTotalMB != 16384 || gpus[0].PCIBusID != "" || gpus[0].VRAMUsedMB != 0 {
+		t.Fatalf("summary parse %+v", gpus)
+	}
+}
