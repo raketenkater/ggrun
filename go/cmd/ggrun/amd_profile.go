@@ -239,7 +239,7 @@ func (p *amdProfilePlan) apply(w io.Writer) {
 	if needGuard {
 		h, err := p.startGuard(p.sys, p.journalDir, func(msg string) {
 			fmt.Fprintf(os.Stderr, "[launch] AMD power profile: %s\n", msg)
-			p.markUnsettled("the restore guardian exited early and the cards were put back")
+			p.markUnsettled("the restore guardian exited early and this launch let go of the cards")
 		})
 		if err != nil {
 			fmt.Fprintf(w, "[launch] AMD power profile: not changed on %s: the restore guardian did not start (%v)\n", strings.Join(p.addresses, ", "), err)

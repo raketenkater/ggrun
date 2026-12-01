@@ -608,6 +608,53 @@ func TestJoinerKilledAfterSetterEndsRestoresAtOnce(t *testing.T) {
 	})
 }
 
+// A guardian dies while its launch holds the card with another launch: the
+// launch leaves the record by its own entry (launch pid and guardian pid) and
+// does not restore; the other launch's end then restores.
+func TestLostGuardianLeavesASharedCard(t *testing.T) {
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 0, "auto")
+	journal := t.TempDir()
+	lostCh := make(chan string, 1)
+	opts := testGuardOptions(t, h.root, journal)
+	opts.OnLost = func(m string) { lostCh <- m }
+	g1, err := StartGuard(h.sysfs(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g2, err := StartGuard(h.sysfs(), testGuardOptions(t, h.root, journal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = g2.Release(5 * time.Second) }()
+	if o := h.sysfs().Apply([]string{addrA}, g1)[0]; !o.Set {
+		t.Fatalf("outcome %+v", o)
+	}
+	if o := h.sysfs().Apply([]string{addrA}, g2)[0]; !o.Joined {
+		t.Fatalf("outcome %+v", o)
+	}
+	writes, held := len(c.writes), onDisk(t, h.root)
+	_ = g1.cmd.Process.Kill()
+	var msg string
+	select {
+	case msg = <-lostCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no OnLost")
+	}
+	if !strings.Contains(msg, "still held by another ggrun launch") || len(c.writes) != writes || onDisk(t, h.root) != held {
+		t.Fatalf("message %q writes %v %q", msg, c.writes[writes:], onDisk(t, h.root))
+	}
+	if hs := journalHolders(t, journal); len(hs) != 1 || !g2.isSelf(hs[0]) {
+		t.Fatalf("holders %+v", hs)
+	}
+	if err := g2.Release(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := onDisk(t, h.root); got != restoredOnDisk {
+		t.Fatalf("not restored by the last holder: %q", got)
+	}
+}
+
 // COMPUTE that ggrun did not set (no record) is neither joined nor restored
 // by any launch.
 func TestForeignComputeUntouchedByTwoLaunches(t *testing.T) {
