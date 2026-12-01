@@ -4,6 +4,8 @@ package amdprofile
 
 import (
 	"bufio"
+	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -383,32 +385,370 @@ func TestLockWaitPrintsOneLine(t *testing.T) {
 	}
 }
 
-// Two launches race for one idle card: exactly one sets COMPUTE and journals
-// it; the other finds it already active and leaves it.
+// Two launches race for one idle card: exactly one sets COMPUTE and the
+// other joins it. The card stays on COMPUTE while either holds it and is
+// restored when the last one ends, whichever order they end in.
 func TestTwoLaunchesOneCard(t *testing.T) {
+	for _, setterFirst := range []bool{true, false} {
+		h := newFakeHost(t)
+		c := h.add(t, addrA, 0, "auto")
+		journal := t.TempDir()
+		var mu sync.Mutex
+		sys := h.sysfs()
+		inner := sys.Write
+		sys.Write = func(p, v string) error { mu.Lock(); defer mu.Unlock(); return inner(p, v) }
+		var wg sync.WaitGroup
+		outs := make([]Outcome, 2)
+		gs := make([]*Guard, 2)
+		for i := range outs {
+			g, err := StartGuard(sys, testGuardOptions(t, h.root, journal))
+			if err != nil {
+				t.Fatal(err)
+			}
+			gs[i] = g
+			defer func() { _ = g.Release(5 * time.Second) }()
+			wg.Add(1)
+			go func(i int, g *Guard) {
+				defer wg.Done()
+				outs[i] = sys.Apply([]string{addrA}, g)[0]
+			}(i, g)
+		}
+		wg.Wait()
+		if outs[0].Set == outs[1].Set || outs[0].Joined == outs[1].Joined || outs[0].Set == outs[0].Joined ||
+			!outs[0].Compute || !outs[1].Compute {
+			t.Fatalf("outcomes %+v", outs)
+		}
+		setter, joiner := gs[0], gs[1]
+		if outs[1].Set {
+			setter, joiner = gs[1], gs[0]
+		}
+		if n := len(journalHolders(t, journal)); n != 2 {
+			t.Fatalf("holders %d", n)
+		}
+		first, last := setter, joiner
+		if !setterFirst {
+			first, last = joiner, setter
+		}
+		writes, held := len(c.writes), onDisk(t, h.root)
+		if c.level != "manual" || c.active != 5 {
+			t.Fatalf("card %s/%d", c.level, c.active)
+		}
+		if err := first.Release(5 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.writes) != writes || onDisk(t, h.root) != held || len(journalHolders(t, journal)) != 1 {
+			t.Fatalf("setterFirst=%v: the first to end changed the card: %v %q", setterFirst, c.writes[writes:], onDisk(t, h.root))
+		}
+		if err := last.Release(5 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if got := onDisk(t, h.root); got != restoredOnDisk {
+			t.Fatalf("setterFirst=%v: not restored by the last: %q", setterFirst, got)
+		}
+		if _, err := os.Stat(filepath.Join(journal, addrA+".json")); !os.IsNotExist(err) {
+			t.Fatalf("journal kept: %v", err)
+		}
+	}
+}
+
+// onDisk is the card's two files: a guardian writes them directly, so the
+// fake card's own state does not see its restore.
+func onDisk(t *testing.T, root string) string {
+	t.Helper()
+	dir := filepath.Join(root, addrA)
+	return readTrim(t, filepath.Join(dir, LevelFile)) + "|" + readTrim(t, filepath.Join(dir, ProfileFile))
+}
+
+// restoredOnDisk is what a guardian's restore of BOOTUP_DEFAULT at auto writes.
+const restoredOnDisk = "auto|0"
+
+func journalHolders(t *testing.T, dir string) []holderEntry {
+	t.Helper()
+	j, err := readJournal(dir, addrA)
+	if err != nil {
+		t.Fatalf("journal: %v", err)
+	}
+	return j.holders()
+}
+
+// joinerMain is a launch process that joins the change on addrA (it only
+// reads sysfs), says "joined <guardian pid>" and waits to be killed.
+func joinerMain() int {
+	root, journal := os.Getenv(testRootEnv), os.Getenv(testJoinerEnv)
+	exe, _ := os.Executable()
+	g, err := StartGuard(Sysfs{Root: root}, GuardOptions{Exe: exe, JournalDir: journal, Env: []string{testRootEnv + "=" + root}})
+	if err != nil {
+		return 3
+	}
+	if o := (Sysfs{Root: root}).Apply([]string{addrA}, g)[0]; !o.Joined {
+		_, _ = os.Stdout.WriteString("not joined: " + o.Note + "\n")
+		return 4
+	}
+	_, _ = os.Stdout.WriteString("joined " + strconv.Itoa(g.cmd.Process.Pid) + "\n")
+	time.Sleep(time.Minute)
+	return 0
+}
+
+const testJoinerEnv = "AMDPROFILE_TEST_JOINER"
+
+func startJoiner(t *testing.T, root, journal string) (*exec.Cmd, int) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := exec.Command(exe)
+	j.Env = append(os.Environ(), testRootEnv+"="+root, testJoinerEnv+"="+journal)
+	stdout, _ := j.StdoutPipe()
+	if err := j.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Process.Kill(); _ = j.Wait() })
+	line, _ := bufio.NewReader(stdout).ReadString('\n')
+	gpid, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "joined ")))
+	if !strings.HasPrefix(line, "joined ") || err != nil {
+		t.Fatalf("joiner: %q", line)
+	}
+	return j, gpid
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Holders in other processes: a joiner killed with SIGKILL is removed by its
+// guardian and the card stays; a joiner killed together with its guardian
+// leaves a stale entry, which the last live holder prunes before it restores.
+func TestJoinedHoldersKilled(t *testing.T) {
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 0, "auto")
+	journal := filepath.Join(t.TempDir(), "amd-profile")
+	g, err := StartGuard(h.sysfs(), testGuardOptions(t, h.root, journal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = g.Release(5 * time.Second) }()
+	if out := h.sysfs().Apply([]string{addrA}, g); !out[0].Set {
+		t.Fatalf("outcome %+v", out[0])
+	}
+	if !Joinable(h.sysfs(), journal, addrA) {
+		t.Fatal("a held change is not joinable")
+	}
+	j1, _ := startJoiner(t, h.root, journal)
+	j2, g2 := startJoiner(t, h.root, journal)
+	if n := len(journalHolders(t, journal)); n != 3 {
+		t.Fatalf("holders %d", n)
+	}
+	writes, held := len(c.writes), onDisk(t, h.root)
+
+	_ = j1.Process.Signal(syscall.SIGKILL) // the launch alone: its guardian leaves
+	_ = j1.Wait()
+	waitFor(t, "the killed joiner's guardian to leave", func() bool { return len(journalHolders(t, journal)) == 2 })
+	if len(c.writes) != writes || onDisk(t, h.root) != held {
+		t.Fatalf("a joiner's end changed the card: %v %q", c.writes[writes:], onDisk(t, h.root))
+	}
+
+	// Launch and guardian both killed, stopped first so neither can leave.
+	_ = syscall.Kill(g2, syscall.SIGSTOP)
+	_ = j2.Process.Signal(syscall.SIGSTOP)
+	_ = syscall.Kill(g2, syscall.SIGKILL)
+	_ = j2.Process.Signal(syscall.SIGKILL)
+	_ = j2.Wait()
+	waitFor(t, "the killed guardian to be reaped", func() bool { return !processRuns(g2, 0) })
+	if n := len(journalHolders(t, journal)); n != 2 || len(c.writes) != writes || onDisk(t, h.root) != held {
+		t.Fatalf("holders %d writes %v %q", n, c.writes[writes:], onDisk(t, h.root))
+	}
+
+	if err := g.Release(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := onDisk(t, h.root); got != restoredOnDisk {
+		t.Fatalf("the last live holder did not restore: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(journal, addrA+".json")); !os.IsNotExist(err) {
+		t.Fatalf("journal kept: %v", err)
+	}
+}
+
+// The launch that set COMPUTE ends cleanly while a joiner runs: the card
+// stays. Then the joiner is killed with SIGKILL: its own guardian, now the
+// last holder, restores the card at once, without waiting for a next launch.
+func TestJoinerKilledAfterSetterEndsRestoresAtOnce(t *testing.T) {
 	h := newFakeHost(t)
 	h.add(t, addrA, 0, "auto")
+	journal := filepath.Join(t.TempDir(), "amd-profile")
+	g, err := StartGuard(h.sysfs(), testGuardOptions(t, h.root, journal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := h.sysfs().Apply([]string{addrA}, g); !out[0].Set {
+		t.Fatalf("outcome %+v", out[0])
+	}
+	held := onDisk(t, h.root)
+	j, _ := startJoiner(t, h.root, journal)
+	if err := g.Release(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := onDisk(t, h.root); got != held || len(journalHolders(t, journal)) != 1 {
+		t.Fatalf("the setter's end changed the card while the joiner runs: %q", got)
+	}
+	_ = j.Process.Signal(syscall.SIGKILL)
+	_ = j.Wait()
+	waitFor(t, "the joiner's guardian to restore", func() bool { return onDisk(t, h.root) == restoredOnDisk })
+	waitFor(t, "the record to go", func() bool {
+		_, err := os.Stat(filepath.Join(journal, addrA+".json"))
+		return os.IsNotExist(err)
+	})
+}
+
+// COMPUTE that ggrun did not set (no record) is neither joined nor restored
+// by any launch.
+func TestForeignComputeUntouchedByTwoLaunches(t *testing.T) {
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 5, "manual")
 	journal := t.TempDir()
-	var mu sync.Mutex
-	sys := h.sysfs()
-	inner := sys.Write
-	sys.Write = func(p, v string) error { mu.Lock(); defer mu.Unlock(); return inner(p, v) }
-	var wg sync.WaitGroup
-	outs := make([]Outcome, 2)
-	for i := range outs {
-		g, err := StartGuard(sys, testGuardOptions(t, h.root, journal))
+	held := onDisk(t, h.root)
+	if Joinable(h.sysfs(), journal, addrA) {
+		t.Fatal("foreign COMPUTE joinable")
+	}
+	for i := 0; i < 2; i++ {
+		g, err := StartGuard(h.sysfs(), testGuardOptions(t, h.root, journal))
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = g.Release(5 * time.Second) }()
-		wg.Add(1)
-		go func(i int, g *Guard) {
-			defer wg.Done()
-			outs[i] = sys.Apply([]string{addrA}, g)[0]
-		}(i, g)
+		o := h.sysfs().Apply([]string{addrA}, g)[0]
+		if o.Set || o.Joined || !o.Compute || !strings.Contains(o.Note, "not restored by ggrun") {
+			t.Fatalf("outcome %+v", o)
+		}
+		if _, err := os.Stat(filepath.Join(journal, addrA+".json")); !os.IsNotExist(err) {
+			t.Fatalf("a record of a foreign change: %v", err)
+		}
+		if err := g.Release(5 * time.Second); err != nil {
+			t.Fatal(err)
+		}
 	}
-	wg.Wait()
-	if outs[0].Set == outs[1].Set || !outs[0].Compute || !outs[1].Compute {
-		t.Fatalf("outcomes %+v", outs)
+	if len(c.writes) != 0 || onDisk(t, h.root) != held {
+		t.Fatalf("foreign COMPUTE written: %v %q", c.writes, onDisk(t, h.root))
+	}
+}
+
+// A record whose only holder is a reused PID (same PID, other start time) has
+// no holder: it is not joined; the launch repairs the card and sets it anew.
+// The same record with the real start time (written in the single-holder
+// format of earlier versions) is joined and becomes a two-holder list.
+func TestJoinPIDReuseAndOldFormat(t *testing.T) {
+	start := processStart(os.Getpid())
+	if start == 0 {
+		t.Skip("no process start times")
+	}
+	card := Card{Address: addrA, PrevLevel: "auto", PrevProfile: 0, PrevName: "BOOTUP_DEFAULT", Compute: 5, WroteManual: true, PostLevel: "manual", PostProfile: 5}
+
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 5, "manual")
+	journal := t.TempDir()
+	writeJournal(t, journal, journalEntry{Card: card, Holders: []holderEntry{{PID: os.Getpid(), Start: start + 1}}, BootID: bootID()})
+	if Joinable(h.sysfs(), journal, addrA) {
+		t.Fatal("a reused PID counts as a holder")
+	}
+	g, err := StartGuard(h.sysfs(), testGuardOptions(t, h.root, journal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := h.sysfs().Apply([]string{addrA}, g)[0]
+	if !o.Set || o.Joined || !strings.Contains(o.Note, "previous launch ended") {
+		t.Fatalf("outcome %+v", o)
+	}
+	if hs := journalHolders(t, journal); len(hs) != 1 || !g.isSelf(hs[0]) {
+		t.Fatalf("holders %+v", hs)
+	}
+	if err := g.Release(5 * time.Second); err != nil || onDisk(t, h.root) != restoredOnDisk {
+		t.Fatalf("release %v card %q", err, onDisk(t, h.root))
+	}
+
+	h = newFakeHost(t)
+	c = h.add(t, addrA, 5, "manual")
+	journal = t.TempDir()
+	held := onDisk(t, h.root)
+	writeJournal(t, journal, journalEntry{Card: card, Holder: os.Getpid(), HolderStart: start, BootID: bootID()})
+	g, err = StartGuard(h.sysfs(), testGuardOptions(t, h.root, journal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := h.sysfs().Apply([]string{addrA}, g)[0]; !o.Joined || o.Card != card || len(c.writes) != 0 {
+		t.Fatalf("outcome %+v writes %v", o, c.writes)
+	}
+	j, err := readJournal(journal, addrA)
+	if err != nil || len(j.Holders) != 2 || j.Holder != 0 || j.Guardian != 0 {
+		t.Fatalf("journal %+v %v", j, err)
+	}
+	if err := g.Release(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if hs := journalHolders(t, journal); len(hs) != 1 || hs[0].PID != os.Getpid() || hs[0].Guardian != 0 || len(c.writes) != 0 || onDisk(t, h.root) != held {
+		t.Fatalf("after the joiner left: holders %+v writes %v %q", hs, c.writes, onDisk(t, h.root))
+	}
+}
+
+// The next launch repairs a multi-holder record only when every holder is
+// gone; a record with a live holder is pruned to it and the card left.
+func TestReconcileMultiHolderRecord(t *testing.T) {
+	start := processStart(os.Getpid())
+	if start == 0 {
+		t.Skip("no process start times")
+	}
+	card := Card{Address: addrA, PrevLevel: "auto", PrevProfile: 0, PrevName: "BOOTUP_DEFAULT", Compute: 5, WroteManual: true, PostLevel: "manual", PostProfile: 5}
+	dead1 := holderEntry{PID: os.Getpid(), Start: start + 1}
+	dead2 := holderEntry{PID: os.Getppid(), Start: processStart(os.Getppid()) + 1, Guardian: os.Getpid(), GuardianStart: start + 2}
+	live := holderEntry{PID: os.Getpid(), Start: start}
+
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 5, "manual")
+	dir := t.TempDir()
+	p := writeJournal(t, dir, journalEntry{Card: card, Holders: []holderEntry{dead1, dead2}, BootID: bootID()})
+	if lines := Reconcile(h.sysfs(), dir); len(lines) != 1 || c.level != "auto" || c.active != 0 {
+		t.Fatalf("stale record: %v card %s/%d", lines, c.level, c.active)
+	}
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Fatal("stale record kept")
+	}
+
+	h = newFakeHost(t)
+	c = h.add(t, addrA, 5, "manual")
+	dir = t.TempDir()
+	writeJournal(t, dir, journalEntry{Card: card, Holders: []holderEntry{dead1, live, dead2}, BootID: bootID()})
+	if lines := Reconcile(h.sysfs(), dir); len(lines) != 0 || len(c.writes) != 0 {
+		t.Fatalf("live holder's card reconciled: %v writes %v", lines, c.writes)
+	}
+	j, err := readJournal(dir, addrA)
+	if err != nil || len(j.Holders) != 1 || j.Holders[0] != live {
+		t.Fatalf("not pruned to the live holder: %+v %v", j, err)
+	}
+}
+
+// A guardian whose launch is not in the card's record (another launch set the
+// card again after it was changed away) leaves card and record to that
+// record's live holders, and reports nothing.
+func TestGuardianNotInRecordLeavesIt(t *testing.T) {
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 5, "manual")
+	dir := t.TempDir()
+	card := Card{Address: addrA, PrevLevel: "auto", PrevProfile: 0, PrevName: "BOOTUP_DEFAULT", Compute: 5, WroteManual: true, PostLevel: "manual", PostProfile: 5}
+	other := holderEntry{PID: os.Getpid(), Start: processStart(os.Getpid())}
+	p := writeJournal(t, dir, journalEntry{Card: card, Holders: []holderEntry{other}, BootID: bootID()})
+	before, _ := os.ReadFile(p)
+	b, _ := json.Marshal(guardMessage{Op: "held", Card: card})
+	if code := GuardMain(h.root, []string{dir}, strings.NewReader(string(b)+"\n"), io.Discard); code != 0 {
+		t.Fatalf("exit %d report %v", code, ReadReport(dir))
+	}
+	after, _ := os.ReadFile(p)
+	if len(c.writes) != 0 || string(after) != string(before) {
+		t.Fatalf("writes %v record %s", c.writes, after)
 	}
 }

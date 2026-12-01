@@ -21,7 +21,9 @@
 // Only a card at level auto with a predefined, non-COMPUTE profile is changed:
 // any other level, an active COMPUTE (the user's, another process's, or the
 // kernel's own while a ROCm process runs) and a CUSTOM profile are left as
-// they are and never restored.
+// they are and never restored. The one exception is COMPUTE another ggrun
+// launch set and still holds (its journal says so): a launch joins it as one
+// more holder, and the card is restored when the last holder ends.
 //
 // Every change is announced to a Holder (the restore guardian and its
 // journal, guard.go) before the first write, and its observed result after
@@ -146,11 +148,24 @@ type Card struct {
 // Held with the observed result, Drop when the card was put back at once. An
 // error from Intent stops the change before any write. Lock excludes other
 // ggrun processes from the card between the first read and the last report.
+// Join, under the lock, makes this launch one more holder of a change another
+// ggrun launch made and holds: the card is restored when the last holder
+// ends.
 type Holder interface {
 	Lock(address string) (unlock func(), err error)
 	Intent(Card) error
 	Held(Card) error
 	Drop(Card) error
+	Join(address string) (JoinResult, error)
+}
+
+// JoinResult is what Join did. Joined: Card is the other launch's change,
+// now held by this launch too. Note (not joined): the record's holders were
+// all gone and the card was repaired; the caller decides again.
+type JoinResult struct {
+	Card   Card
+	Joined bool
+	Note   string
 }
 
 // ErrGuardianGone is Held's error when the guardian has exited: nobody holds
@@ -161,7 +176,8 @@ var ErrGuardianGone = errors.New("the restore guardian has exited")
 type Outcome struct {
 	Address     string
 	Set         bool // ggrun set COMPUTE; Card is held and will be restored
-	Compute     bool // the card runs COMPUTE (Set, or someone else's COMPUTE)
+	Joined      bool // another ggrun launch set COMPUTE; this launch holds Card with it
+	Compute     bool // the card runs COMPUTE (Set, Joined, or someone else's COMPUTE)
 	Card        Card
 	NotWritable bool
 	Note        string
@@ -322,6 +338,26 @@ func (s Sysfs) apply(address string, h Holder) Outcome {
 	}
 	defer unlock()
 	o, card, change := s.decide(address)
+	if !change && o.Compute {
+		r, err := h.Join(address)
+		switch {
+		case err != nil:
+			o.Note += fmt.Sprintf("; it was set by another ggrun launch, but holding it with that launch failed (%v)", err)
+			return o
+		case r.Joined:
+			o.Joined, o.Card = true, r.Card
+			o.Note = "COMPUTE was set by another ggrun launch; held with it, and restored when the last ggrun launch holding it stops"
+			return o
+		case r.Note != "":
+			// The record's holders were gone: the card was repaired; decide again.
+			o, card, change = s.decide(address)
+			if o.Note == "" {
+				o.Note = r.Note
+			} else {
+				o.Note += "; " + r.Note
+			}
+		}
+	}
 	if !change {
 		return o
 	}

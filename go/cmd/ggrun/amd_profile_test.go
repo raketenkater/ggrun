@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +96,9 @@ func (f *fakeAMDHolder) Lock(string) (func(), error)  { return func() {}, nil }
 func (f *fakeAMDHolder) Intent(amdprofile.Card) error { f.intents++; return nil }
 func (f *fakeAMDHolder) Held(amdprofile.Card) error   { f.helds++; return nil }
 func (f *fakeAMDHolder) Drop(amdprofile.Card) error   { return nil }
+func (f *fakeAMDHolder) Join(string) (amdprofile.JoinResult, error) {
+	return amdprofile.JoinResult{}, nil
+}
 
 // The selection-time plan only reads, and names the cards that will run
 // COMPUTE as the calibration scope component.
@@ -377,6 +381,61 @@ func TestAMDProfileEvidenceFollowsTheOutcome(t *testing.T) {
 		t.Fatalf("reverse mismatch not gated:\n%s", log.String())
 	}
 	activeAMDPlan = nil
+}
+
+// joinAMDHolder joins every card it is asked to, as a guardian does for a
+// change another ggrun launch holds.
+type joinAMDHolder struct {
+	fakeAMDHolder
+	joins int
+}
+
+func (j *joinAMDHolder) Join(address string) (amdprofile.JoinResult, error) {
+	j.joins++
+	return amdprofile.JoinResult{Joined: true, Card: amdprofile.Card{Address: address, PrevName: "BOOTUP_DEFAULT", PrevLevel: "auto"}}, nil
+}
+
+// A card on COMPUTE starts a guardian only when another ggrun launch's
+// record says it holds that change: the launch joins it and its evidence
+// stays settled. COMPUTE without a record starts none and is left alone.
+func TestAMDComputeProfileJoinsAnotherLaunch(t *testing.T) {
+	const a = "0000:0c:00.0"
+	for _, record := range []bool{true, false} {
+		root, journal := t.TempDir(), t.TempDir()
+		fakeAMDCard(t, root, a, "manual\n", amdProfilesCompute)
+		if record {
+			j := `{"card":{"address":"` + a + `","prev_level":"auto","prev_profile":0,"prev_name":"BOOTUP_DEFAULT","compute":5,"wrote_manual":true,"post_level":"manual","post_profile":5},` +
+				`"holders":[{"pid":` + strconv.Itoa(os.Getpid()) + `,"guardian_pid":0}]}`
+			if err := os.WriteFile(filepath.Join(journal, a+".json"), []byte(j), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		holder := &joinAMDHolder{}
+		started := false
+		sys := markerSysfs(root)
+		sys.Write = func(p, v string) error { t.Fatalf("wrote %s=%s", p, v); return nil }
+		p := newAMDProfilePlan(sys, []string{a}, journal, func(amdprofile.Sysfs, string, func(string)) (amdprofile.Holder, error) {
+			started = true
+			return holder, nil
+		})
+		req := &launchRequest{amdProfile: p}
+		var log bytes.Buffer
+		ensureAMDComputeProfile(req, &log)
+		if started != record || holder.joins != map[bool]int{true: 1, false: 0}[record] {
+			t.Fatalf("record=%v: guardian started %v joins %d", record, started, holder.joins)
+		}
+		want := "COMPUTE is already active; left as is, and not restored by ggrun"
+		if record {
+			want = a + ": COMPUTE was set by another ggrun launch; held with it, and restored when the last ggrun launch holding it stops (was BOOTUP_DEFAULT at level auto)"
+		}
+		if !strings.Contains(log.String(), want) {
+			t.Fatalf("record=%v: log lacks %q:\n%s", record, want, log.String())
+		}
+		if !amdProfileEvidenceSettled(req, &log) {
+			t.Fatalf("record=%v: evidence gated:\n%s", record, log.String())
+		}
+		activeAMDPlan = nil
+	}
 }
 
 // R5-4: a key without the profile hashes exactly as on the base commit

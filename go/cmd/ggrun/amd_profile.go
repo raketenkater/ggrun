@@ -230,7 +230,9 @@ func (p *amdProfilePlan) apply(w io.Writer) {
 	}
 	needGuard := false
 	for _, o := range p.sys.Predict(p.addresses) {
-		needGuard = needGuard || o.Set
+		// A card on COMPUTE needs a guardian only to hold another ggrun
+		// launch's change with it; someone else's COMPUTE is left alone.
+		needGuard = needGuard || o.Set || (o.Compute && amdprofile.Joinable(p.sys, p.journalDir, o.Address))
 	}
 	var holder amdprofile.Holder = refuseHolder{}
 	defer p.check() // the outcome against the prediction, whatever happens below
@@ -254,6 +256,8 @@ func (p *amdProfilePlan) apply(w io.Writer) {
 			if o.Note != "" {
 				fmt.Fprintf(w, "[launch] AMD power profile: %s: %s\n", o.Address, o.Note)
 			}
+		case o.Joined:
+			fmt.Fprintf(w, "[launch] AMD power profile: %s: %s (was %s at level %s)\n", o.Address, o.Note, o.Card.PrevName, o.Card.PrevLevel)
 		case o.NotWritable:
 			locked = append(locked, o.Address)
 		case o.Note != "":
@@ -273,6 +277,9 @@ func (refuseHolder) Lock(string) (func(), error)  { return func() {}, nil }
 func (refuseHolder) Intent(amdprofile.Card) error { return fmt.Errorf("no restore guardian") }
 func (refuseHolder) Held(amdprofile.Card) error   { return nil }
 func (refuseHolder) Drop(amdprofile.Card) error   { return nil }
+func (refuseHolder) Join(string) (amdprofile.JoinResult, error) {
+	return amdprofile.JoinResult{}, nil
+}
 
 func startAMDProfileGuard(sys amdprofile.Sysfs, journalDir string, onLost func(string)) (amdprofile.Holder, error) {
 	exe := "/proc/self/exe" // still runs after the binary was replaced on disk

@@ -46,16 +46,92 @@ type guardMessage struct {
 	Card Card   `json:"card"`
 }
 
-// journalEntry is one card's record. The start times (clock ticks since
-// boot) tell a live process from a reused PID; the boot id tells a record of
-// an earlier boot, whose card the reboot already reset.
+// journalEntry is one card's record: the change ggrun made and every launch
+// that holds it (the launch that made it, and launches that found it and
+// joined). The start times (clock ticks since boot) tell a live process from
+// a reused PID; the boot id tells a record of an earlier boot, whose card the
+// reboot already reset.
 type journalEntry struct {
-	Card          Card   `json:"card"`
-	Holder        int    `json:"holder_pid"`
+	Card    Card          `json:"card"`
+	Holders []holderEntry `json:"holders,omitempty"`
+	// The single holder of a journal written before holder lists: read as a
+	// one-entry list, never written.
+	Holder        int    `json:"holder_pid,omitempty"`
 	HolderStart   uint64 `json:"holder_start,omitempty"`
-	Guardian      int    `json:"guardian_pid"`
+	Guardian      int    `json:"guardian_pid,omitempty"`
 	GuardianStart uint64 `json:"guardian_start,omitempty"`
 	BootID        string `json:"boot_id,omitempty"`
+}
+
+// holderEntry is one launch holding a card's change, and its guardian.
+type holderEntry struct {
+	PID           int    `json:"pid"`
+	Start         uint64 `json:"start,omitempty"`
+	Guardian      int    `json:"guardian_pid"`
+	GuardianStart uint64 `json:"guardian_start,omitempty"`
+}
+
+// live: the launch or its guardian still runs (whichever survives removes
+// the entry when it ends).
+func (h holderEntry) live() bool {
+	return processRuns(h.PID, h.Start) || processRuns(h.Guardian, h.GuardianStart)
+}
+
+func (j journalEntry) holders() []holderEntry {
+	if len(j.Holders) > 0 || (j.Holder == 0 && j.Guardian == 0) {
+		return j.Holders
+	}
+	return []holderEntry{{PID: j.Holder, Start: j.HolderStart, Guardian: j.Guardian, GuardianStart: j.GuardianStart}}
+}
+
+func (j *journalEntry) setHolders(hs []holderEntry) {
+	j.Holders = hs
+	j.Holder, j.HolderStart, j.Guardian, j.GuardianStart = 0, 0, 0, 0
+}
+
+func journalFile(dir, address string) string { return filepath.Join(dir, address+".json") }
+
+// readJournal reads a card's record; an unreadable one, or one of another
+// address, is an error.
+func readJournal(dir, address string) (journalEntry, error) {
+	var j journalEntry
+	b, err := os.ReadFile(journalFile(dir, address))
+	if err != nil {
+		return j, err
+	}
+	if err := json.Unmarshal(b, &j); err != nil {
+		return j, err
+	}
+	if j.Card.Address != address {
+		return j, fmt.Errorf("the record names %q", j.Card.Address)
+	}
+	return j, nil
+}
+
+// saveJournal replaces a card's record atomically.
+func saveJournal(dir string, j journalEntry) error {
+	b, err := json.Marshal(j)
+	if err != nil {
+		return err
+	}
+	path := journalFile(dir, j.Card.Address)
+	if err := os.WriteFile(path+".tmp", b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
+}
+
+// pruneHolders keeps the live holders other than self.
+func pruneHolders(hs []holderEntry, self func(holderEntry) bool) (rest []holderEntry, found bool) {
+	for _, h := range hs {
+		switch {
+		case self != nil && self(h):
+			found = true
+		case h.live():
+			rest = append(rest, h)
+		}
+	}
+	return rest, found
 }
 
 // GuardOptions start a guardian.
@@ -222,22 +298,33 @@ func (g *Guard) send(op string, c Card) error {
 	return g.await(ackByte)
 }
 
-func (g *Guard) journalPath(address string) string {
-	return filepath.Join(g.opts.JournalDir, address+".json")
+func (g *Guard) journalPath(address string) string { return journalFile(g.opts.JournalDir, address) }
+
+// guardianPID is 0 for a Guard without a process (tests).
+func (g *Guard) guardianPID() int {
+	if g.cmd == nil || g.cmd.Process == nil {
+		return 0
+	}
+	return g.cmd.Process.Pid
 }
 
+// self is this launch's holder entry.
+func (g *Guard) self() holderEntry {
+	gpid := g.guardianPID()
+	return holderEntry{PID: os.Getpid(), Start: processStart(os.Getpid()), Guardian: gpid, GuardianStart: processStart(gpid)}
+}
+
+// isSelf identifies this launch's entry by its guardian: two launches of one
+// process (tests) are two holders.
+func (g *Guard) isSelf(h holderEntry) bool {
+	return h.PID == os.Getpid() && h.Guardian == g.guardianPID()
+}
+
+// journal records a change this launch makes, with this launch as its only
+// holder: a record already there is replaced, since the card left the state
+// it describes (Apply changes only a card at auto with a non-COMPUTE profile).
 func (g *Guard) journal(c Card) error {
-	gpid := g.cmd.Process.Pid
-	b, err := json.Marshal(journalEntry{Card: c, Holder: os.Getpid(), HolderStart: processStart(os.Getpid()),
-		Guardian: gpid, GuardianStart: processStart(gpid), BootID: bootID()})
-	if err != nil {
-		return err
-	}
-	tmp := g.journalPath(c.Address) + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, g.journalPath(c.Address))
+	return saveJournal(g.opts.JournalDir, journalEntry{Card: c, Holders: []holderEntry{g.self()}, BootID: bootID()})
 }
 
 // Intent journals the change and hands it to the guardian before any write.
@@ -282,6 +369,68 @@ func (g *Guard) Drop(c Card) error {
 	delete(g.cards, c.Address)
 	g.mu.Unlock()
 	return os.Remove(g.journalPath(c.Address))
+}
+
+// Join makes this launch a holder of the change another ggrun launch made to
+// the card and still holds; the caller holds the card's lock. A record whose
+// holders are all gone is repaired first (Note says so; the card is then put
+// back, and the caller decides again). Nothing is joined when the card does
+// not show what the record says ggrun set: COMPUTE that is not ggrun's is
+// left alone, as before.
+func (g *Guard) Join(address string) (JoinResult, error) {
+	dir := g.opts.JournalDir
+	if line := reconcileLocked(g.sys, dir, address); line != "" {
+		return JoinResult{Note: line}, nil
+	}
+	j, err := readJournal(dir, address)
+	if err != nil || !joinable(g.sys, j) {
+		return JoinResult{}, nil
+	}
+	live := j.holders()
+	j.setHolders(append(append([]holderEntry(nil), live...), g.self()))
+	if err := saveJournal(dir, j); err != nil {
+		return JoinResult{}, fmt.Errorf("journal: %w", err)
+	}
+	if err := g.send("join", j.Card); err != nil {
+		j.setHolders(live)
+		_ = saveJournal(dir, j)
+		return JoinResult{}, err
+	}
+	g.mu.Lock()
+	g.cards[address] = j.Card
+	g.mu.Unlock()
+	return JoinResult{Card: j.Card, Joined: true}, nil
+}
+
+// joinable: the record is of this boot, its change was completed, a holder
+// still runs, and the card shows the state the change left.
+func joinable(s Sysfs, j journalEntry) bool {
+	if boot := bootID(); j.BootID != "" && boot != "" && j.BootID != boot {
+		return false
+	}
+	if j.Card.PostLevel == "" {
+		return false
+	}
+	if rest, _ := pruneHolders(j.holders(), nil); len(rest) == 0 {
+		return false
+	}
+	st, err := s.read(j.Card.Address)
+	if err != nil {
+		return false
+	}
+	a, ok := st.active()
+	return ok && a.Name == compute && a.Index == j.Card.PostProfile && st.level == j.Card.PostLevel
+}
+
+// Joinable reports, reading only and without the card's lock, whether a
+// launch would join a change of another ggrun launch on the card: a hint for
+// starting a guardian, decided again under the lock by Join.
+func Joinable(s Sysfs, dir, address string) bool {
+	if !ValidAddress(address) {
+		return false
+	}
+	j, err := readJournal(dir, address)
+	return err == nil && joinable(s, j)
 }
 
 // lockWait bounds the wait for a card's lock: a holder hung in a sysfs write
@@ -333,7 +482,11 @@ func (g *Guard) lostGuardian() {
 			_, still := g.cards[c.Address] // a launch that put it back dropped it
 			g.mu.Unlock()
 			if still {
-				lines = append(lines, restoreLocked(g.sys, g.opts.JournalDir, c)...)
+				res, kept := leaveLocked(g.sys, g.opts.JournalDir, c, g.isSelf)
+				lines = append(lines, res...)
+				if kept {
+					lines = append(lines, c.Address+": still held by another ggrun launch; left on COMPUTE")
+				}
 			}
 			unlock()
 		}
@@ -362,9 +515,10 @@ func ReleaseAll(timeout time.Duration) []error {
 	return errs
 }
 
-// restoreAndClear restores cards, removes the journal of each card it is done
-// with, and returns a line for each card it left or failed on.
-func restoreAndClear(s Sysfs, dir string, cards []Card) []string {
+// restoreAndClear leaves each card as a holder (leaveLocked), and returns a
+// line for each card it left changed by someone else or failed on. self
+// identifies the leaving launch's journal entry.
+func restoreAndClear(s Sysfs, dir string, cards []Card, self func(holderEntry) bool) []string {
 	var lines []string
 	for _, c := range cards {
 		if !ValidAddress(c.Address) {
@@ -376,10 +530,40 @@ func restoreAndClear(s Sysfs, dir string, cards []Card) []string {
 			// state check leaves a card someone else set alone.
 			unlock = func() {}
 		}
-		lines = append(lines, restoreLocked(s, dir, c)...)
+		res, _ := leaveLocked(s, dir, c, self)
+		lines = append(lines, res...)
 		unlock()
 	}
 	return lines
+}
+
+// leaveLocked removes the leaving launch (self) from the card's record under
+// the card's lock and prunes holders that are gone; the card is restored only
+// when no holder is left. kept reports that live holders keep the change.
+//
+//   - No readable record: c is restored as before holder lists (the state
+//     check leaves a card someone else changed alone).
+//   - A record without self: another launch set the card again after it was
+//     changed away from c; that record's holders decide, and c is not used.
+func leaveLocked(s Sysfs, dir string, c Card, self func(holderEntry) bool) (lines []string, kept bool) {
+	j, err := readJournal(dir, c.Address)
+	if err != nil {
+		return restoreLocked(s, dir, c), false
+	}
+	rest, found := pruneHolders(j.holders(), self)
+	if len(rest) > 0 {
+		if found || len(rest) != len(j.holders()) {
+			j.setHolders(rest)
+			if err := saveJournal(dir, j); err != nil {
+				return []string{fmt.Sprintf("%s: updating the record failed (%v); the next launch checks it", c.Address, err)}, true
+			}
+		}
+		return nil, true
+	}
+	if !found {
+		c = j.Card
+	}
+	return restoreLocked(s, dir, c), false
 }
 
 // restoreLocked restores one card under its lock and drops its journal when
@@ -430,7 +614,7 @@ func GuardMain(root string, args []string, stdin io.Reader, ack io.Writer) int {
 			var m guardMessage
 			if json.Unmarshal(line, &m) == nil && ValidAddress(m.Card.Address) {
 				switch m.Op {
-				case "intent", "held":
+				case "intent", "held", "join":
 					if _, seen := cards[m.Card.Address]; !seen {
 						order = append(order, m.Card.Address)
 					}
@@ -453,7 +637,8 @@ func GuardMain(root string, args []string, stdin io.Reader, ack io.Writer) int {
 			list = append(list, c)
 		}
 	}
-	lines := restoreAndClear(Sysfs{Root: root}, dir, list)
+	gpid := os.Getpid()
+	lines := restoreAndClear(Sysfs{Root: root}, dir, list, func(h holderEntry) bool { return h.Guardian == gpid })
 	if len(lines) == 0 {
 		return 0
 	}
@@ -522,20 +707,27 @@ func reconcileCard(s Sysfs, dir, address string) string {
 		return fmt.Sprintf("%s: a record of an earlier launch is not checked now: %v", address, err)
 	}
 	defer unlock()
-	path := filepath.Join(dir, address+".json")
-	b, err := os.ReadFile(path) // again under the lock: another launch may have handled it
+	return reconcileLocked(s, dir, address)
+}
+
+// reconcileLocked checks a card's record under its lock: a record of an
+// earlier boot is dropped; holders that are gone are pruned; when none is
+// left the card is restored and the record removed.
+func reconcileLocked(s Sysfs, dir, address string) string {
+	path := journalFile(dir, address)
+	j, err := readJournal(dir, address) // again under the lock: another launch may have handled it
 	if err != nil {
-		return ""
-	}
-	var j journalEntry
-	if json.Unmarshal(b, &j) != nil || j.Card.Address != address {
 		return ""
 	}
 	if boot := bootID(); j.BootID != "" && boot != "" && j.BootID != boot {
 		_ = os.Remove(path) // the reboot reset the card
 		return ""
 	}
-	if processRuns(j.Guardian, j.GuardianStart) || processRuns(j.Holder, j.HolderStart) {
+	if rest, _ := pruneHolders(j.holders(), nil); len(rest) > 0 {
+		if len(rest) != len(j.holders()) {
+			j.setHolders(rest)
+			_ = saveJournal(dir, j)
+		}
 		return ""
 	}
 	if res := restoreLocked(s, dir, j.Card); len(res) > 0 {

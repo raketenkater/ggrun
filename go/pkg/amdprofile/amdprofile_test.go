@@ -474,8 +474,9 @@ func (r *recHolder) Intent(Card) error {
 	}
 	return nil
 }
-func (r *recHolder) Held(Card) error { r.note("held"); return nil }
-func (r *recHolder) Drop(Card) error { r.note("drop"); return nil }
+func (r *recHolder) Held(Card) error                 { r.note("held"); return nil }
+func (r *recHolder) Drop(Card) error                 { r.note("drop"); return nil }
+func (r *recHolder) Join(string) (JoinResult, error) { r.note("join"); return JoinResult{}, nil }
 
 // F6: the holder hears of a change before the first write and of its
 // result after the last; a refused intent writes nothing.
@@ -698,6 +699,9 @@ func TestMain(m *testing.M) {
 	}
 	if os.Getenv(testHolderEnv) != "" {
 		os.Exit(holderMain())
+	}
+	if os.Getenv(testJoinerEnv) != "" {
+		os.Exit(joinerMain())
 	}
 	os.Exit(m.Run())
 }

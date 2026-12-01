@@ -108,9 +108,10 @@ same for every `HOME` and cache directory) and says so; a journal from before a 
 is dropped, since the reboot resets the card. Otherwise undo it by hand with the
 command from the launch log. A restore the guardian could not do, or left because
 someone changed the card meanwhile, is reported by that next launch. Launches take a
-per-card lock there, so two launches never both set the same card; the second finds
-COMPUTE active and leaves it, and the first restores it when it stops, even if the
-second still runs (the second then saves no calibration result).
+per-card lock there, so two launches never both set the same card. A second launch
+that finds COMPUTE set by another ggrun launch holds it too: the card keeps COMPUTE
+until the last of them stops, and only then is it restored. COMPUTE that ggrun did not
+set is left alone by every launch.
 
 **Permissions.** The two files are root-only on a stock system. ggrun never calls
 sudo; without write access it changes nothing and prints one line. To let members of
