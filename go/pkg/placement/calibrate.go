@@ -1526,6 +1526,12 @@ type CalibrationScopeKey struct {
 	// (no device compared, embedded MTP always refused) are then not found.
 	// The caller sets it; empty keeps every other key unchanged.
 	AdmissionRows string
+	// PowerProfile names a power profile the launch holds on its cards that
+	// changes the clocks performance is measured at (the COMPUTE profile of
+	// AMD cards on Vulkan). The caller sets it; empty keeps every other key
+	// unchanged, which also leaves earlier records to launches at the
+	// default profile they were measured at.
+	PowerProfile string
 }
 
 // NewCalibrationScopeKey builds the key from the same identity sources the
@@ -1677,6 +1683,9 @@ func (k CalibrationScopeKey) String() string {
 	}
 	if k.AdmissionRows != "" {
 		parts = append(parts, "admission-rows="+k.AdmissionRows)
+	}
+	if k.PowerProfile != "" {
+		parts = append(parts, "power-profile="+k.PowerProfile)
 	}
 	return specHash(parts...)
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -105,6 +106,10 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		}
 		caps = selected
 		note(planNote{Stream: planStderr, Text: "[dry-run] " + selectNote + "\n"})
+		// The launch's read-only power profile prediction, so the dry run looks
+		// up the same calibration and verified-config keys.
+		// Silent: the launch prints the switch note.
+		planAMDComputeProfile(req, be, in.AMDProfileRoot, cfg.CacheDir, io.Discard)
 	}
 	// Match cmdLaunch exactly: Claude Auto's helper consumes VRAM before the
 	// main model is packed. Without this reservation a dry-run can claim one
@@ -354,6 +359,9 @@ type planInputs struct {
 	// ListUnderEnv is a listing under exactly the given environment: the HIP
 	// listing of an AMD selection (applyVendorSelection).
 	ListUnderEnv func(path string, env []string) (string, error)
+	// AMDProfileRoot is the sysfs PCI device root the power profile
+	// prediction reads (amd_profile.go); "" predicts nothing.
+	AMDProfileRoot string
 	// Note receives each note when it happens, so a sink that prints keeps
 	// today's order against the lines the called functions print directly.
 	Note func(planNote)
@@ -370,6 +378,7 @@ func dryRunPlanInputs(note func(planNote)) planInputs {
 		HostDisplays:    detect.HostPCIDisplays,
 		ListVulkanUnder: listVulkanOutputUnder,
 		ListUnderEnv:    listDevicesUnderEnv,
+		AMDProfileRoot:  amdPCIDevicesRoot,
 		Note:            note,
 	}
 }

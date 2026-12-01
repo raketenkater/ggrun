@@ -62,6 +62,7 @@ func main() {
 	}
 
 	args := os.Args[1:]
+	runAMDProfileGuard(args)
 	if dispatchCompat(args) {
 		return
 	}
@@ -795,6 +796,9 @@ type launchRequest struct {
 	// vendorSelection is a --gpus amd:<n> or pci:<address> selection of AMD
 	// cards (amd_select.go); nil otherwise.
 	vendorSelection *vendorSelection
+	// amdProfile is the COMPUTE power profile plan of a Vulkan AMD selection
+	// (amd_profile.go); nil otherwise.
+	amdProfile *amdProfilePlan
 	// verifiedScopeKey is this launch's verified-config key, fixed at the
 	// first computation so lookup and save agree.
 	verifiedScopeKey   string
@@ -3183,7 +3187,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 	if caps != nil && !req.NoCachedConfig {
 		shape := verifiedScopeShape(model, be, caps)
 		if req.verifiedScopeKey == "" || req.verifiedScopeShape != shape {
-			req.verifiedScopeKey = verifiedScopeKeyString(model, be, caps, opts)
+			req.verifiedScopeKey = verifiedScopeKeyString(model, be, caps, opts, amdPowerProfileScope(req))
 			req.verifiedScopeShape = shape
 		}
 		opts.VerifiedConfigScopeKey = req.verifiedScopeKey
@@ -4514,6 +4518,7 @@ func hostReclaimCeilingMB(req *launchRequest, caps *detect.Capabilities) int {
 }
 
 func startLaunchProcess(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, serverArgs []string, timeout time.Duration) (*server.Process, error) {
+	ensureAMDComputeProfile(req, os.Stderr) // planned and admitted: the first production start
 	startOpts := backendStartOptions(req, caps, be, hostExpertPinningEnv(be, serverArgs), serverArgs)
 	if req.ClaudeCode {
 		// In Claude Code mode ggrun hands the terminal to the `claude` client, so
@@ -6897,7 +6902,7 @@ func saveVerifiedConfigForLaunch(cfg *config.Config, req *launchRequest, model *
 	strategy = strategyForServedArgs(strategy, servedArgs)
 	// --no-cached-config is the escape hatch: do not write a verified config for
 	// a launch that explicitly asked to derive fresh.
-	if req.NoCachedConfig || req.CalibrationScreened || req.CalibrationPending {
+	if req.NoCachedConfig || req.CalibrationScreened || req.CalibrationPending || !amdProfileEvidenceSettled(req, os.Stderr) {
 		return
 	}
 	reviewer := ""
@@ -6964,7 +6969,7 @@ func verifiedConfigScopeKey(req *launchRequest, model *placement.ModelProfile, b
 	// it: bumping planLogicVersion retires every stored config exactly once.
 	// Only verified configs carry this; measured calibration data describes the
 	// hardware, not our arithmetic, and stays valid across planner changes.
-	req.verifiedScopeKey = verifiedScopeKeyString(model, be, caps, opts)
+	req.verifiedScopeKey = verifiedScopeKeyString(model, be, caps, opts, amdPowerProfileScope(req))
 	req.verifiedScopeShape = shape
 	return req.verifiedScopeKey
 }
@@ -7225,6 +7230,7 @@ func cmdLaunch(args []string) {
 		caps = selected
 		fmt.Fprintf(os.Stderr, "[launch] %s\n", note)
 	}
+	planAMDComputeProfile(req, be, amdPCIDevicesRoot, cfg.CacheDir, os.Stderr)
 	if env := applyGPUVisibility(req, backendDialect(be)); env != "" {
 		fmt.Printf("[launch] GPU restriction: %s\n", env)
 	}
@@ -7551,6 +7557,13 @@ func cmdLaunch(args []string) {
 	// measured+headroom now that a wrong pre-launch plan would have already
 	// failed.
 	resizeScopeToMeasuredFootprint(req, runtimeCaps, strategy, p)
+	// Evidence measured at another power profile than its key names is not
+	// kept, not even as a bounded-baseline record: the next launch searches
+	// again. Intended: the causes are per launch (a failed guardian, a profile
+	// dropped during the run), and the line says how to turn the feature off.
+	if pendingCalibration != nil && !amdProfileEvidenceSettled(req, os.Stderr) {
+		pendingCalibration = nil // req.CalibrationPending stays set: nothing of it is saved
+	}
 	if pendingCalibration != nil {
 		scope := launchProfileScope(req, model, be, runtimeCaps)
 		active := controller.Store{CacheDir: cfg.CacheDir}.IsActive(scope, controller.HashArgs(serverArgs))
