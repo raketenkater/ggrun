@@ -27,6 +27,9 @@ func processRuns(pid int, start uint64) bool {
 	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
 		return false
 	}
+	if dead := processState(pid); dead == 'Z' || dead == 'X' {
+		return false // a zombie (killed, not yet reaped) or dead process
+	}
 	if start == 0 {
 		return true
 	}
@@ -34,19 +37,32 @@ func processRuns(pid int, start uint64) bool {
 	return now == 0 || now == start
 }
 
-// processStart is the process's start time in clock ticks since boot
-// (/proc/<pid>/stat field 22), or 0 when unknown.
-func processStart(pid int) uint64 {
+// statFields is /proc/<pid>/stat from field 3 (state) on, or nil.
+func statFields(pid int) []string {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
-		return 0
+		return nil
 	}
 	s := string(b)
 	i := strings.LastIndexByte(s, ')') // the command name may contain spaces
 	if i < 0 {
-		return 0
+		return nil
 	}
-	fields := strings.Fields(s[i+1:])
+	return strings.Fields(s[i+1:])
+}
+
+// processState is the state letter of /proc/<pid>/stat (field 3), or 0.
+func processState(pid int) byte {
+	if f := statFields(pid); len(f) > 0 && f[0] != "" {
+		return f[0][0]
+	}
+	return 0
+}
+
+// processStart is the process's start time in clock ticks since boot
+// (/proc/<pid>/stat field 22), or 0 when unknown.
+func processStart(pid int) uint64 {
+	fields := statFields(pid)
 	if len(fields) < 20 { // field 3 is fields[0]; field 22 is fields[19]
 		return 0
 	}
@@ -65,7 +81,10 @@ func bootID() string {
 
 // lockCard takes an exclusive lock on <dir>/<address>.lock, shared by every
 // ggrun process of this user.
-func lockCard(dir, address string) (func(), error) {
+func lockCard(dir, address string) (func(), error) { return lockCardWithin(dir, address, lockWait) }
+
+// lockCardWithin is lockCard with its own bound.
+func lockCardWithin(dir, address string, wait time.Duration) (func(), error) {
 	if !ValidAddress(address) {
 		return nil, errors.New("not a PCI address")
 	}
@@ -77,7 +96,7 @@ func lockCard(dir, address string) (func(), error) {
 		return nil, err
 	}
 	start := time.Now()
-	deadline := start.Add(lockWait)
+	deadline := start.Add(wait)
 	told := false
 	for {
 		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
@@ -90,7 +109,7 @@ func lockCard(dir, address string) (func(), error) {
 		}
 		if time.Now().After(deadline) {
 			_ = f.Close()
-			return nil, fmt.Errorf("another ggrun process has held the card's lock for %s", lockWait)
+			return nil, fmt.Errorf("another ggrun process has held the card's lock for %s", wait)
 		}
 		if !told && time.Since(start) > lockNoticeAfter {
 			told = true

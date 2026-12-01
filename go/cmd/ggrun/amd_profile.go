@@ -251,7 +251,7 @@ func (p *amdProfilePlan) apply(w io.Writer) {
 	for _, o := range p.sys.Apply(p.addresses, holder) {
 		switch {
 		case o.Set:
-			fmt.Fprintf(w, "[launch] AMD power profile: %s set to COMPUTE (was %s at level %s); restored when ggrun stops; by hand, as root: %s\n",
+			fmt.Fprintf(w, "[launch] AMD power profile: %s set to COMPUTE (was %s at level %s); restored when the last ggrun launch holding the card stops; by hand, as root: %s\n",
 				o.Address, o.Card.PrevName, o.Card.PrevLevel, amdprofile.UndoHint(p.sys.Root, o.Card))
 			if o.Note != "" {
 				fmt.Fprintf(w, "[launch] AMD power profile: %s: %s\n", o.Address, o.Note)

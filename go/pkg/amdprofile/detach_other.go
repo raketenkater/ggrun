@@ -2,7 +2,10 @@
 
 package amdprofile
 
-import "syscall"
+import (
+	"syscall"
+	"time"
+)
 
 const oNoFollow = 0
 
@@ -16,3 +19,7 @@ func processStart(pid int) uint64 { return 0 }
 func bootID() string { return "" }
 
 func lockCard(dir, address string) (func(), error) { return func() {}, nil }
+
+func lockCardWithin(dir, address string, wait time.Duration) (func(), error) {
+	return func() {}, nil
+}

@@ -425,12 +425,51 @@ func joinable(s Sysfs, j journalEntry) bool {
 // Joinable reports, reading only and without the card's lock, whether a
 // launch would join a change of another ggrun launch on the card: a hint for
 // starting a guardian, decided again under the lock by Join.
+//
+// A change still under way (the card on COMPUTE, a record of this boot with a
+// live holder but no result yet: the other launch is between its writes and
+// Held, under the card's lock) is waited for, up to pendingWait for that lock,
+// and then decided again.
 func Joinable(s Sysfs, dir, address string) bool {
 	if !ValidAddress(address) {
 		return false
 	}
 	j, err := readJournal(dir, address)
-	return err == nil && joinable(s, j)
+	if err != nil {
+		return false
+	}
+	if pending(s, j) {
+		if unlock, err := lockCardWithin(dir, address, pendingWait); err == nil {
+			unlock()
+		}
+		if j, err = readJournal(dir, address); err != nil {
+			return false
+		}
+	}
+	return joinable(s, j)
+}
+
+// pendingWait bounds Joinable's wait for a change still under way.
+var pendingWait = 2 * time.Second
+
+// pending: a record of this boot whose change has no result yet, with a live
+// holder, on a card that shows COMPUTE.
+func pending(s Sysfs, j journalEntry) bool {
+	if boot := bootID(); j.BootID != "" && boot != "" && j.BootID != boot {
+		return false
+	}
+	if j.Card.PostLevel != "" {
+		return false
+	}
+	if rest, _ := pruneHolders(j.holders(), nil); len(rest) == 0 {
+		return false
+	}
+	st, err := s.read(j.Card.Address)
+	if err != nil {
+		return false
+	}
+	a, ok := st.active()
+	return ok && a.Name == compute
 }
 
 // lockWait bounds the wait for a card's lock: a holder hung in a sysfs write

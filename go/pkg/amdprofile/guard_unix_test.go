@@ -662,6 +662,95 @@ func TestLostGuardianLeavesASharedCard(t *testing.T) {
 	}
 }
 
+// F2: a killed process its parent has not reaped yet (a zombie) does not
+// run: a holder whose launch and guardian are zombies is dead, and the next
+// launch repairs its card. A running child does run.
+func TestZombieHolderIsDead(t *testing.T) {
+	run := exec.Command("sleep", "30")
+	if err := run.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = run.Process.Kill(); _ = run.Wait() }()
+	if !processRuns(run.Process.Pid, processStart(run.Process.Pid)) {
+		t.Fatal("a running child does not run")
+	}
+	z := exec.Command("sleep", "30")
+	if err := z.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := z.Process.Pid
+	start := processStart(pid)
+	defer func() { _ = z.Wait() }() // reaped only at the end
+	_ = z.Process.Signal(syscall.SIGKILL)
+	waitFor(t, "the child to become a zombie", func() bool { return processState(pid) == 'Z' })
+	if processRuns(pid, 0) || processRuns(pid, start) || (holderEntry{PID: pid, Start: start, Guardian: pid, GuardianStart: start}).live() {
+		t.Fatal("a zombie runs")
+	}
+
+	h := newFakeHost(t)
+	c := h.add(t, addrA, 5, "manual")
+	dir := t.TempDir()
+	card := Card{Address: addrA, PrevLevel: "auto", PrevProfile: 0, PrevName: "BOOTUP_DEFAULT", Compute: 5, WroteManual: true, PostLevel: "manual", PostProfile: 5}
+	writeJournal(t, dir, journalEntry{Card: card, Holders: []holderEntry{{PID: pid, Start: start, Guardian: pid, GuardianStart: start}}, BootID: bootID()})
+	if Joinable(h.sysfs(), dir, addrA) {
+		t.Fatal("a zombie's change is joinable")
+	}
+	if lines := Reconcile(h.sysfs(), dir); len(lines) != 1 || c.level != "auto" || c.active != 0 {
+		t.Fatalf("a zombie kept the card: %v card %s/%d", lines, c.level, c.active)
+	}
+}
+
+// F3: another launch is between its writes and Held (the card on COMPUTE,
+// its record without a result, its card lock held): Joinable waits for that
+// lock and decides on the completed record. A change that does not complete
+// within pendingWait is not joinable.
+func TestJoinableWaitsForAChangeUnderWay(t *testing.T) {
+	start := processStart(os.Getpid())
+	if start == 0 {
+		t.Skip("no process start times")
+	}
+	old := pendingWait
+	defer func() { pendingWait = old }()
+	intent := Card{Address: addrA, PrevLevel: "auto", PrevProfile: 0, PrevName: "BOOTUP_DEFAULT", Compute: 5}
+	done := intent
+	done.WroteManual, done.PostLevel, done.PostProfile = true, "manual", 5
+	self := []holderEntry{{PID: os.Getpid(), Start: start}}
+
+	h := newFakeHost(t)
+	h.add(t, addrA, 5, "manual")
+	dir := t.TempDir()
+	writeJournal(t, dir, journalEntry{Card: intent, Holders: self, BootID: bootID()})
+	setter, err := lockCard(dir, addrA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func(dir string) {
+		time.Sleep(300 * time.Millisecond)
+		_ = saveJournal(dir, journalEntry{Card: done, Holders: self, BootID: bootID()}) // Held
+		setter()
+	}(dir)
+	t0 := time.Now()
+	if !Joinable(h.sysfs(), dir, addrA) || time.Since(t0) < 250*time.Millisecond {
+		t.Fatalf("not joined after the change completed (waited %s)", time.Since(t0))
+	}
+
+	pendingWait = 200 * time.Millisecond
+	dir = t.TempDir()
+	writeJournal(t, dir, journalEntry{Card: intent, Holders: self, BootID: bootID()})
+	stuck, err := lockCard(dir, addrA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stuck()
+	t0 = time.Now()
+	if Joinable(h.sysfs(), dir, addrA) {
+		t.Fatal("an unfinished change is joinable")
+	}
+	if d := time.Since(t0); d < 150*time.Millisecond || d > 2*time.Second {
+		t.Fatalf("waited %s, want about pendingWait", d)
+	}
+}
+
 // COMPUTE that ggrun did not set (no record) is neither joined nor restored
 // by any launch.
 func TestForeignComputeUntouchedByTwoLaunches(t *testing.T) {

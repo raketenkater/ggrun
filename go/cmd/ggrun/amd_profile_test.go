@@ -191,7 +191,7 @@ func TestEnsureAMDComputeProfileOncePerLaunch(t *testing.T) {
 	}
 	out := log.String()
 	for _, want := range []string{
-		"0000:0c:00.0 set to COMPUTE (was BOOTUP_DEFAULT at level auto); restored when ggrun stops; by hand, as root: echo 0 > " + filepath.Join(root, "0000:0c:00.0", amdprofile.ProfileFile),
+		"0000:0c:00.0 set to COMPUTE (was BOOTUP_DEFAULT at level auto); restored when the last ggrun launch holding the card stops; by hand, as root: echo 0 > " + filepath.Join(root, "0000:0c:00.0", amdprofile.ProfileFile),
 		"0000:0d:00.0: COMPUTE is already active; left as is, and not restored by ggrun",
 	} {
 		if !strings.Contains(out, want) {
