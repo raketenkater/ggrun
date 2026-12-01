@@ -322,21 +322,28 @@ func TestLostGuardianLocksAndChecksStill(t *testing.T) {
 			t.Fatal(err)
 		}
 		lostCh := make(chan string, 1)
-		g := &Guard{sys: h.sysfs(), opts: GuardOptions{JournalDir: journal, OnLost: func(m string) { lostCh <- m }}, cards: map[string]Card{addrA: held}}
+		// The card's lock is a file lock, invisible to the race detector:
+		// the fake card's writes and the reads below share a mutex.
+		var wmu sync.Mutex
+		sys := h.sysfs()
+		inner := sys.Write
+		sys.Write = func(p, v string) error { wmu.Lock(); defer wmu.Unlock(); return inner(p, v) }
+		nWrites := func() int { wmu.Lock(); defer wmu.Unlock(); return len(c.writes) }
+		g := &Guard{sys: sys, opts: GuardOptions{JournalDir: journal, OnLost: func(m string) { lostCh <- m }}, cards: map[string]Card{addrA: held}}
 		go g.lostGuardian()
 		select { // it has its snapshot and waits for the lock
 		case <-waiting:
 		case <-time.After(5 * time.Second):
 			t.Fatal("lostGuardian did not wait for the card's lock")
 		}
-		writes := len(c.writes)
+		writes := nWrites()
 		if dropped {
 			g.mu.Lock()
 			delete(g.cards, addrA) // what Drop does
 			g.mu.Unlock()
 		}
-		if len(c.writes) != writes {
-			t.Fatalf("a write while the lock was held: %v", c.writes[writes:])
+		if n := nWrites(); n != writes {
+			t.Fatalf("%d writes while the lock was held", n-writes)
 		}
 		unlock()
 		var msg string
