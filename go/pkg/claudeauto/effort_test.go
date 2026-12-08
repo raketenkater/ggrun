@@ -140,7 +140,7 @@ func TestRouterMapsEffortToTheServedTemplate(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer router.Close()
-			router.LoadEffortSupport(5 * time.Second)
+			router.LoadEffortSupport()
 			if c.support != "" {
 				deadline := time.Now().Add(3 * time.Second)
 				for _, ok := router.mainEffort.get(); !ok && time.Now().Before(deadline); _, ok = router.mainEffort.get() {
@@ -212,7 +212,7 @@ func TestRouterMapsEffortPerBackend(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer router.Close()
-	router.LoadEffortSupport(5 * time.Second)
+	router.LoadEffortSupport()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		_, a := router.mainEffort.get()
@@ -279,5 +279,44 @@ func TestEffortLoaderRetriesWhileBackendLoads(t *testing.T) {
 	denied.load(ctx, 10*time.Millisecond) // must return, not spin until ctx ends
 	if _, ok := denied.get(); ok {
 		t.Fatal("a refused query must leave mapping off")
+	}
+}
+
+// A slow model can take longer to load than any fixed limit, so the loader keeps
+// asking until the router closes, and stops then.
+func TestEffortLoaderStopsWithTheRouter(t *testing.T) {
+	old := effortRetryEvery
+	effortRetryEvery = 5 * time.Millisecond
+	defer func() { effortRetryEvery = old }()
+	var mu sync.Mutex
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/props" {
+			mu.Lock()
+			calls++
+			mu.Unlock()
+		}
+		http.Error(w, `{"error":{"message":"Loading model"}}`, http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	router, err := StartRouter(srv.URL, srv.URL, false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.LoadEffortSupport()
+	count := func() int { mu.Lock(); defer mu.Unlock(); return calls }
+	deadline := time.Now().Add(3 * time.Second)
+	for count() < 5 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if count() < 5 {
+		t.Fatalf("loader stopped asking a loading backend after %d call(s)", count())
+	}
+	router.Close()
+	time.Sleep(50 * time.Millisecond)
+	before := count()
+	time.Sleep(100 * time.Millisecond)
+	if after := count(); after != before {
+		t.Fatalf("loader still asking after Close: %d -> %d calls", before, after)
 	}
 }

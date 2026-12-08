@@ -158,15 +158,20 @@ func (c *effortCache) load(ctx context.Context, every time.Duration) {
 	}
 }
 
+// effortRetryEvery is how often the loader asks a backend that is still loading.
+var effortRetryEvery = 2 * time.Second
+
 // LoadEffortSupport reads, in the background, which effort levels the main and
 // reviewer chat templates accept, so a requested level a template rejects is
 // mapped to the nearest one it accepts instead of failing with HTTP 400. The
-// launcher calls it once its backends are starting; it gives up after limit.
-func (r *Router) LoadEffortSupport(limit time.Duration) {
+// launcher calls it once its backends are starting. It retries for as long as
+// a backend is still loading, however long that takes, and stops when every
+// backend has answered or the router is closed.
+func (r *Router) LoadEffortSupport() {
 	if r == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	ctx, cancel := context.WithCancel(context.Background())
 	r.effortStop = cancel // Close stops the loader with the router.
 	caches := []*effortCache{r.mainEffort}
 	if r.reviewerEffort != r.mainEffort {
@@ -175,7 +180,7 @@ func (r *Router) LoadEffortSupport(limit time.Duration) {
 	var wg sync.WaitGroup
 	for _, c := range caches {
 		wg.Add(1)
-		go func(c *effortCache) { defer wg.Done(); c.load(ctx, 2*time.Second) }(c)
+		go func(c *effortCache) { defer wg.Done(); c.load(ctx, effortRetryEvery) }(c)
 	}
 	go func() { wg.Wait(); cancel() }()
 }
