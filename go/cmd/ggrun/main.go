@@ -8666,8 +8666,10 @@ func printClaudeCodeRecipe(host string, port int, serverArgs []string, resolvedC
 	} else {
 		fmt.Println("  unset ANTHROPIC_API_KEY")
 	}
-	env := claudeClientProfile(serverArgs, actualCtx).Environment("http://"+net.JoinHostPort(clientHost, strconv.Itoa(port)), "ggrun", os.Environ())
-	known := claudeClientProfile(serverArgs, actualCtx).Environment("http://"+net.JoinHostPort(clientHost, strconv.Itoa(port)), "ggrun", nil)
+	clientBase := "http://" + net.JoinHostPort(clientHost, strconv.Itoa(port))
+	profile := claudeClientProfileAt(serverArgs, actualCtx, clientBase)
+	env := profile.Environment(clientBase, "ggrun", os.Environ())
+	known := profile.Environment(clientBase, "ggrun", nil)
 	keys := map[string]bool{}
 	for _, kv := range known {
 		k, _, _ := strings.Cut(kv, "=")
@@ -8716,7 +8718,23 @@ func claudeCodeEnv(host string, port int, serverArgs []string, actualCtx int) []
 	if host == "" || host == "0.0.0.0" || host == "::" {
 		host = "127.0.0.1"
 	}
-	return claudeClientProfile(serverArgs, actualCtx).Environment("http://"+net.JoinHostPort(host, strconv.Itoa(port)), "ggrun", os.Environ())
+	base := "http://" + net.JoinHostPort(host, strconv.Itoa(port))
+	return claudeClientProfileAt(serverArgs, actualCtx, base).Environment(base, "ggrun", os.Environ())
+}
+
+// claudeDefaultEffort maps the default effort onto the served model's levels.
+// A variable so tests do not query whatever server listens on the test port.
+var claudeDefaultEffort = claudeauto.DefaultEffort
+
+// claudeClientProfileAt is claudeClientProfile with the default effort mapped
+// onto the levels of the model served at baseURL: xhigh only where the chat
+// template accepts it. An explicit client choice still wins (clientkit).
+func claudeClientProfileAt(args []string, actualCtx int, baseURL string) clientkit.Profile {
+	p := claudeClientProfile(args, actualCtx)
+	if baseURL != "" {
+		p.Policy.Effort = claudeDefaultEffort(baseURL, p.Policy.Effort)
+	}
+	return p
 }
 
 // Both local execution and remote metadata use the resolved per-slot policy.

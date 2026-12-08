@@ -674,6 +674,11 @@ type Router struct {
 	warm          atomic.Pointer[classifierWarmup]
 	mainInflight  atomic.Int64  // non-warm-up requests inside serve() on the main route
 	queueWait     time.Duration // GGRUN_QUEUE_WAIT_SECONDS; 0 leaves the wait to the client
+	// mainEffort and reviewerEffort map a requested effort onto the levels each
+	// backend's chat template accepts (a rejected level is an HTTP 400 there).
+	mainEffort     *effortCache
+	reviewerEffort *effortCache
+	effortStop     context.CancelFunc
 }
 
 // SetCompanion enables the cheap-tier lane. alias is the model name the
@@ -778,6 +783,11 @@ func startRouter(mainBaseURL, reviewerBaseURL string, supportsVision bool, maxMa
 	installReviewerFallbackHooks(reviewerProxy)
 	router := &Router{maxMainActive: maxMainActive, mainBaseURL: strings.TrimRight(mainBaseURL, "/"), queueWait: queueWait}
 	router.separateReviewer = strings.TrimRight(reviewerBaseURL, "/") != strings.TrimRight(mainBaseURL, "/")
+	router.mainEffort = &effortCache{baseURL: strings.TrimRight(mainBaseURL, "/")}
+	router.reviewerEffort = router.mainEffort
+	if router.separateReviewer {
+		router.reviewerEffort = &effortCache{baseURL: strings.TrimRight(reviewerBaseURL, "/")}
+	}
 	if maxMainActive > 0 {
 		router.sched = newScheduler(maxMainActive)
 	}
@@ -847,6 +857,13 @@ func startRouter(mainBaseURL, reviewerBaseURL string, supportsVision bool, maxMa
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			r.ContentLength = int64(len(body))
 		}
+		// Every route can end on the main model, so map for it first; bodies
+		// sent to the reviewer are mapped again for the reviewer's template.
+		if mapped := router.mainEffort.apply(body); !bytes.Equal(mapped, body) {
+			body = mapped
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			r.ContentLength = int64(len(body))
+		}
 		if IsClassifierRequest(body) {
 			if !warmup {
 				router.watch.sawClassifier()
@@ -884,7 +901,7 @@ func startRouter(mainBaseURL, reviewerBaseURL string, supportsVision bool, maxMa
 				if router.utilityEnabled() {
 					alias = router.companionAlias
 				}
-				if router.tryReviewer(w, r, reviewerProxy, reviewerClassifierBody(body, alias)) {
+				if router.tryReviewer(w, r, reviewerProxy, router.reviewerEffort.apply(reviewerClassifierBody(body, alias))) {
 					return
 				}
 				if warmup {
@@ -918,7 +935,7 @@ func startRouter(mainBaseURL, reviewerBaseURL string, supportsVision bool, maxMa
 		if IsUtilityRequest(body) {
 			kind = kindUtility
 			if router.utilityEnabled() {
-				companionBody := utilityBody(body, router.companionAlias)
+				companionBody := router.reviewerEffort.apply(utilityBody(body, router.companionAlias))
 				if router.tryReviewerUtility(w, r, reviewerProxy, companionBody) {
 					return
 				}
@@ -936,7 +953,7 @@ func startRouter(mainBaseURL, reviewerBaseURL string, supportsVision bool, maxMa
 				router.utilityReviewerNotice.Do(func() {
 					fmt.Fprintf(os.Stderr, "[claude-code] no worker companion; cheap-tier calls (classifier, background) go to the seated reviewer instead of queueing behind main-model work\n")
 				})
-				reviewerBody := utilityBody(body, MainAlias)
+				reviewerBody := router.reviewerEffort.apply(utilityBody(body, MainAlias))
 				if router.tryReviewerUtility(w, r, reviewerProxy, reviewerBody) {
 					return
 				}
@@ -1182,6 +1199,9 @@ func (r *Router) Close() error {
 		r.stopPollOnce.Do(func() { close(r.pollStop) })
 	}
 	r.warm.Load().stop()
+	if r.effortStop != nil {
+		r.effortStop()
+	}
 	err := r.server.Shutdown(ctx)
 	if closeErr := r.metrics.close(); err == nil {
 		err = closeErr
