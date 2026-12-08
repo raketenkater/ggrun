@@ -222,6 +222,9 @@ func remoteClaudeProfile(req *launchRequest, model *placement.ModelProfile, stra
 	}
 	id := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d|%s", req.ModelPath, model.SizeBytes, modified, scopedProbeBackendTagForStrategy(req, model, be, strategy))))
 	p := claudeClientProfile(args, strategy.ContextSize)
+	if r != nil && r.router != nil {
+		p = claudeClientProfileAt(args, strategy.ContextSize, r.router.URL())
+	}
 	p.Slots = slots
 	p.ServerVersion = version
 	p.ModelID = hex.EncodeToString(id[:])

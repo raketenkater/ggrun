@@ -20,6 +20,9 @@
 
 ### Fixed
 
+- Claude Code: an effort level the model's chat template rejects (for example
+  `xhigh`) is sent as the nearest level it supports instead of failing with
+  HTTP 400; the default effort follows the served model.
 - The TUI starts much faster with many models: embedded chat templates are
   read through a buffer instead of one syscall per vocabulary entry, headers
   are read concurrently, and parsed headers are cached by path, size and
