@@ -22,14 +22,14 @@ func TestEffortMapPicksNearestSupportedLevel(t *testing.T) {
 		s          EffortSupport
 		want, sent string
 	}{
-		{deepSeekV4Effort, "xhigh", "max"},                                               // next higher preferred
-		{deepSeekV4Effort, "minimal", "low"},                                             // nothing below: next higher
-		{deepSeekV4Effort, "high", "high"},                                               // supported: unchanged
-		{deepSeekV4Effort, "max", "max"},                                                 // supported: unchanged
-		{upToHigh, "xhigh", "high"},                                                      // nothing above: next lower
-		{upToHigh, "max", "high"},                                                        // two steps down
-		{deepSeekV4Effort, "turbo", "turbo"},                                             // not rejected: template decides
-		{EffortSupport{}, "xhigh", "xhigh"},                                              // no levels published: pass through
+		{deepSeekV4Effort, "xhigh", "max"},   // next higher preferred
+		{deepSeekV4Effort, "minimal", "low"}, // nothing below: next higher
+		{deepSeekV4Effort, "high", "high"},   // supported: unchanged
+		{deepSeekV4Effort, "max", "max"},     // supported: unchanged
+		{upToHigh, "xhigh", "high"},          // nothing above: next lower
+		{upToHigh, "max", "high"},            // two steps down
+		{deepSeekV4Effort, "turbo", "turbo"}, // not rejected: template decides
+		{EffortSupport{}, "xhigh", "xhigh"},  // no levels published: pass through
 		{EffortSupport{Levels: []string{"x"}, Rejected: []string{"xhigh"}}, "xhigh", ""}, // nothing on the scale: drop
 	}
 	for _, c := range cases {
