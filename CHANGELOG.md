@@ -30,6 +30,7 @@
 
 ### Fixed
 
+- Mixed-vendor mode: the memory admission now charges each card the share of the VRAM safety margin the planner held back on it (2 GiB per card by default, or `--vram-headroom`, split by card size) instead of only the generic overhead, and names it as `margin=` in the admission line.
 - Three or more identical AMD cards on Vulkan: a card whose use is within twice the order check's tolerance of another identical card's is planned at the fuller one's use, so a swap the check cannot rule out is never under-charged.
 - The experimental non-CUDA memory admission no longer refuses a launch whose `--device` uses fewer of the selected cards than were selected; cards the argv excludes must show no memory and are not charged.
 - Qwen3.8 chat template no longer fails on content parts of an unknown type (for example

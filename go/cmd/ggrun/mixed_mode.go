@@ -156,6 +156,26 @@ func applyMixedRequestDefaults(req *launchRequest, caps *detect.Capabilities, in
 // per-card measurement.
 const mixedHeadroomPerCardMB = 2048
 
+// mixedAdmissionMarginsMB is the VRAM margin the mode's gated admission
+// charges each card (by caps index) in place of the unmeasured overhead when
+// it is larger: the card's share of the mode's headroom (--vram-headroom,
+// VRAM_HEADROOM or the mode's default), split exactly as the planner held it
+// back (detect.VRAMHeadroomSharesMB). Outside the mode it is nil.
+func mixedAdmissionMarginsMB(req *launchRequest, caps *detect.Capabilities) map[int]int {
+	if req == nil || !req.MixedVendorVulkan || caps == nil {
+		return nil
+	}
+	shares := detect.VRAMHeadroomSharesMB(caps, req.VRAMHeadroomMB)
+	if shares == nil {
+		return nil
+	}
+	out := make(map[int]int, len(shares))
+	for i, g := range caps.GPUs {
+		out[g.Index] = shares[i]
+	}
+	return out
+}
+
 // applyMixedPolicy turns calibration off (with the reason) and sets the
 // per-card margin of a mixed launch. Without a mixed selection it does
 // nothing.
@@ -168,11 +188,11 @@ func applyMixedPolicy(req *launchRequest, out func(string)) {
 		out("calibration off: its measurement path reads CUDA devices only, and the mixed-vendor mode has no Vulkan calibration yet")
 	}
 	if req.vramHeadroomSet {
-		out(fmt.Sprintf("VRAM safety margin %d MiB as given (--vram-headroom or VRAM_HEADROOM)", req.VRAMHeadroomMB))
+		out(fmt.Sprintf("VRAM safety margin %d MiB as given (--vram-headroom or VRAM_HEADROOM), held back from the cards in proportion to their size and charged at admission", req.VRAMHeadroomMB))
 		return
 	}
 	req.VRAMHeadroomMB = mixedHeadroomPerCardMB * len(req.vendorSelection.Devices)
-	out(fmt.Sprintf("VRAM safety margin %d MiB in total (%d MiB per card, the mode's default as none was given; set --vram-headroom to change it)", req.VRAMHeadroomMB, mixedHeadroomPerCardMB))
+	out(fmt.Sprintf("VRAM safety margin %d MiB in total (%d MiB per selected card, the mode's default as none was given), held back from the cards in proportion to their size and charged at admission; set --vram-headroom to change it", req.VRAMHeadroomMB, mixedHeadroomPerCardMB))
 }
 
 // mixedBackendCheck runs right after the backend is resolved, before any

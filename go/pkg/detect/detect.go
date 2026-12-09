@@ -650,24 +650,34 @@ func (g GPU) VRAMFreeMB() int {
 // back, distributed across GPUs in proportion to their size, so the recommender
 // and placement leave a hardware safety margin. headroomMB <= 0 is a no-op.
 func ApplyVRAMHeadroom(caps *Capabilities, headroomMB int) *Capabilities {
-	if caps == nil || headroomMB <= 0 || len(caps.GPUs) == 0 {
-		return caps
-	}
-	total := caps.TotalVRAM()
-	if total <= 0 {
+	shares := VRAMHeadroomSharesMB(caps, headroomMB)
+	if shares == nil {
 		return caps
 	}
 	out := *caps
 	out.GPUs = make([]GPU, len(caps.GPUs))
 	copy(out.GPUs, caps.GPUs)
 	for i := range out.GPUs {
-		share := headroomMB * out.GPUs[i].VRAMTotalMB / total
-		if share > out.GPUs[i].VRAMTotalMB {
-			share = out.GPUs[i].VRAMTotalMB
-		}
-		out.GPUs[i].VRAMTotalMB -= share
+		out.GPUs[i].VRAMTotalMB -= shares[i]
 	}
 	return &out
+}
+
+// VRAMHeadroomSharesMB is the part of headroomMB that ApplyVRAMHeadroom holds
+// back on each GPU of caps, in caps.GPUs order; nil when it holds back none.
+func VRAMHeadroomSharesMB(caps *Capabilities, headroomMB int) []int {
+	if caps == nil || headroomMB <= 0 || len(caps.GPUs) == 0 {
+		return nil
+	}
+	total := caps.TotalVRAM()
+	if total <= 0 {
+		return nil
+	}
+	shares := make([]int, len(caps.GPUs))
+	for i, g := range caps.GPUs {
+		shares[i] = min(headroomMB*g.VRAMTotalMB/total, g.VRAMTotalMB)
+	}
+	return shares
 }
 
 // ApplyRAMHeadroom returns a copy of caps with headroomMB of system RAM held
