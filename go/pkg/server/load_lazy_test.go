@@ -134,12 +134,12 @@ func TestLazyShardWithoutRangedCachestatFallsBack(t *testing.T) {
 }
 
 // Pages cached before the start that were evicted and are read again leave
-// the page-cache counts flat; the backend's resident growth still counts, in
-// whole steps, up to the expected bytes.
+// the page-cache counts flat; the backend's resident growth is shown and is
+// activity, never model bytes, up to the expected bytes.
 func TestEvictedCachedPagesReReadCountAsProgress(t *testing.T) {
 	proc := newFakeProc(t)
 	vmrss := func(kb int64) {
-		proc.write(100, "status", fmt.Sprintf("Name:\tx\nPPid:\t1\nVmRSS:\t%d kB\nRssFile:\t%d kB\n", kb, kb))
+		proc.write(100, "status", fmt.Sprintf("Name:\tx\nPPid:\t1\nVmRSS:\t%d kB\n", kb))
 	}
 	vmrss(100 << 10)
 	model := writeSizedModel(t, t.TempDir(), "m.gguf", 4096*mib)
@@ -151,35 +151,22 @@ func TestEvictedCachedPagesReReadCountAsProgress(t *testing.T) {
 	now := time.Unix(0, 0)
 	tr.Sample(now)
 	vmrss((100 << 10) + 80<<10)
-	p, _, bytes := tr.Sample(now.Add(time.Second))
-	if !bytes || p.Taken != 80*mib || p.Done != 0 {
-		t.Fatalf("re-read with resident growth = %+v bytes=%v, want 80 MiB taken as progress", p, bytes)
+	p, grew, bytes := tr.Sample(now.Add(time.Second))
+	if !grew || bytes || p.Taken != 80*mib || p.Done != 0 {
+		t.Fatalf("re-read with resident growth = %+v grew=%v bytes=%v, want 80 MiB taken as activity", p, grew, bytes)
 	}
 	status := startupStatus("load_tensors: loading model", time.Minute, 0, p)
 	if !strings.Contains(status, "backend memory +80MiB/4.0GiB") || !strings.Contains(status, "  1%") {
 		t.Fatalf("status = %q", status)
 	}
-	// Allocator jitter below one step is not progress.
-	vmrss((100 << 10) + 100<<10)
-	if _, _, bytes := tr.Sample(now.Add(2 * time.Second)); bytes {
-		t.Fatal("20 MiB of resident growth counted as a step")
-	}
-	vmrss((100 << 10) + 144<<10)
-	if _, _, bytes := tr.Sample(now.Add(3 * time.Second)); !bytes {
-		t.Fatal("a whole step of resident growth was not progress")
-	}
-	// Clamped to the expected bytes: growth beyond them is not progress.
+	// Clamped to the expected bytes.
 	vmrss(8 << 20)
-	if p, _, bytes := tr.Sample(now.Add(4 * time.Second)); !bytes || p.Taken != 4096*mib {
-		t.Fatalf("taken = %+v, want clamped to 4 GiB", p)
-	}
-	vmrss(9 << 20)
-	if _, _, bytes := tr.Sample(now.Add(5 * time.Second)); bytes {
-		t.Fatal("resident growth past the expected bytes counted")
+	if p, _, bytes := tr.Sample(now.Add(2 * time.Second)); bytes || p.Taken != 4096*mib {
+		t.Fatalf("taken = %+v bytes=%v, want clamped to 4 GiB and no model bytes", p, bytes)
 	}
 	// A shrinking family never moves the figure back.
 	vmrss(1 << 10)
-	if p, _, _ := tr.Sample(now.Add(6 * time.Second)); p.Taken != 4096*mib {
+	if p, _, _ := tr.Sample(now.Add(3 * time.Second)); p.Taken != 4096*mib {
 		t.Fatalf("taken regressed: %+v", p)
 	}
 }
@@ -233,6 +220,25 @@ func TestStuckLoadStillEnds(t *testing.T) {
 		}
 	})
 
+	// Resident growth with flat model bytes: it keeps a re-reading load alive
+	// past one window, and a backend that only keeps allocating still ends at
+	// the activity bound.
+	t.Run("resident creep, flat bytes", func(t *testing.T) {
+		proc, tr, _ := setup(t)
+		w := newStartWatch(newStartLimit(0, window), start)
+		ended, why := feedWatch(tr, w, start, 20*window, func(at time.Duration) {
+			// 1 MiB/s: under the expected bytes for the whole run.
+			proc.write(100, "status", fmt.Sprintf("Name:\tx\nPPid:\t1\nVmRSS:\t%d kB\n", 102400+int64(at/time.Second)*1024))
+		})
+		if ended < 2*window {
+			t.Fatalf("resident growth did not keep the load past one window: ended at %s (%q)", ended, why)
+		}
+		limit := activityWindowsWithoutBytes*window + 10*time.Second
+		if ended > limit || !strings.Contains(why, "only other backend activity") {
+			t.Fatalf("resident creep ended at %s (%q), want the activity bound within %s", ended, why, limit)
+		}
+	})
+
 	t.Run("chatty, memory past the expected bytes", func(t *testing.T) {
 		proc, tr, log := setup(t)
 		w := newStartWatch(newStartLimit(0, window), start)
@@ -241,7 +247,6 @@ func TestStuckLoadStillEnds(t *testing.T) {
 			// 100 MiB/s of resident growth without end: a leak, or a thrash.
 			proc.write(100, "status", fmt.Sprintf("Name:\tx\nPPid:\t1\nVmRSS:\t%d kB\n", 102400+int64(at/time.Second)*100*1024))
 		})
-		// 512 MiB of expected bytes are used up in ~6 s; then only activity.
 		limit := activityWindowsWithoutBytes*window + 10*time.Second
 		if ended < 0 || ended > limit || !strings.Contains(why, "only other backend activity") {
 			t.Fatalf("chatty stuck load ended at %s (%q), want within %s", ended, why, limit)

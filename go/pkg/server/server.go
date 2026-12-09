@@ -1204,8 +1204,8 @@ type loadProgress struct {
 	Total  int64
 	Cached int64
 	// Taken is the growth of the backend's resident memory since its first
-	// sample, clamped to the expected bytes (Total + Cached). It counts
-	// cached pages the backend re-reads after they were evicted.
+	// sample, clamped to the expected bytes (Total + Cached). It shows cached
+	// pages the backend re-reads after they were evicted.
 	Taken int64
 	// Rate is the recent byte rate, RateKnown once samples span enough time.
 	Rate      float64
@@ -1407,14 +1407,9 @@ type loadProgressTracker struct {
 	hi        loadSignals
 	samples   []progressSample
 	// rssBase is the family's first VmRSS reading, -1 before it; taken is
-	// the high-water growth above it, clamped to the expected bytes, and
-	// takenMark the part of it already counted as progress.
-	rssBase, taken, takenMark int64
+	// the high-water growth above it, clamped to the expected bytes.
+	rssBase, taken int64
 }
-
-// rssProgressStep is the resident growth that counts as one step of load
-// progress.
-const rssProgressStep = 64 << 20
 
 type progressSample struct {
 	at   time.Time
@@ -1521,19 +1516,15 @@ func (t *loadProgressTracker) Sample(now time.Time) (loadProgress, bool, bool) {
 	// Pages that were cached at the start but are evicted and read again
 	// leave the page-cache counts flat (a re-read page displaces another),
 	// and on FUSE read_bytes stays flat too. What the backend takes into its
-	// memory still grows: its VmRSS high-water above the first reading counts
-	// as loaded bytes, up to the expected bytes, so it ends like any figure.
-	// Only whole steps count: a stuck backend's allocator jitter must not
-	// keep moving the window.
+	// memory still grows: its VmRSS high-water above the first reading is
+	// shown as taken. It is activity, not model bytes (grewFrom counts its
+	// growth): a stuck backend that keeps allocating still ends at the
+	// activity bound.
 	if sig.Rss >= 0 {
 		if t.rssBase < 0 {
 			t.rssBase = sig.Rss
 		}
 		t.taken = max(t.taken, min(sig.Rss-t.rssBase, t.total))
-		if t.taken >= t.takenMark+rssProgressStep || (t.taken == t.total && t.taken > t.takenMark) {
-			t.takenMark = t.taken
-			bytesGrew = true
-		}
 	}
 	p := loadProgress{Done: done, Total: need, Cached: cached, Taken: t.taken}
 	p.Rate, p.RateKnown = t.recentRate(now, done)
