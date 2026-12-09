@@ -64,6 +64,7 @@ func main() {
 	args := os.Args[1:]
 	runAMDProfileGuard(args)
 	runMixedWatchdog(args)
+	runCacheHoldHelper(args)
 	if dispatchCompat(args) {
 		return
 	}
@@ -121,6 +122,8 @@ func main() {
 		cmdKVProbe(args[1:])
 	case "probe-reset":
 		cmdProbeReset(args[1:])
+	case "cache":
+		cmdCache(args[1:])
 	case "download":
 		cmdDownload(args[1:])
 	case "tune":
@@ -202,6 +205,9 @@ Diagnostics (advanced):
                        (e.g. after an unrelated OOM); measured compute/KV probes are kept
   kv-probe <model>     Measure exact KV cache size for compressed-attention models; only needed
                        if launches undersize context
+  cache hold <model> [--budget-gib N] | release [<model>] | status
+                       Linux test aid: keep a model's weights locked in RAM between launches
+                       (sparse lookup tables stay unlocked; needs a raised memlock limit)
   spec-test <model>    Verify speculative-decoding (MTP) ceilings 1-4 against a target-only
                        baseline; only relevant with --spec mtp
 
@@ -275,7 +281,7 @@ Launch flags:
 
 func knownCommand(cmd string) bool {
 	switch cmd {
-	case "help", "--help", "-h", "version", "--version", "-v", "detect", "launch", "benchmark", "freetoken", "daemon", "status", "claude-status", "claude-workflow-hook", "gateway-token", "dry-run", "probe", "probe-reset", "memory-probe", "kv-probe", "download", "tune", "spec-test", "recommend", "support", "advisor", "models", "gui", "tui", "config", "backend", "backends", "claude", "update", "--update":
+	case "help", "--help", "-h", "version", "--version", "-v", "detect", "launch", "benchmark", "freetoken", "daemon", "status", "claude-status", "claude-workflow-hook", "gateway-token", "dry-run", "probe", "probe-reset", "cache", "memory-probe", "kv-probe", "download", "tune", "spec-test", "recommend", "support", "advisor", "models", "gui", "tui", "config", "backend", "backends", "claude", "update", "--update":
 		return true
 	default:
 		return false
@@ -7251,6 +7257,9 @@ func cmdLaunch(args []string) {
 		os.Exit(1)
 	}
 	warnModelCompatibility(model)
+	if note := cacheHoldLaunchNote(cfg.CacheDir, req.ModelPath, cfg.ModelDir); note != "" {
+		fmt.Fprintln(os.Stderr, note)
+	}
 	// Freeze the user's requested serving policy before backend compatibility,
 	// placement recovery, or the support controller adjusts generated knobs.
 	// Those adjusted argv are candidates within this family, not new families.

@@ -286,6 +286,29 @@ launches do not repeat that consent question. Set it to `false` in the config to
 restore per-launch prompting; `--allow-live-memory-probe` remains a one-launch
 override.
 
+## Holding a model in RAM between launches (Linux)
+
+An opt-in aid for repeated test launches of a model too big to stay in the page
+cache on its own:
+
+```bash
+ggrun cache hold model.gguf [--budget-gib N]   # lock the model's bytes in RAM
+ggrun cache status                             # what is held, what was not locked
+ggrun cache release [model.gguf]               # stop the hold and unlock
+```
+
+`hold` starts one detached helper that maps the model's shard files read-only
+and locks every byte a launch reads, shard by shard, except sparse lookup tables
+(such as DeepSeek-V4.1's Engram table), which the backend reads lazily. The
+budget is the smallest of the model's bytes, the memlock limit minus 1 GiB,
+MemTotal minus 32 GiB and `--budget-gib`; what does not fit is reported. A
+memlock limit too small to lock anything is refused: raise the memlock limit
+for your user first. The server's own mapping shares the locked pages, so
+launches need no extra flag and ggrun launch prints one line when a hold covers
+its model. One hold at a time: holding the same model again does nothing, and
+another model needs `ggrun cache release` first. Locked memory is not
+available to other programs until it is released.
+
 ## Tuning
 
 AI Tune was removed. The standard launch optimizer measures and chooses the
