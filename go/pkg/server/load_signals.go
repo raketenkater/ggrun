@@ -263,7 +263,8 @@ func formatLoadBytes(n int64) string {
 		n = 0
 	}
 	if n < 1<<30 {
-		return fmt.Sprintf("%dMiB", (n+(1<<19))>>20)
+		// Round up: bytes that have arrived never read as 0MiB.
+		return fmt.Sprintf("%dMiB", (n+(1<<20)-1)>>20)
 	}
 	return formatGiB(n)
 }

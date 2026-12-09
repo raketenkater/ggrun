@@ -433,6 +433,10 @@ func TestStartupStatusNamesNoProgressWindowAndRecentRate(t *testing.T) {
 	if strings.Contains(got, "0.0GiB/") || !strings.Contains(got, "read 40MiB/5.0GiB") {
 		t.Fatalf("small progress = %q", got)
 	}
+	got = startupStatus("load_tensors: loading model", time.Second, 30*time.Minute, loadProgress{Done: 300 << 10, Total: 5 << 30})
+	if !strings.Contains(got, "read 1MiB/5.0GiB") {
+		t.Fatalf("sub-MiB progress = %q", got)
+	}
 }
 
 func TestRecentRateUsesTheLastSamples(t *testing.T) {
