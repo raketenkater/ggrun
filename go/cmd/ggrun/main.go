@@ -782,11 +782,11 @@ type launchRequest struct {
 	ClaudeReviewerDisabled bool
 	// ClaudeSearchOff (--no-claude-search) keeps ggrun from wiring its search MCP
 	// into Claude Code. GGRUN_CLAUDE_SEARCH=off does the same.
-	ClaudeSearchOff bool
-	ClaudeProfile          string   // agent-interactive avoids the automatic parallel-4 floor
-	ClaudeResume           string   // session id or "latest": reopen a recorded Claude session
-	ClaudeResumeForce      bool     // accept a resume whose backend shape no longer matches
-	OriginalArgs           []string // launch argv as given, so a resume can reproduce it exactly
+	ClaudeSearchOff   bool
+	ClaudeProfile     string   // agent-interactive avoids the automatic parallel-4 floor
+	ClaudeResume      string   // session id or "latest": reopen a recorded Claude session
+	ClaudeResumeForce bool     // accept a resume whose backend shape no longer matches
+	OriginalArgs      []string // launch argv as given, so a resume can reproduce it exactly
 
 	// claudeSelfClassifyApproved marks an interactive yes to a self-classify
 	// question this launch; claudeSelfClassifyRemembered marks that the answer
