@@ -191,7 +191,9 @@ func estimateVRAMFromName(name string) int {
 	// only built with 32 GiB.
 	case strings.Contains(lower, "mi100"):
 		return 32768
-	case strings.Contains(lower, "mi50"), strings.Contains(lower, "mi60"), strings.Contains(lower, "radeon vii"), strings.Contains(lower, "radeon pro vii"):
+	// RADV appends the chip ("RADV VEGA20"), which also covers boards whose
+	// vBIOS gives only "AMD Radeon Graphics".
+	case strings.Contains(lower, "mi50"), strings.Contains(lower, "mi60"), strings.Contains(lower, "radeon vii"), strings.Contains(lower, "radeon pro vii"), strings.Contains(lower, "vega20"):
 		return 16384
 	case strings.Contains(lower, "a770"):
 		return 16384

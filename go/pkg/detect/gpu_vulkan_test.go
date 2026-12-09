@@ -49,6 +49,8 @@ func TestEstimateVRAMFromNameVega20(t *testing.T) {
 		"AMD Instinct MI60 / MI50 (RADV VEGA20)": 16384,
 		"AMD Radeon VII (RADV VEGA20)":           16384,
 		"AMD Radeon Pro VII (RADV VEGA20)":       16384,
+		"AMD Radeon Graphics (RADV VEGA20)":      16384,
+		"AMD Radeon Graphics (RADV RENOIR)":      4096,
 		"AMD Instinct MI100 (RADV ARCTURUS)":     32768,
 		"AMD Radeon RX 7900 XTX (RADV NAVI31)":   24576,
 		"Some Unknown GPU":                       4096,
