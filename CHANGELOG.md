@@ -21,6 +21,7 @@
 
 ### Changed
 
+- Load progress: a MoE model over 100 GiB gets 60 minutes without load progress instead of 30, lazily mapped lookup tables no longer count toward the bytes to read, and the backend's resident growth shows on the progress line and counts as load activity, so a load that re-reads evicted cached pages is not reported as stalled.
 - A model start now fails only after its load stops making progress (page cache of the model file, reads, scope page faults, backend output) for the size-scaled startup limit, instead of at a fixed limit; the allocation probe shows the same progress line, symlinked model paths are tracked, and `HEALTH_TIMEOUT` (seconds), when set, is a hard total limit per start.
 - `ggrun download` always runs the downloader built into the binary, so an
   older installed copy can no longer reject its flags. `LLM_SCRIPT_DIR`,

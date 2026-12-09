@@ -32,7 +32,13 @@ func openShardCachestat(path string) (cachestatReader, error) {
 }
 
 func (r *fileCachestat) Pages() (cache, evicted int64, err error) {
-	var crange unix.CachestatRange // Off 0, Len 0: the whole file
+	return r.PagesIn(0, 0) // Off 0, Len 0: the whole file
+}
+
+// PagesIn counts the pages of [off, off+length); a page the range only
+// touches counts whole.
+func (r *fileCachestat) PagesIn(off, length int64) (cache, evicted int64, err error) {
+	crange := unix.CachestatRange{Off: uint64(off), Len: uint64(length)}
 	var cs unix.Cachestat_t
 	if err := unix.Cachestat(uint(r.f.Fd()), &crange, &cs, 0); err != nil {
 		return 0, 0, err

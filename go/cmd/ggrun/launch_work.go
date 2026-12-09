@@ -44,12 +44,47 @@ const (
 	// 88 -> 15 MiB and was refused again. Each probe there took ~3 s; the
 	// admission window, not this count, is what bounds a slow model.
 	maxConvergingAdmissionLoads = 4
+	// A MoE model larger than this gets bigMoELoadWindow as its ordinary
+	// start's no-progress window.
+	bigMoELoadWindowBytes = 100 << 30
+	bigMoELoadWindow      = 60 * time.Minute
 )
 
-func startupAdmissionWindow(model *placement.ModelProfile) time.Duration {
-	return startupAdmissionWindowLoads * autoStartupTimeout(model)
+// startLoadWindow is the no-progress window of one ordinary start (phase
+// "start"): the model's startup ceiling, raised to an hour for a MoE model
+// over 100 GiB, whose cold load from a slow disk can go quiet for long
+// stretches between signals. Bounded work (challengers, restorations,
+// prescreens, calibration) keeps autoStartupTimeout as its hard total.
+func startLoadWindow(model *placement.ModelProfile) time.Duration {
+	if model != nil && model.IsMoE && model.SizeBytes > bigMoELoadWindowBytes {
+		return bigMoELoadWindow
+	}
+	return autoStartupTimeout(model)
 }
 
+// admissionLoadCeiling is the per-start ceiling of an admission: the
+// no-progress window for an ordinary start, the hard ceiling otherwise.
+func admissionLoadCeiling(phase string, model *placement.ModelProfile) time.Duration {
+	if phase == "start" {
+		return startLoadWindow(model)
+	}
+	return autoStartupTimeout(model)
+}
+
+// The admission windows of ordinary starts are counted in start windows, so a
+// slow first load still leaves a whole window for the loads after it.
+func startupAdmissionWindow(model *placement.ModelProfile) time.Duration {
+	return startupAdmissionWindowLoads * startLoadWindow(model)
+}
+
+// relaunchAdmissionWindow is restartAdmissionWindow for an ordinary restart
+// (advisor retry, runtime-OOM relaunch), which runs in phase "start".
+func relaunchAdmissionWindow(model *placement.ModelProfile) time.Duration {
+	return restartAdmissionWindowLoads * startLoadWindow(model)
+}
+
+// restartAdmissionWindow bounds calibration's restorations and service
+// windows; it stays on the hard ceiling.
 func restartAdmissionWindow(model *placement.ModelProfile) time.Duration {
 	return restartAdmissionWindowLoads * autoStartupTimeout(model)
 }
@@ -199,6 +234,16 @@ func newAdmissionWork(phase string, window, ceiling time.Duration, maxLoads int,
 		phase: phase, started: start, deadline: start.Add(window), ceiling: ceiling,
 		maxLoads: maxLoads, cacheDir: cacheDir, now: now,
 	}
+}
+
+// probeTimeout caps the contained allocation probe: in an ordinary start it
+// may do the whole cold read, so it gets the start's window; other phases and
+// an unbudgeted probe keep the hard ceiling.
+func (w *admissionWork) probeTimeout(model *placement.ModelProfile) time.Duration {
+	if w != nil && w.phase == "start" {
+		return startLoadWindow(model)
+	}
+	return allocationProbeTimeout(model)
 }
 
 // loadedWeights reports whether this admission started any backend process

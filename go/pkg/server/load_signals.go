@@ -2,9 +2,11 @@ package server
 
 import (
 	"bufio"
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -36,6 +38,72 @@ type cachestatReader interface {
 	Close() error
 }
 
+// rangeCachestat is a reader that can also count one byte range of its file.
+// A shard with lazy ranges is counted only through it.
+type rangeCachestat interface {
+	PagesIn(off, length int64) (cache, evicted int64, err error)
+}
+
+// ShardRange is a byte range inside one model shard, named by the shard's
+// file name as it appears beside the model path ggrun starts.
+type ShardRange struct {
+	Shard  string
+	Offset int64
+	Bytes  int64
+}
+
+// spanCachestat counts one span of a shard; the owner closes the file.
+type spanCachestat struct {
+	r         cachestatReader
+	ranged    rangeCachestat
+	off, size int64
+	owner     bool
+}
+
+func (s spanCachestat) Pages() (int64, int64, error) { return s.ranged.PagesIn(s.off, s.size) }
+
+func (s spanCachestat) Close() error {
+	if s.owner {
+		return s.r.Close()
+	}
+	return nil
+}
+
+// shardFile is one shard to open: its path, size and the ranges a lazy
+// loader does not read at load.
+type shardFile struct {
+	path string
+	size int64
+	lazy []ShardRange
+}
+
+// keptSpans returns the parts of a size-byte file outside the lazy ranges,
+// as [offset, length) pairs, and the bytes they hold.
+func keptSpans(size int64, lazy []ShardRange) ([][2]int64, int64) {
+	cuts := make([][2]int64, 0, len(lazy))
+	for _, r := range lazy {
+		lo, hi := max(r.Offset, 0), min(r.Offset+r.Bytes, size)
+		if hi > lo {
+			cuts = append(cuts, [2]int64{lo, hi})
+		}
+	}
+	slices.SortFunc(cuts, func(a, b [2]int64) int { return cmp.Compare(a[0], b[0]) })
+	var spans [][2]int64
+	var kept, at int64
+	for _, c := range cuts {
+		if c[0] > at {
+			spans = append(spans, [2]int64{at, c[0] - at})
+			kept += c[0] - at
+		}
+		at = max(at, c[1])
+	}
+	if size > at {
+		spans = append(spans, [2]int64{at, size - at})
+		kept += size - at
+	}
+	return spans, kept
+}
+
 func defaultLoadSignalReaders() loadSignalReaders {
 	return loadSignalReaders{procRoot: "/proc", cgroupRoot: "/sys/fs/cgroup", openCachestat: openShardCachestat}
 }
@@ -49,13 +117,16 @@ type loadSignals struct {
 	CacheGrowth int64
 	ReadBytes   int64 // read_bytes summed over the process family
 	RssFile     int64 // RssFile summed over the process family, bytes
+	// Rss is VmRSS summed over the process family, bytes: what the backend
+	// has taken into its memory, file pages and copies alike.
+	Rss         int64
 	ScopeEvents int64 // pgfault + pgsteal of the backend scope's memory.stat
 	LogBytes    int64 // backend output written so far
 	Legacy      int64 // today's fd-offset/rchar figure
 }
 
 func unknownLoadSignals() loadSignals {
-	return loadSignals{Cached: -1, CacheGrowth: -1, ReadBytes: -1, RssFile: -1, ScopeEvents: -1, LogBytes: -1, Legacy: -1}
+	return loadSignals{Cached: -1, CacheGrowth: -1, ReadBytes: -1, RssFile: -1, Rss: -1, ScopeEvents: -1, LogBytes: -1, Legacy: -1}
 }
 
 // grewFrom reports whether any signal rose above its high-water mark in hi,
@@ -77,6 +148,7 @@ func (s loadSignals) grewFrom(hi *loadSignals) bool {
 	raise(s.CacheGrowth, &hi.CacheGrowth)
 	raise(s.ReadBytes, &hi.ReadBytes)
 	raise(s.RssFile, &hi.RssFile)
+	raise(s.Rss, &hi.Rss)
 	raise(s.ScopeEvents, &hi.ScopeEvents)
 	raise(s.LogBytes, &hi.LogBytes)
 	raise(s.Legacy, &hi.Legacy)
@@ -92,27 +164,58 @@ type shardCache struct {
 }
 
 // openShardCaches opens every shard. Cachestat counts only when it works for
-// all of them; a partial sum would read as a stall on the missing shards.
-func openShardCaches(paths []string, open func(string) (cachestatReader, error)) *shardCache {
-	if open == nil || len(paths) == 0 {
+// all of them; a partial sum would read as a stall on the missing shards. A
+// shard with lazy ranges is counted over the spans outside them, so pages of
+// a lazily mapped table never count as loaded or as cached before start.
+func openShardCaches(shards []shardFile, open func(string) (cachestatReader, error)) *shardCache {
+	if open == nil || len(shards) == 0 {
 		return nil
 	}
 	sc := &shardCache{}
-	for _, path := range paths {
-		r, err := open(path)
-		if err != nil {
-			sc.Close()
-			return nil
-		}
+	add := func(r cachestatReader) bool {
 		cache, evicted, err := r.Pages()
 		if err != nil {
-			_ = r.Close()
-			sc.Close()
-			return nil
+			return false
 		}
 		sc.readers = append(sc.readers, r)
 		sc.base += cache + evicted
 		sc.baseCache += cache
+		return true
+	}
+	for _, shard := range shards {
+		r, err := open(shard.path)
+		if err != nil {
+			sc.Close()
+			return nil
+		}
+		if len(shard.lazy) == 0 {
+			if !add(r) {
+				_ = r.Close()
+				sc.Close()
+				return nil
+			}
+			continue
+		}
+		ranged, ok := r.(rangeCachestat)
+		if !ok {
+			_ = r.Close()
+			sc.Close()
+			return nil
+		}
+		spans, _ := keptSpans(shard.size, shard.lazy)
+		if len(spans) == 0 {
+			_ = r.Close() // the whole shard is lazy
+			continue
+		}
+		for i, span := range spans {
+			if !add(spanCachestat{r: r, ranged: ranged, off: span[0], size: span[1], owner: i == 0}) {
+				if i == 0 {
+					_ = r.Close()
+				}
+				sc.Close()
+				return nil
+			}
+		}
 	}
 	return sc
 }
@@ -242,9 +345,12 @@ func scopeMemoryEvents(cgroupRoot, cgroup string) int64 {
 // resolveShardPaths keys shards by the path the kernel reports in
 // /proc/<pid>/fd: a model reached through a symlinked directory is opened by
 // its target, so the argv path would never match.
-func resolveShardPaths(paths map[string]int64) (map[string]int64, []string) {
+//
+// A lazy range names its shard by file name beside the model path; it is
+// matched against that name first and the resolved name second.
+func resolveShardPaths(paths map[string]int64, lazy []ShardRange) (map[string]int64, []shardFile) {
 	resolved := make(map[string]int64, len(paths))
-	open := make([]string, 0, len(paths))
+	open := make([]shardFile, 0, len(paths))
 	for path, size := range paths {
 		key := path
 		if real, err := filepath.EvalSymlinks(path); err == nil {
@@ -253,7 +359,13 @@ func resolveShardPaths(paths map[string]int64) (map[string]int64, []string) {
 			}
 		}
 		resolved[key] = size
-		open = append(open, key)
+		shard := shardFile{path: key, size: size}
+		for _, r := range lazy {
+			if r.Shard == filepath.Base(path) || r.Shard == filepath.Base(key) {
+				shard.lazy = append(shard.lazy, r)
+			}
+		}
+		open = append(open, shard)
 	}
 	return resolved, open
 }

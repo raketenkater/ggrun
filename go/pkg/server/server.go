@@ -161,6 +161,11 @@ type StartOptions struct {
 	// Off Linux, where those counters do not exist, the window is applied as
 	// a hard total limit instead.
 	NoProgressWindow time.Duration
+	// LazyRanges are byte ranges of the model shards that the backend maps
+	// lazily and does not read during load (sparse lookup tables under a
+	// lazy policy). They are left out of the expected bytes and of the page
+	// cache that load progress counts.
+	LazyRanges []ShardRange
 	// ProgressOut receives ggrun's own start and progress lines when the
 	// backend's output is discarded (a contained probe); ProgressTag prefixes
 	// them, "[launch]" by default. Backend output itself is not forwarded.
@@ -405,7 +410,7 @@ func StartWithTimeoutToOptions(args []string, port int, timeout time.Duration, t
 	limit := newStartLimit(timeout, opts.NoProgressWindow)
 	// Open the shards before the backend starts: the cachestat baseline is the
 	// page cache this load found, not what it has already read.
-	progress := newLoadProgressTrackerWith(0, args, defaultLoadSignalReaders(), scopeUnit, logBuf)
+	progress := newLoadProgressTrackerWith(0, args, defaultLoadSignalReaders(), scopeUnit, logBuf, opts.LazyRanges...)
 	defer progress.Close()
 	tag := opts.ProgressTag
 	if tag == "" {
@@ -1198,6 +1203,10 @@ type loadProgress struct {
 	Done   int64
 	Total  int64
 	Cached int64
+	// Taken is the growth of the backend's resident memory since its first
+	// sample, clamped to the expected bytes (Total + Cached). It shows cached
+	// pages the backend re-reads after they were evicted.
+	Taken int64
 	// Rate is the recent byte rate, RateKnown once samples span enough time.
 	Rate      float64
 	RateKnown bool
@@ -1218,7 +1227,7 @@ func startupStatus(logText string, elapsed, timeout time.Duration, progress load
 func startupStatusLimit(logText string, elapsed time.Duration, limit statusLimit, progress loadProgress) string {
 	parts := make([]string, 0, 5)
 	pct := 0
-	if progress.Total > 0 && progress.Done > 0 {
+	if (progress.Total > 0 && progress.Done > 0) || progress.Taken > 0 {
 		pct = progressPercent(progress)
 		parts = append(parts, fmt.Sprintf("%s %3d%%", progressBar(pct, 20), pct))
 	}
@@ -1254,6 +1263,9 @@ func startupStatusLimit(logText string, elapsed time.Duration, limit statusLimit
 		}
 		parts = append(parts, read)
 	}
+	if progress.Taken > progress.Done {
+		parts = append(parts, fmt.Sprintf("backend memory +%s/%s", formatLoadBytes(progress.Taken), formatLoadBytes(progress.Total+progress.Cached)))
+	}
 	if line := latestBackendLine(logText); line != "" {
 		parts = append(parts, truncateStatus(line, 90))
 	}
@@ -1283,17 +1295,23 @@ func loadETA(elapsed time.Duration, p loadProgress) time.Duration {
 	return remain
 }
 
+// progressPercent is the larger of the bytes read of those not cached at the
+// start and the backend's resident growth of all expected bytes.
 func progressPercent(p loadProgress) int {
-	if p.Total <= 0 || p.Done <= 0 {
-		return 0
+	pct := 0
+	if p.Total > 0 && p.Done > 0 {
+		pct = int((p.Done * 100) / p.Total)
 	}
-	if p.Done >= p.Total {
+	if expected := p.Total + p.Cached; p.Taken > 0 && expected > 0 {
+		pct = max(pct, int((p.Taken*100)/expected))
+	}
+	if pct >= 100 || (p.Total > 0 && p.Done >= p.Total) {
 		// This status line exists only while the health endpoint is not ready.
 		// Reading every model byte is followed by tensor upload, allocation and
 		// graph initialization, so 100% here would be a false completion claim.
 		return 99
 	}
-	return int((p.Done * 100) / p.Total)
+	return pct
 }
 
 func progressBar(percent, width int) string {
@@ -1388,6 +1406,9 @@ type loadProgressTracker struct {
 	log       *threadSafeBuffer
 	hi        loadSignals
 	samples   []progressSample
+	// rssBase is the family's first VmRSS reading, -1 before it; taken is
+	// the high-water growth above it, clamped to the expected bytes.
+	rssBase, taken int64
 }
 
 type progressSample struct {
@@ -1399,12 +1420,19 @@ type progressSample struct {
 const loadRateSpan = 20 * time.Second
 
 // newLoadProgressTrackerWith opens the model shards for cachestat before the
-// backend starts, so the baseline is the page cache the load found.
-func newLoadProgressTrackerWith(pid int, args []string, readers loadSignalReaders, scopeUnit string, log *threadSafeBuffer) *loadProgressTracker {
+// backend starts, so the baseline is the page cache the load found. Lazy
+// ranges leave the expected bytes and the counted page cache.
+func newLoadProgressTrackerWith(pid int, args []string, readers loadSignalReaders, scopeUnit string, log *threadSafeBuffer, lazy ...ShardRange) *loadProgressTracker {
 	argvPaths, total := modelShardPaths(modelPathFromArgs(args))
-	paths, open := resolveShardPaths(argvPaths)
+	paths, open := resolveShardPaths(argvPaths, lazy)
+	for _, shard := range open {
+		if len(shard.lazy) > 0 {
+			_, kept := keptSpans(shard.size, shard.lazy)
+			total -= shard.size - kept
+		}
+	}
 	t := &loadProgressTracker{pid: pid, paths: paths, total: total, observed: map[string]int64{},
-		readers: readers, scopeUnit: scopeUnit, log: log, hi: unknownLoadSignals()}
+		readers: readers, scopeUnit: scopeUnit, log: log, hi: unknownLoadSignals(), rssBase: -1}
 	if total > 0 {
 		t.shards = openShardCaches(open, readers.openCachestat)
 	}
@@ -1436,6 +1464,7 @@ func (t *loadProgressTracker) Sample(now time.Time) (loadProgress, bool, bool) {
 		pids = processFamilyPIDsIn(t.procRoot(), t.pid)
 		sig.ReadBytes = familySum(t.procRoot(), pids, "io", "read_bytes", 1)
 		sig.RssFile = familySum(t.procRoot(), pids, "status", "RssFile", 1024)
+		sig.Rss = familySum(t.procRoot(), pids, "status", "VmRSS", 1024)
 		if t.cgroup == "" {
 			t.cgroup = scopeCgroupPath(t.procRoot(), pids, t.scopeUnit)
 		}
@@ -1470,6 +1499,9 @@ func (t *loadProgressTracker) Sample(now time.Time) (loadProgress, bool, bool) {
 		need = t.total - cached
 		done = max(sig.Cached, sig.CacheGrowth, sig.ReadBytes)
 	case sig.RssFile >= 0:
+		// The fallbacks below see whole files: under lazy ranges, table
+		// pages and offsets past a table count, so the figure can run ahead
+		// of the reduced total. It still ends at the total like any figure.
 		done = max(sig.RssFile, sig.ReadBytes)
 	default:
 		done = max(sig.Legacy, 0)
@@ -1481,7 +1513,20 @@ func (t *loadProgressTracker) Sample(now time.Time) (loadProgress, bool, bool) {
 	} else {
 		t.maxDone = done
 	}
-	p := loadProgress{Done: done, Total: need, Cached: cached}
+	// Pages that were cached at the start but are evicted and read again
+	// leave the page-cache counts flat (a re-read page displaces another),
+	// and on FUSE read_bytes stays flat too. What the backend takes into its
+	// memory still grows: its VmRSS high-water above the first reading is
+	// shown as taken. It is activity, not model bytes (grewFrom counts its
+	// growth): a stuck backend that keeps allocating still ends at the
+	// activity bound.
+	if sig.Rss >= 0 {
+		if t.rssBase < 0 {
+			t.rssBase = sig.Rss
+		}
+		t.taken = max(t.taken, min(sig.Rss-t.rssBase, t.total))
+	}
+	p := loadProgress{Done: done, Total: need, Cached: cached, Taken: t.taken}
 	p.Rate, p.RateKnown = t.recentRate(now, done)
 	return p, grew || bytesGrew, bytesGrew
 }
