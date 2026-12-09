@@ -97,6 +97,68 @@ type admissionWork struct {
 	// admittedStartGranted records the one production start granted after a
 	// passing exact preflight.
 	admittedStartGranted bool
+	// healthTimeout is the user's HEALTH_TIMEOUT: a hard total limit per
+	// start that replaces the no-progress window. Zero: not set.
+	healthTimeout time.Duration
+}
+
+// loadLimit is how one weight-reading start may end without becoming ready.
+type loadLimit struct {
+	Total  time.Duration // hard total limit; zero: none
+	Window time.Duration // no-progress window; zero: none
+}
+
+// startOptions returns the timeout argument and options for this limit.
+func (l loadLimit) startOptions(opts server.StartOptions) (time.Duration, server.StartOptions) {
+	opts.NoProgressWindow = l.Window
+	return l.Total, opts
+}
+
+// seconds is the ledger's timeout_sec: the hard limit, else the window.
+func (l loadLimit) seconds() float64 {
+	if l.Total > 0 {
+		return l.Total.Seconds()
+	}
+	return l.Window.Seconds()
+}
+
+// loadLimit turns the timeout beginLoad reserved into the start's limit.
+//
+// An ordinary start (phase "start": first launch, advisor retry, runtime-OOM
+// relaunch) fails only when its load stops making progress for the reserved
+// time, the model's size-scaled startup ceiling: a slow disk is not a failed
+// load. A HEALTH_TIMEOUT the user set is a hard total limit and wins.
+//
+// Optimizer challengers, restorations and prescreens keep a hard total: the
+// calibration budget prices their loads at the ceiling, and a bounded
+// experiment must stay bounded (contract invariant 10). HEALTH_TIMEOUT can
+// only shorten them.
+func (w *admissionWork) loadLimit(reserved time.Duration) loadLimit {
+	if w == nil {
+		return loadLimit{Total: reserved}
+	}
+	if w.phase == "start" {
+		if w.healthTimeout > 0 {
+			return loadLimit{Total: w.healthTimeout}
+		}
+		return loadLimit{Window: reserved}
+	}
+	if w.healthTimeout > 0 && w.healthTimeout < reserved {
+		return loadLimit{Total: w.healthTimeout}
+	}
+	return loadLimit{Total: reserved}
+}
+
+// endLoad credits an ordinary start's time beyond its reservation back to the
+// admission window. That time was spent on a load that kept progressing (or
+// on the user's own HEALTH_TIMEOUT); charging it would refuse the production
+// start a slow probe was run for. Stalled loads end within their reservation,
+// so the window and the load allowance still bound a stalled admission.
+func (w *admissionWork) endLoad(reserved, elapsed time.Duration) {
+	if w == nil || w.phase != "start" || elapsed <= reserved {
+		return
+	}
+	w.deadline = w.deadline.Add(elapsed - reserved)
 }
 
 // grantAdmittedStart lets the production start of an argv that just passed
@@ -195,6 +257,9 @@ type launchWorkRecord struct {
 	EvidenceKey   string  `json:"evidence_key,omitempty"`
 	ElapsedSec    float64 `json:"elapsed_sec"`
 	TimeoutSec    float64 `json:"timeout_sec,omitempty"`
+	// NoProgress is set when timeout_sec was a no-progress window, not a
+	// total limit.
+	NoProgress bool `json:"no_progress_window,omitempty"`
 	Outcome       string  `json:"outcome"`
 	Reason        string  `json:"reason,omitempty"`
 	LastOutputAge float64 `json:"last_output_age_sec,omitempty"`
