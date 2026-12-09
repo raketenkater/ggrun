@@ -60,6 +60,7 @@ var goldenLaunchFlags = []struct {
 	{"-vision", false},
 	{"--claude-code", false},
 	{"--install-claude", false},
+	{"--no-claude-search", false},
 	{"--claude-reviewer", true},
 	{"--chat-template", true},
 	{"--claude-resume", true},

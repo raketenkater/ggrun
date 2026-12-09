@@ -236,6 +236,7 @@ Launch flags:
   --claude-code        Serve locally and launch Claude Code with workflows/research
   --install-claude     With --claude-code, install Claude Code with the official installer if missing, without asking
                        (otherwise ggrun asks on a terminal; GGRUN_INSTALL_CLAUDE=1 also opts in)
+  --no-claude-search   With --claude-code, do not wire the DuckDuckGo search MCP (GGRUN_CLAUDE_SEARCH=off does the same)
   --headless           With --claude-code, serve laptop clients without launching Claude here
   --gateway-host str   Remote gateway listener (default 127.0.0.1; transport independent)
   --gateway-port int   Remote gateway port (default 8080)
@@ -779,6 +780,9 @@ type launchRequest struct {
 	// after the user accepts the resident fallback at launch, or up front by
 	// --claude-reviewer off, which is the user asking for exactly that.
 	ClaudeReviewerDisabled bool
+	// ClaudeSearchOff (--no-claude-search) keeps ggrun from wiring its search MCP
+	// into Claude Code. GGRUN_CLAUDE_SEARCH=off does the same.
+	ClaudeSearchOff bool
 	ClaudeProfile          string   // agent-interactive avoids the automatic parallel-4 floor
 	ClaudeResume           string   // session id or "latest": reopen a recorded Claude session
 	ClaudeResumeForce      bool     // accept a resume whose backend shape no longer matches
@@ -1309,6 +1313,8 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			req.ClaudeCode = true
 		case "--install-claude":
 			req.InstallClaude = true
+		case "--no-claude-search":
+			req.ClaudeSearchOff = true
 		case "--claude-reviewer":
 			v, err := next()
 			if err != nil {
@@ -7742,6 +7748,7 @@ func cmdLaunch(args []string) {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", sessionErr)
 			os.Exit(1)
 		}
+		sessionSpec.NoSearch = req.ClaudeSearchOff
 		if code := runClaudeCodeClient(clientHost, claudeClientPort, serverArgs, clientArgs, sessionSpec, strategy.ContextSize); code >= 0 {
 			progressStop()
 			health.stop()
@@ -8854,29 +8861,6 @@ func claudeCodeAutocompactPct(serverArgs []string, actualCtx int) int {
 	return 75
 }
 
-// claudeCodeSearchMCPArgs returns --mcp-config args that wire a no-key DuckDuckGo
-// search MCP into Claude Code, replacing the Anthropic-only WebSearch tool that
-// can't run against a local endpoint. Returns nil if the user already passed their
-// own --mcp-config or no MCP runner (uvx) is installed. The exposed tool surfaces to
-// agents and workflows as mcp__ddg-search__search and
-// mcp__ddg-search__fetch_content.
-func claudeCodeSearchMCPArgs(extraArgs []string) []string {
-	if hasArg(extraArgs, "--mcp-config") {
-		return nil
-	}
-	// The canonical duckduckgo-mcp-server is a Python package; uvx runs it with no
-	// install step and no API key. Only wire it up when uvx is actually present.
-	if _, err := exec.LookPath("uvx"); err != nil {
-		return nil
-	}
-	cfg := `{"mcpServers":{"ddg-search":{"command":"uvx","args":["duckduckgo-mcp-server"]}}}`
-	args := []string{"--mcp-config", cfg}
-	if !hasArg(extraArgs, "--allowedTools") && !hasArg(extraArgs, "--allowed-tools") {
-		args = append(args, "--allowedTools", "mcp__ddg-search__search,mcp__ddg-search__fetch_content")
-	}
-	return args
-}
-
 // patchPlacementArgs replaces only the placement flags (-ot, --n-cpu-moe,
 // --tensor-split, --split-mode) in an existing argv with a re-planned strategy's
 // values, preserving every other flag (extras, warmup, backend dialect, etc.).
@@ -9000,12 +8984,9 @@ func runClaudeCodeClient(host string, port int, serverArgs, extraArgs []string, 
 	if !hasArg(extraArgs, "--disallowedTools") {
 		args = append([]string{"--disallowedTools", "WebSearch"}, args...)
 	}
-	if mcp := claudeCodeSearchMCPArgs(extraArgs); mcp != nil {
-		args = append(mcp, args...)
-		fmt.Println("[claude-code] Online research enabled through DuckDuckGo MCP (search + fetch_content).")
-	} else {
-		fmt.Println("[claude-code] WebSearch disabled (Anthropic-only); install uvx or add a search MCP for web research.")
-	}
+	mcp, searchMsg := claudeCodeSearchMCPArgs(extraArgs, spec != nil && spec.NoSearch, probeDuckDuckGo)
+	args = append(mcp, args...)
+	fmt.Println(searchMsg)
 	sessionArgs, err := claudeSessionArgs(spec, extraArgs, args)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[claude-code] %v\n", err)

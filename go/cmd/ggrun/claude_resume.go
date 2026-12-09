@@ -33,6 +33,8 @@ type claudeSessionSpec struct {
 	// RouterPort is this launch's loopback gateway, 0 when the client talks
 	// to the backend directly.
 	RouterPort int
+	// NoSearch: --no-claude-search, so this launch wires no search MCP.
+	NoSearch bool
 }
 
 // claudeProjectsDir is where Claude Code keeps per-project session state.
