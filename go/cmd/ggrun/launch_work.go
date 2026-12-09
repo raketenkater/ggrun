@@ -236,9 +236,6 @@ func newAdmissionWork(phase string, window, ceiling time.Duration, maxLoads int,
 	}
 }
 
-// loadedWeights reports whether this admission started any backend process
-// that reads model weights. Unknown work is never reported as cheap: callers
-// without a work record treat the failure as expensive.
 // probeTimeout caps the contained allocation probe: in an ordinary start it
 // may do the whole cold read, so it gets the start's window; other phases and
 // an unbudgeted probe keep the hard ceiling.
@@ -249,6 +246,9 @@ func (w *admissionWork) probeTimeout(model *placement.ModelProfile) time.Duratio
 	return allocationProbeTimeout(model)
 }
 
+// loadedWeights reports whether this admission started any backend process
+// that reads model weights. Unknown work is never reported as cheap: callers
+// without a work record treat the failure as expensive.
 func (w *admissionWork) loadedWeights() bool {
 	return w != nil && w.loads > 0
 }

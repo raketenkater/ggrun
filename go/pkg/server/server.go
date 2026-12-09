@@ -1504,6 +1504,9 @@ func (t *loadProgressTracker) Sample(now time.Time) (loadProgress, bool, bool) {
 		need = t.total - cached
 		done = max(sig.Cached, sig.CacheGrowth, sig.ReadBytes)
 	case sig.RssFile >= 0:
+		// The fallbacks below see whole files: under lazy ranges, table
+		// pages and offsets past a table count, so the figure can run ahead
+		// of the reduced total. It still ends at the total like any figure.
 		done = max(sig.RssFile, sig.ReadBytes)
 	default:
 		done = max(sig.Legacy, 0)
