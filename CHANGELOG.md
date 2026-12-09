@@ -27,6 +27,7 @@
 
 ### Fixed
 
+- The experimental non-CUDA memory admission no longer refuses a launch whose `--device` uses fewer of the selected cards than were selected; cards the argv excludes must show no memory and are not charged.
 - Qwen3.8 chat template no longer fails on content parts of an unknown type (for example
   Claude Code `tool_reference`); they are named as omitted.
 - The installed-Claude-Code contract tests find the Auto review marker in
