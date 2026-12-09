@@ -8,6 +8,7 @@
   computer through [ggrun-client](https://github.com/raketenkater/ggrun-client)
   (TUI: Claude Code → Remote client). The TUI announces it once after upgrade;
   `GGRUN_NO_WHATS_NEW=1` hides such notices.
+- Chat-template override for Qwen4 models (qwen4exp).
 
 ### Changed
 
@@ -20,6 +21,8 @@
 
 ### Fixed
 
+- Qwen3.8 chat template no longer fails on content parts of an unknown type (for example
+  Claude Code `tool_reference`); they are named as omitted.
 - Claude Code: an effort level the model's chat template rejects (for example
   `xhigh`) is sent as the nearest level it supports instead of failing with
   HTTP 400; the default effort follows the served model.

@@ -2,6 +2,7 @@ package chattemplate
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -149,5 +150,70 @@ func TestWriteTemplateFileSanitizesName(t *testing.T) {
 	}
 	if base := filepath.Base(path); base != "Weird_Name__.jinja.jinja" {
 		t.Fatalf("entry name must be sanitized into the file basename, got %q", base)
+	}
+}
+
+func TestResolveMatchesQwen4ByArchAndBasename(t *testing.T) {
+	for _, c := range []struct{ arch, base string }{
+		{"qwen4exp", "Qwen4-35B-A3B-UD-Q4_K_M.gguf"},
+		{"other", "qwen4-35b-a3b.gguf"},
+	} {
+		e, ok := Resolve(c.arch, c.base, "<broken raise_exception>", true)
+		if !ok || e.Name != "qwen4-35b-a3b" {
+			t.Fatalf("Resolve(%q, %q) = %+v, %v; want qwen4-35b-a3b", c.arch, c.base, e, ok)
+		}
+	}
+	if e, ok := Resolve("qwen35", "Qwen3.8-27B.gguf", "<raise_exception>", true); !ok || e.Name != "qwen3.8-27b" {
+		t.Fatalf("qwen35 must still resolve to qwen3.8-27b, got %+v, %v", e, ok)
+	}
+}
+
+// TestTemplatesRenderUnknownContentBlocks renders the Qwen templates with the
+// message shape Claude Code sends (a tool_reference part in a tool result)
+// plus an unknown block type, through python3 jinja2. Skipped when python3 or
+// jinja2 is not installed.
+func TestTemplatesRenderUnknownContentBlocks(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+	if err := exec.Command(py, "-I", "-c", "import jinja2").Run(); err != nil {
+		t.Skip("python jinja2 not available")
+	}
+	const script = `
+import json, sys, jinja2
+from jinja2 import nodes
+from jinja2.ext import Extension
+class Generation(Extension):
+    tags = {'generation'}
+    def parse(self, parser):
+        next(parser.stream)
+        return nodes.Scope(parser.parse_statements(['name:endgeneration'], drop_needle=True))
+def raise_exception(m): raise Exception(m)
+env = jinja2.Environment(extensions=['jinja2.ext.loopcontrols', Generation])
+env.globals['raise_exception'] = raise_exception
+env.filters['tojson'] = lambda v, **k: json.dumps(v, ensure_ascii=False)
+msgs = [
+ {'role': 'system', 'content': 'You are a helper.'},
+ {'role': 'user', 'content': [{'type': 'text', 'text': 'find a tool'}]},
+ {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'c1', 'type': 'function', 'function': {'name': 'ToolSearch', 'arguments': {'query': 'x'}}}]},
+ {'role': 'tool', 'tool_call_id': 'c1', 'content': [{'type': 'tool_reference', 'tool_name': 'WebFetch'}, {'type': 'mystery_block', 'x': 1}, {'type': 'text', 'text': 'done'}]},
+ {'role': 'user', 'content': 'go on'}]
+tools = [{'type': 'function', 'function': {'name': 'ToolSearch', 'description': 'find', 'parameters': {'type': 'object', 'properties': {'query': {'type': 'string'}}}}}]
+print(env.from_string(open(sys.argv[1]).read()).render(messages=msgs, tools=tools, add_generation_prompt=True))
+`
+	for _, name := range []string{"Qwen3.8-27B.jinja", "Qwen4-35B-A3B.jinja"} {
+		t.Run(name, func(t *testing.T) {
+			out, err := exec.Command(py, "-I", "-c", script, filepath.Join("templates", name)).CombinedOutput()
+			if err != nil {
+				t.Fatalf("render failed: %v\n%s", err, out)
+			}
+			s := string(out)
+			for _, want := range []string{"[tool_reference block omitted]", "[mystery_block block omitted]", "done"} {
+				if !strings.Contains(s, want) {
+					t.Fatalf("rendered prompt lacks %q:\n%s", want, s)
+				}
+			}
+		})
 	}
 }

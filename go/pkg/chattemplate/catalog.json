@@ -15,6 +15,13 @@
       "basename": "qwen3.8",
       "template_file": "Qwen3.8-27B.jinja",
       "enabled": true
+    },
+    {
+      "name": "qwen4-35b-a3b",
+      "arch": "qwen4exp",
+      "basename": "qwen4",
+      "template_file": "Qwen4-35B-A3B.jinja",
+      "enabled": true
     }
   ]
 }
