@@ -244,14 +244,18 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		}
 	}
 	plan.Environment, plan.MemoryHighMB, plan.MemoryMaxMB = planBackendProcess(req, caps, be, plan.ServerArgv, plan.EnvPrefix)
-	own := launchOwnEnvKeys(req, be)
-	if key, _, ok := strings.Cut(plan.EnvPrefix, "="); ok {
-		own[key] = true
+	if req.MixedVendorVulkan {
+		// The mode shows what of this environment steers the server and the
+		// fit tool; without it the dry run is today's.
+		own := launchOwnEnvKeys(req, be)
+		if key, _, ok := strings.Cut(plan.EnvPrefix, "="); ok {
+			own[key] = true
+		}
+		for key := range plan.Environment {
+			own[key] = true
+		}
+		plan.InheritedEnv = inheritedServerEnv(os.Environ(), plan.ServerArgv, own)
 	}
-	for key := range plan.Environment {
-		own[key] = true
-	}
-	plan.InheritedEnv = inheritedServerEnv(os.Environ(), plan.ServerArgv, own)
 	// The name a crash log would be filed under. Exposed because it is a
 	// hash: when recovery silently fails to find a previous OOM, the only
 	// way to see why is to compare this between two runs.

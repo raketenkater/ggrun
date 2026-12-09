@@ -14,15 +14,17 @@ import (
 	"github.com/raketenkater/ggrun/pkg/tui"
 )
 
-// A synthetic mixed host shaped like a real one: one NVIDIA card, two AMD
-// cards of one model with different firmware names, and the CPU renderer.
+// A synthetic mixed host: one NVIDIA card, two AMD cards of one model with
+// different firmware names, and the CPU renderer. Addresses, names and ids
+// are illustrative; the AMD names keep only the "(RADV <chip>)" form of the
+// RADV driver's device names.
 // The vulkaninfo text follows the --summary layout (GPU<n>: then tab-indented
 // key = value lines); names, UUIDs, addresses and ids are illustrative.
 const (
-	mxNV   = "0000:65:00.0"
-	mxAMD1 = "0000:19:00.0"
-	mxAMD2 = "0000:b5:00.0"
-	mxNVID = "e89583b4-bfdb-e041-6421-273b857a1272"
+	mxNV   = "0000:01:00.0"
+	mxAMD1 = "0000:03:00.0"
+	mxAMD2 = "0000:05:00.0"
+	mxNVID = "abcdef01-2345-6789-abcd-ef0123456789"
 )
 
 const mxSummary = `==========
@@ -38,7 +40,7 @@ GPU0:
 	vendorID           = 0x10de
 	deviceID           = 0x2203
 	deviceType         = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
-	deviceName         = NVIDIA GeForce RTX 3090 Ti
+	deviceName         = NVIDIA Test GPU 24G
 	driverID           = DRIVER_ID_NVIDIA_PROPRIETARY
 	driverName         = NVIDIA
 	deviceUUID         = ` + mxNVID + `
@@ -47,19 +49,19 @@ GPU1:
 	vendorID           = 0x1002
 	deviceID           = 0x66a1
 	deviceType         = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
-	deviceName         = AMD Instinct MI60 / MI50 (RADV VEGA20)
+	deviceName         = AMD Test GPU A (RADV TEST)
 	driverID           = DRIVER_ID_MESA_RADV
 	driverName         = radv
-	deviceUUID         = 00000000-1900-0000-0000-000000000000
+	deviceUUID         = 00000000-0300-0000-0000-000000000000
 GPU2:
 	apiVersion         = 1.4.318
 	vendorID           = 0x1002
 	deviceID           = 0x66a1
 	deviceType         = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
-	deviceName         = AMD Radeon Graphics (RADV VEGA20)
+	deviceName         = AMD Test GPU B (RADV TEST)
 	driverID           = DRIVER_ID_MESA_RADV
 	driverName         = radv
-	deviceUUID         = 00000000-b500-0000-0000-000000000000
+	deviceUUID         = 00000000-0500-0000-0000-000000000000
 GPU3:
 	apiVersion         = 1.4.318
 	vendorID           = 0x10005
@@ -73,20 +75,20 @@ GPU3:
 
 func mxDisplays() []detect.PCIDisplay {
 	return []detect.PCIDisplay{
-		{Address: mxAMD1, Vendor: "amd", VendorID: "0x1002", DeviceID: "0x66a1", Driver: "amdgpu", Name: "AMD MI50", VRAMTotalMB: 32752, VRAMUsedMB: 10},
+		{Address: mxAMD1, Vendor: "amd", VendorID: "0x1002", DeviceID: "0x66a1", Driver: "amdgpu", Name: "AMD Test GPU", VRAMTotalMB: 32752, VRAMUsedMB: 10},
 		{Address: mxNV, Vendor: "nvidia", VendorID: "0x10de", DeviceID: "0x2203", Driver: "nvidia", Name: "NVIDIA"},
-		{Address: mxAMD2, Vendor: "amd", VendorID: "0x1002", DeviceID: "0x66a1", Driver: "amdgpu", Name: "AMD MI50", VRAMTotalMB: 32752, VRAMUsedMB: 10},
+		{Address: mxAMD2, Vendor: "amd", VendorID: "0x1002", DeviceID: "0x66a1", Driver: "amdgpu", Name: "AMD Test GPU", VRAMTotalMB: 32752, VRAMUsedMB: 10},
 	}
 }
 
 func mxCaps() *detect.Capabilities {
-	return &detect.Capabilities{GPUs: []detect.GPU{{Index: 0, Name: "NVIDIA GeForce RTX 3090 Ti", VRAMTotalMB: 24564, VRAMUsedMB: 9, PCIBusID: "00000000:65:00.0"}}}
+	return &detect.Capabilities{GPUs: []detect.GPU{{Index: 0, Name: "NVIDIA Test GPU 24G", VRAMTotalMB: 24564, VRAMUsedMB: 9, PCIBusID: "00000000:01:00.0"}}}
 }
 
 var mxRawName = map[string]string{
-	"0": "NVIDIA GeForce RTX 3090 Ti (24810 MiB, 24000 MiB free)",
-	"1": "AMD Instinct MI60 / MI50 (RADV VEGA20) (32768 MiB, 32700 MiB free)",
-	"2": "AMD Radeon Graphics (RADV VEGA20) (32768 MiB, 32700 MiB free)",
+	"0": "NVIDIA Test GPU 24G (24810 MiB, 24000 MiB free)",
+	"1": "AMD Test GPU A (RADV TEST) (32768 MiB, 32700 MiB free)",
+	"2": "AMD Test GPU B (RADV TEST) (32768 MiB, 32700 MiB free)",
 }
 
 // mxListUnder answers like llama-server --list-devices under
@@ -119,10 +121,10 @@ func TestParseVulkaninfoSummary(t *testing.T) {
 	if err != nil || len(devs) != 4 {
 		t.Fatalf("devices = %d, err %v", len(devs), err)
 	}
-	if devs[0].Name != "NVIDIA GeForce RTX 3090 Ti" || devs[0].VendorID != "0x10de" || devs[0].UUID != mxNVID {
+	if devs[0].Name != "NVIDIA Test GPU 24G" || devs[0].VendorID != "0x10de" || devs[0].UUID != mxNVID {
 		t.Fatalf("GPU0 = %+v", devs[0])
 	}
-	if devs[2].Raw != 2 || devs[2].Name != "AMD Radeon Graphics (RADV VEGA20)" || !isRADV(devs[2]) || devs[2].DeviceID != "0x66a1" {
+	if devs[2].Raw != 2 || devs[2].Name != "AMD Test GPU B (RADV TEST)" || !isRADV(devs[2]) || devs[2].DeviceID != "0x66a1" {
 		t.Fatalf("GPU2 = %+v", devs[2])
 	}
 	if _, err := parseVulkaninfoSummary("Devices:\n========\nGPU1:\n\tdeviceName = x\n"); err == nil {
@@ -135,8 +137,8 @@ func TestParseVulkaninfoSummary(t *testing.T) {
 
 func TestRADVPCIAddress(t *testing.T) {
 	for uuid, want := range map[string]string{
-		"00000000-1900-0000-0000-000000000000": "0000:19:00.0",
-		"00000000-b500-0000-0000-000000000000": "0000:b5:00.0",
+		"00000000-0300-0000-0000-000000000000": "0000:03:00.0",
+		"00000000-0500-0000-0000-000000000000": "0000:05:00.0",
 		"01000000-0c00-0000-0300-000001000000": "0001:0c:03.1",
 	} {
 		if got, ok := radvPCIAddress(uuid); !ok || got != want {
@@ -187,7 +189,7 @@ func mxServer(t *testing.T) string {
 	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	tool := "\x00llama\x00qwen3moe\x00qwen4exp\x00"
+	tool := "\x00llama\x00testarch\x00testarchb\x00"
 	if err := os.WriteFile(filepath.Join(dir, backends.FitParamsTool), []byte(tool), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -307,13 +309,13 @@ func TestApplyMixedSelectionMilestoneOne(t *testing.T) {
 	if sel.Devices[0].Row != "Vulkan0" || sel.Devices[0].Display.Address != mxNV || sel.Devices[1].Row != "Vulkan1" || sel.Devices[1].Display.Address != mxAMD1 {
 		t.Fatalf("rows %+v", sel.Devices)
 	}
-	if len(caps.GPUs) != 2 || caps.GPUs[1].Index != 1 || caps.GPUs[1].PCIBusID != mxAMD1 || caps.GPUs[1].Name != "AMD Instinct MI60 / MI50 (RADV VEGA20)" || caps.GPUs[1].VRAMFreeMB() <= 0 {
+	if len(caps.GPUs) != 2 || caps.GPUs[1].Index != 1 || caps.GPUs[1].PCIBusID != mxAMD1 || caps.GPUs[1].Name != "AMD Test GPU A (RADV TEST)" || caps.GPUs[1].VRAMFreeMB() <= 0 {
 		t.Fatalf("caps %+v", caps.GPUs)
 	}
-	if caps.GPUs[0].PCIBusID != "00000000:65:00.0" || caps.GPUs[0].VRAMTotalMB != 24564 {
+	if caps.GPUs[0].PCIBusID != "00000000:01:00.0" || caps.GPUs[0].VRAMTotalMB != 24564 {
 		t.Fatalf("NVIDIA entry changed: %+v", caps.GPUs[0])
 	}
-	for _, want := range []string{"Vulkan0 = NVIDIA GeForce RTX 3090 Ti at " + mxNV, "Vulkan1 = AMD Instinct MI60 / MI50 (RADV VEGA20) at " + mxAMD1, "GGML_VK_VISIBLE_DEVICES=0,1"} {
+	for _, want := range []string{"Vulkan0 = NVIDIA Test GPU 24G at " + mxNV, "Vulkan1 = AMD Test GPU A (RADV TEST) at " + mxAMD1, "GGML_VK_VISIBLE_DEVICES=0,1"} {
 		if !strings.Contains(note, want) {
 			t.Errorf("note lacks %q: %s", want, note)
 		}
@@ -356,7 +358,7 @@ func TestApplyMixedSelectionRefusesDoubt(t *testing.T) {
 	// Two drivers expose the first AMD card.
 	l = mxListers(&seen)
 	l.VulkanInfo = func() (string, error) {
-		return mxSummary + "GPU4:\n\tvendorID = 0x1002\n\tdeviceID = 0x66a1\n\tdeviceName = AMD Instinct MI60 / MI50 (RADV VEGA20)\n\tdriverID = DRIVER_ID_MESA_RADV\n\tdeviceUUID = 00000000-1900-0000-0000-000000000000\n", nil
+		return mxSummary + "GPU4:\n\tvendorID = 0x1002\n\tdeviceID = 0x66a1\n\tdeviceName = AMD Test GPU A (RADV TEST)\n\tdriverID = DRIVER_ID_MESA_RADV\n\tdeviceUUID = 00000000-0300-0000-0000-000000000000\n", nil
 	}
 	if _, _, _, _, err := mxApply(t, "pci:"+mxAMD1, l); err == nil || !strings.Contains(err.Error(), "2 Vulkan devices resolve") {
 		t.Errorf("duplicate device: %v", err)
@@ -394,13 +396,13 @@ func TestMixedDeviceLinesNamePlannedAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	good := "llama_prepare_model_devices: using device Vulkan0 (NVIDIA GeForce RTX 3090 Ti) (0000:65:00.0) - 24000 MiB free\n" +
-		"llama_prepare_model_devices: using device Vulkan1 (AMD Instinct MI60 / MI50 (RADV VEGA20)) (0000:19:00.0) - 32700 MiB free\n"
+	good := "llama_prepare_model_devices: using device Vulkan0 (NVIDIA Test GPU 24G) (0000:01:00.0) - 24000 MiB free\n" +
+		"llama_prepare_model_devices: using device Vulkan1 (AMD Test GPU A (RADV TEST)) (0000:03:00.0) - 32700 MiB free\n"
 	if err := checkUsingDevices(req.vendorSelection, good, true); err != nil {
 		t.Fatalf("planned lines refused: %v", err)
 	}
-	bad := strings.Replace(good, "(0000:19:00.0)", "(0000:b5:00.0)", 1)
-	if err := checkUsingDevices(req.vendorSelection, bad, false); err == nil || !strings.Contains(err.Error(), "0000:b5:00.0") {
+	bad := strings.Replace(good, "(0000:03:00.0)", "(0000:05:00.0)", 1)
+	if err := checkUsingDevices(req.vendorSelection, bad, false); err == nil || !strings.Contains(err.Error(), "0000:05:00.0") {
 		t.Fatalf("the other card's line must stop the launch: %v", err)
 	}
 }
@@ -415,7 +417,7 @@ func TestMixedTUILaunchSkipsRouteArchBackend(t *testing.T) {
 	vk := mxServer(t)
 	t.Setenv("LLAMA_SERVER", vk)
 	cuda := writeFakeBackend(t, "fork-cuda-server", "echo llama server help\n")
-	if err := backends.Save([]backends.Backend{{Tag: "fork-flash-next", Path: cuda, RouteArch: "qwen4exp"}}); err != nil {
+	if err := backends.Save([]backends.Backend{{Tag: "fork-flash-next", Path: cuda, RouteArch: "testarchb"}}); err != nil {
 		t.Fatal(err)
 	}
 	req, err := parseLaunchArgs(tuiLaunchArgs(&tui.LaunchRequest{ModelPath: "m.gguf", Port: 8080, Backend: "auto"}, nil))
@@ -431,7 +433,7 @@ func TestMixedTUILaunchSkipsRouteArchBackend(t *testing.T) {
 	if req.vendorSelection == nil || !req.vendorSelection.Mixed || req.GPUsFlag != "pci:"+mxNV+",pci:"+mxAMD1+",pci:"+mxAMD2 {
 		t.Fatalf("TUI argv not mixed over every card: %q %+v", req.GPUsFlag, req.vendorSelection)
 	}
-	model := &placement.ModelProfile{ModelArch: "qwen4exp"}
+	model := &placement.ModelProfile{ModelArch: "testarchb"}
 	be := selectBackendForModel(mxCaps(), req, model)
 	if be == nil || be.Path != vk {
 		t.Fatalf("picked %+v, want the Vulkan server %s", be, vk)
@@ -448,7 +450,7 @@ func TestMixedTUILaunchSkipsRouteArchBackend(t *testing.T) {
 	}
 	// An architecture the Vulkan build lacks is refused by name.
 	mixedArchSupport = func(string, string) (bool, bool) { return false, true }
-	if err := mixedBackendCheck(req, model, be); err == nil || !strings.Contains(err.Error(), `architecture "qwen4exp"`) {
+	if err := mixedBackendCheck(req, model, be); err == nil || !strings.Contains(err.Error(), `architecture "testarchb"`) {
 		t.Fatalf("missing arch: %v", err)
 	}
 	// Off: nothing to check.
@@ -470,7 +472,7 @@ func TestMixedCardDefaults(t *testing.T) {
 	}
 	// --mixed-cards with short addresses names the cards.
 	req = mxReq(t, "")
-	req.MixedCards = "65:00.0,19:00.0,pci:b5:00.0"
+	req.MixedCards = "01:00.0,03:00.0,pci:05:00.0"
 	if _, err := resolveGPUSelectors(req, mxCaps(), mxDisplays); err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +491,7 @@ func TestMixedCardDefaults(t *testing.T) {
 		t.Fatalf("both --gpus and --mixed-cards: %v", err)
 	}
 	req = mxReq(t, "")
-	req.MixedCards = "65:00"
+	req.MixedCards = "01:00"
 	if _, err := resolveGPUSelectors(req, mxCaps(), mxDisplays); err == nil || !strings.Contains(err.Error(), "not a PCI address") {
 		t.Fatalf("bad --mixed-cards: %v", err)
 	}
@@ -521,11 +523,25 @@ func TestMixedPolicyFixedSplit(t *testing.T) {
 	if req.Calibrate != calibrateOff || req.VRAMHeadroomMB != 2*mixedHeadroomPerCardMB || len(lines) != 2 || !strings.Contains(lines[0], "calibration off") {
 		t.Fatalf("policy: calibrate %s headroom %d lines %v", req.Calibrate, req.VRAMHeadroomMB, lines)
 	}
-	// A margin the user set stays.
-	req.VRAMHeadroomMB = 1000
-	applyMixedPolicy(req, func(string) {})
-	if req.VRAMHeadroomMB != 1000 {
-		t.Fatal("user margin replaced")
+	if !strings.Contains(lines[1], "mode's default as none was given") {
+		t.Fatalf("margin note %q", lines[1])
+	}
+	// A margin the user set stays, an explicit 0 included, and the note says so.
+	for _, given := range []int{1000, 0} {
+		req.VRAMHeadroomMB, req.vramHeadroomSet = given, true
+		lines = nil
+		applyMixedPolicy(req, func(s string) { lines = append(lines, s) })
+		if req.VRAMHeadroomMB != given || len(lines) != 1 || !strings.Contains(lines[0], "as given") {
+			t.Fatalf("user margin %d: now %d, lines %v", given, req.VRAMHeadroomMB, lines)
+		}
+	}
+	// --vram-headroom 0 on the command line is recorded as given.
+	t.Setenv("LLM_APP_HOME", t.TempDir())
+	if parsed, err := parseLaunchArgs([]string{"m.gguf", "--vram-headroom", "0"}); err != nil || !parsed.vramHeadroomSet || parsed.VRAMHeadroomMB != 0 {
+		t.Fatalf("--vram-headroom 0: %v %+v", err, parsed)
+	}
+	if parsed, err := parseLaunchArgs([]string{"m.gguf"}); err != nil || parsed.vramHeadroomSet {
+		t.Fatalf("no --vram-headroom: %v", err)
 	}
 	// Not mixed: nothing changes.
 	plain := &launchRequest{Calibrate: "auto"}

@@ -726,6 +726,7 @@ type launchRequest struct {
 	RamBudgetMB       int
 	RAMLimitPercent   int
 	VRAMHeadroomMB    int
+	vramHeadroomSet   bool // --vram-headroom or VRAM_HEADROOM was given (0 included)
 	RAMHeadroomMB     int
 	// CgroupHeadroomMB is the headroom the post-launch measured-footprint sizing
 	// keeps between the backend's measured non-reclaimable footprint and its hard
@@ -926,6 +927,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 		RamBudgetMB:          parseBudgetMB(cfg.RamBudget),
 		RAMLimitPercent:      cfg.RAMLimitPercent,
 		VRAMHeadroomMB:       parseBudgetMB(cfg.VRAMHeadroom),
+		vramHeadroomSet:      strings.TrimSpace(cfg.VRAMHeadroom) != "",
 		RAMHeadroomMB:        parseBudgetMB(cfg.RAMHeadroom),
 		CgroupHeadroomMB:     cfg.CgroupHeadroomMB,
 		AllowLiveMemoryProbe: cfg.AllowLiveMemoryProbe,
@@ -1056,7 +1058,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 				if err != nil {
 					return nil, err
 				}
-				req.VRAMHeadroomMB = budget
+				req.VRAMHeadroomMB, req.vramHeadroomSet = budget, true
 				continue
 			case "--ram-headroom":
 				budget, err := parseBudgetFlag(key, val)
@@ -1436,7 +1438,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			if err != nil {
 				return nil, err
 			}
-			req.VRAMHeadroomMB = budget
+			req.VRAMHeadroomMB, req.vramHeadroomSet = budget, true
 		case "--ram-headroom":
 			v, err := next()
 			if err != nil {

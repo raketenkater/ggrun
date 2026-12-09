@@ -646,3 +646,54 @@ func TestAdmissionRowsScopeOnlyOnTheGatedPath(t *testing.T) {
 		t.Fatal("the gated path must get its own verified-config and calibration scope, and nothing else in the key may change")
 	}
 }
+
+// Gated, split mode tensor (one Meta() device, no per-card rows) is refused
+// as unknown, from the argv in both spellings and from LLAMA_ARG_SPLIT_MODE;
+// layer split is not refused for it. Without the fit tool the refusal names
+// the server's directory. A CUDA launch with -sm tensor is today's admission.
+func TestGatedPreflightRefusesTensorSplit(t *testing.T) {
+	t.Setenv("LLAMA_ARG_SPLIT_MODE", "")
+	fakeAMDGPUSysfs(t, synthAMD, synthAMDT*testMiB, 10*testMiB, "active")
+	caps := &detect.Capabilities{GPUs: []detect.GPU{admissionAMD32(0)}}
+	model := &placement.ModelProfile{Path: filepath.Join(t.TempDir(), "m.gguf"), NumLayers: 65}
+	run := func(be *backendInfo, caps *detect.Capabilities, extra ...string) preflightOutcome {
+		t.Helper()
+		gatedHostFixture(t, synthInventory(true), true)
+		args := append([]string{be.Path, "-m", model.Path}, extra...)
+		return preflightPlacement(&launchRequest{}, be, &configForPreflight{CacheDir: t.TempDir()}, caps, model, plainPlan(), args)
+	}
+	refusedForTensor := func(out preflightOutcome) bool {
+		var unknown *admissionUnknownError
+		return out.Err != nil && errors.As(out.Err, &unknown) && strings.Contains(out.Err.Error(), "Meta()") && !out.DoesNotFit
+	}
+	be := gatedPreflightFixture(t, gatedListing, gatedOracleRows)
+	for _, extra := range [][]string{{"-sm", "tensor"}, {"--split-mode", "tensor"}, {"--split-mode=tensor"}} {
+		if out := run(be, caps, extra...); !refusedForTensor(out) {
+			t.Errorf("%v: %+v", extra, out)
+		}
+	}
+	t.Setenv("LLAMA_ARG_SPLIT_MODE", "tensor")
+	if out := run(be, caps); !refusedForTensor(out) || !strings.Contains(out.Err.Error(), "LLAMA_ARG_SPLIT_MODE") {
+		t.Errorf("environment spelling: %+v", out)
+	}
+	// The argv wins over the environment, as in llama.cpp.
+	if out := run(be, caps, "-sm", "layer"); refusedForTensor(out) {
+		t.Errorf("layer split on the argv refused: %+v", out)
+	}
+	t.Setenv("LLAMA_ARG_SPLIT_MODE", "")
+	if out := run(be, caps, "-sm", "layer"); refusedForTensor(out) || out.Err != nil {
+		t.Errorf("layer split refused: %+v", out)
+	}
+	// No fit tool beside the server: the refusal says where it goes.
+	bare := gatedPreflightFixture(t, gatedListing, "")
+	if out := run(bare, caps); out.Err == nil || !strings.Contains(out.Err.Error(), filepath.Dir(bare.Path)) || !strings.Contains(out.Err.Error(), "has no llama-fit-params") {
+		t.Errorf("missing fit tool: %+v", out)
+	}
+	// CUDA, not gated: -sm tensor is not this path's business.
+	cuda := gatedPreflightFixture(t, `Available devices:\n  CUDA0: NVIDIA Test GPU 24G (24576 MiB, 21576 MiB free)\n`, `CUDA0 16000 1200 400\nHost 600 0 100\n`)
+	cuda.Tag, cuda.Dialect = "llama", "llama"
+	nv := &detect.Capabilities{GPUs: []detect.GPU{admissionNVIDIA24()}}
+	if out := run(cuda, nv, "-sm", "tensor"); refusedForTensor(out) || out.Err != nil {
+		t.Errorf("CUDA launch with -sm tensor changed: %+v", out)
+	}
+}

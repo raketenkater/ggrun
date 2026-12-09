@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -37,20 +40,20 @@ func TestMixedModeSwitch(t *testing.T) {
 	if req := parse("--mixed-vendor-vulkan"); !req.MixedVendorVulkan || req.mixedCardsSet {
 		t.Fatal("--mixed-vendor-vulkan")
 	}
-	if req := parse("--mixed-cards", "65:00.0,b5:00.0"); !req.MixedVendorVulkan || req.MixedCards != "65:00.0,b5:00.0" || !req.mixedCardsSet {
+	if req := parse("--mixed-cards", "01:00.0,05:00.0"); !req.MixedVendorVulkan || req.MixedCards != "01:00.0,05:00.0" || !req.mixedCardsSet {
 		t.Fatalf("--mixed-cards: %+v", req)
 	}
-	if req := parse("--mixed-cards", "b5:00.0", "--no-mixed-vendor-vulkan"); req.MixedVendorVulkan || req.MixedCards != "" {
+	if req := parse("--mixed-cards", "05:00.0", "--no-mixed-vendor-vulkan"); req.MixedVendorVulkan || req.MixedCards != "" {
 		t.Fatal("--no-mixed-vendor-vulkan must win")
 	}
 	// Selector syntax is accepted with the mode, without GGRUN_EXPERIMENTAL_AMD
 	// (launch and dry-run accept selectors at all).
 	selectorsOn(t)
 	t.Setenv("GGRUN_EXPERIMENTAL_AMD", "")
-	if _, err := parseLaunchArgs([]string{"m.gguf", "--gpus", "pci:0000:19:00.0"}); err == nil {
+	if _, err := parseLaunchArgs([]string{"m.gguf", "--gpus", "pci:0000:03:00.0"}); err == nil {
 		t.Fatal("a selector without the mode or GGRUN_EXPERIMENTAL_AMD was accepted")
 	}
-	if req := parse("--mixed-vendor-vulkan", "--gpus", "pci:0000:19:00.0"); req.GPUsFlag != "pci:0000:19:00.0" {
+	if req := parse("--mixed-vendor-vulkan", "--gpus", "pci:0000:03:00.0"); req.GPUsFlag != "pci:0000:03:00.0" {
 		t.Fatalf("selector with the mode: %q", req.GPUsFlag)
 	}
 	t.Setenv(detect.MixedVendorEnv, "1")
@@ -72,11 +75,11 @@ func TestMixedModeSwitch(t *testing.T) {
 	// The config file key.
 	t.Setenv(detect.MixedVendorEnv, "")
 	cfgPath := filepath.Join(t.TempDir(), "config")
-	if err := os.WriteFile(cfgPath, []byte("MIXED_VENDOR_VULKAN=true\nMIXED_CARDS=b5:00.0\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte("MIXED_VENDOR_VULKAN=true\nMIXED_CARDS=05:00.0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("LLM_CONFIG", cfgPath)
-	if req = parse(); !req.MixedVendorVulkan || req.MixedCards != "b5:00.0" || req.mixedCardsSet {
+	if req = parse(); !req.MixedVendorVulkan || req.MixedCards != "05:00.0" || req.mixedCardsSet {
 		t.Fatalf("config key: %+v", req)
 	}
 }
@@ -179,7 +182,7 @@ func TestMixedMissingFitToolRefused(t *testing.T) {
 	}
 	req := &launchRequest{MixedVendorVulkan: true, ServerBin: bin, ServerBinExplicit: true}
 	be := &backendInfo{Path: bin, Dialect: "vulkan"}
-	model := &placement.ModelProfile{ModelArch: "qwen3moe"}
+	model := &placement.ModelProfile{ModelArch: "testarch"}
 	err := mixedFitToolCheck(req, be, model)
 	if err == nil || !strings.Contains(err.Error(), backends.FitParamsTool) || !strings.Contains(err.Error(), dir) {
 		t.Fatalf("missing fit tool: %v", err)
@@ -195,7 +198,7 @@ func TestMixedMissingFitToolRefused(t *testing.T) {
 	if err := mixedFitToolCheck(req, be, model); err == nil {
 		t.Fatal("a fit tool without the architecture was accepted")
 	}
-	if err := os.WriteFile(tool, []byte("\x00qwen3moe\x00"), 0o755); err != nil {
+	if err := os.WriteFile(tool, []byte("\x00testarch\x00"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := mixedFitToolCheck(req, be, model); err != nil {
@@ -264,7 +267,7 @@ func TestVulkanOrderByPCINumericGPUs(t *testing.T) {
 // sets GGML_VK_VISIBLE_DEVICES and not CUDA_VISIBLE_DEVICES.
 func TestRefineVulkanDialect(t *testing.T) {
 	t.Setenv("GGRUN_EXPERIMENTAL_AMD", "1")
-	listing := "Available devices:\n  Vulkan0: NVIDIA GeForce RTX 3090 Ti (24810 MiB, 24000 MiB free)\n  Vulkan1: AMD Radeon Graphics (RADV VEGA20) (32768 MiB, 32700 MiB free)\n"
+	listing := "Available devices:\n  Vulkan0: NVIDIA Test GPU 24G (24810 MiB, 24000 MiB free)\n  Vulkan1: AMD Test GPU B (RADV TEST) (32768 MiB, 32700 MiB free)\n"
 	be := &backendInfo{Path: "/x/build-vk/bin/llama-server", Tag: "llama", Identity: "id", Dialect: "llama"}
 	if note := refineVulkanDialect(be, func(string) (string, error) { return listing, nil }); note == "" || be.Dialect != "vulkan" || be.Tag != "llama" || be.Identity != "id" {
 		t.Fatalf("dialect %s tag %s id %s note %q", be.Dialect, be.Tag, be.Identity, note)
@@ -275,8 +278,8 @@ func TestRefineVulkanDialect(t *testing.T) {
 	}
 	// A CUDA build (or one with CUDA and Vulkan) keeps its dialect.
 	for _, out := range []string{
-		"Available devices:\n  CUDA0: NVIDIA GeForce RTX 3090 Ti (24124 MiB, 23000 MiB free)\n",
-		listing + "  CUDA0: NVIDIA GeForce RTX 3090 Ti (24124 MiB, 23000 MiB free)\n",
+		"Available devices:\n  CUDA0: NVIDIA Test GPU 24G (24124 MiB, 23000 MiB free)\n",
+		listing + "  CUDA0: NVIDIA Test GPU 24G (24124 MiB, 23000 MiB free)\n",
 	} {
 		be := &backendInfo{Path: "/x/build/bin/llama-server", Dialect: "llama"}
 		if note := refineVulkanDialect(be, func(string) (string, error) { return out, nil }); note != "" || be.Dialect != "llama" {
@@ -444,7 +447,7 @@ func TestPlanAroundOwnMixedServer(t *testing.T) {
 		t.Fatal("live record not read")
 	}
 	caps := &detect.Capabilities{GPUs: []detect.GPU{
-		{Index: 0, PCIBusID: "00000000:65:00.0", VRAMTotalMB: 24564, VRAMUsedMB: 18500},
+		{Index: 0, PCIBusID: "00000000:01:00.0", VRAMTotalMB: 24564, VRAMUsedMB: 18500},
 		{Index: 1, PCIBusID: mxAMD1, VRAMTotalMB: 32752, VRAMUsedMB: 20100},
 	}}
 	lines := planAroundOwnMixedServer(caps, live)
@@ -469,5 +472,48 @@ func TestInheritedServerEnv(t *testing.T) {
 	want := []string{"GGML_VK_ALLOW_GRAPHICS_QUEUE=0", "LLAMA_API_KEY=<redacted>", "LLAMA_ARG_MOE_CACHE_MIB=4096", "LLAMA_ARG_NUMA=numactl"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// D2: without the mode, a dry run with LLAMA_ARG_* / GGML_* variables set
+// prints no inherited-environment line and its JSON has no
+// inherited_environment key, and a launch prints nothing for them either.
+func TestInheritedEnvOnlyInTheMode(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the dry-run console fixture is Linux only")
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not found")
+	}
+	root := dryRunConsoleFixture(t, python)
+	env := []string{"LLAMA_ARG_MOE_CACHE_MIB=4096", "GGML_VK_ALLOW_GRAPHICS_QUEUE=0"}
+	args := []string{dryRunConsoleDense, "--server-bin", dryRunConsoleBackend, "--inventory", "inventories/gpu12.json"}
+	for _, c := range []dryRunConsoleCase{
+		{name: "default/text", args: args, env: env},
+		{name: "default/json", args: append(append([]string(nil), args...), "--emit-server-argv-json"), env: env},
+	} {
+		rec := dryRunConsoleRun(t, c, root)
+		if rec.ExitCode != 0 {
+			t.Fatalf("%s: exit %d: %s", c.name, rec.ExitCode, rec.Stderr)
+		}
+		if strings.Contains(rec.Stdout+rec.Stderr, "inherited") || strings.Contains(rec.Stdout+rec.Stderr, "LLAMA_ARG_MOE_CACHE_MIB") {
+			t.Fatalf("%s: default dry run shows the inherited environment:\n%s\n%s", c.name, rec.Stdout, rec.Stderr)
+		}
+	}
+	t.Setenv("LLAMA_ARG_MOE_CACHE_MIB", "4096")
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stderr
+	os.Stderr = write
+	printInheritedServerEnv("launch", &launchRequest{}, &backendInfo{Path: "/x/llama-server"}, []string{"/x/llama-server"})
+	printInheritedServerEnv("launch", &launchRequest{MixedVendorVulkan: true}, &backendInfo{Path: "/x/llama-server"}, []string{"/x/llama-server"})
+	os.Stderr = saved
+	write.Close()
+	out, _ := io.ReadAll(read)
+	if n := strings.Count(string(out), "LLAMA_ARG_MOE_CACHE_MIB=4096"); n != 1 {
+		t.Fatalf("want one line, from the mode's launch only; got %q", out)
 	}
 }

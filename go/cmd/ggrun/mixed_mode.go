@@ -66,7 +66,7 @@ func mixedPCIToken(raw string) (string, error) {
 	}
 	address, ok := detect.CanonicalPCIAddress(s)
 	if !ok {
-		return "", fmt.Errorf("%q is not a PCI address such as 65:00.0 or 0000:19:00.0", raw)
+		return "", fmt.Errorf("%q is not a PCI address such as 03:00.0 or 0000:03:00.0", raw)
 	}
 	return "pci:" + address, nil
 }
@@ -152,7 +152,8 @@ func applyMixedRequestDefaults(req *launchRequest, caps *detect.Capabilities, in
 }
 
 // mixedHeadroomPerCardMB is the VRAM margin each card keeps in the mode when
-// the user set none: the split is placed before any per-card measurement.
+// the user set none (an explicit 0 is kept): the split is placed before any
+// per-card measurement.
 const mixedHeadroomPerCardMB = 2048
 
 // applyMixedPolicy turns calibration off (with the reason) and sets the
@@ -166,10 +167,12 @@ func applyMixedPolicy(req *launchRequest, out func(string)) {
 		req.Calibrate = calibrateOff
 		out("calibration off: its measurement path reads CUDA devices only, and the mixed-vendor mode has no Vulkan calibration yet")
 	}
-	if req.VRAMHeadroomMB <= 0 {
-		req.VRAMHeadroomMB = mixedHeadroomPerCardMB * len(req.vendorSelection.Devices)
-		out(fmt.Sprintf("VRAM safety margin %d MiB in total (%d MiB per card; set --vram-headroom to change it)", req.VRAMHeadroomMB, mixedHeadroomPerCardMB))
+	if req.vramHeadroomSet {
+		out(fmt.Sprintf("VRAM safety margin %d MiB as given (--vram-headroom or VRAM_HEADROOM)", req.VRAMHeadroomMB))
+		return
 	}
+	req.VRAMHeadroomMB = mixedHeadroomPerCardMB * len(req.vendorSelection.Devices)
+	out(fmt.Sprintf("VRAM safety margin %d MiB in total (%d MiB per card, the mode's default as none was given; set --vram-headroom to change it)", req.VRAMHeadroomMB, mixedHeadroomPerCardMB))
 }
 
 // mixedBackendCheck runs right after the backend is resolved, before any
@@ -654,8 +657,12 @@ func launchOwnEnvKeys(req *launchRequest, be *backendInfo) map[string]bool {
 
 // printInheritedServerEnv names the inherited LLAMA_* / GGML_* variables
 // that reach the server and the fit tool (an LLAMA_ARG_* variable acts like
-// the flag it names, with no trace on the argv).
+// the flag it names, with no trace on the argv). Only in the mode: without it
+// a launch prints what it printed before.
 func printInheritedServerEnv(label string, req *launchRequest, be *backendInfo, serverArgs []string) {
+	if req == nil || !req.MixedVendorVulkan {
+		return
+	}
 	if env := inheritedServerEnv(os.Environ(), serverArgs, launchOwnEnvKeys(req, be)); len(env) > 0 {
 		fmt.Fprintf(os.Stderr, "[%s] inherited environment that reaches the server and the fit tool: %s\n", label, strings.Join(env, " "))
 	}

@@ -516,7 +516,7 @@ func TestMixedVendorKeysDefaultOffAndRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config")
 	content := `MIXED_VENDOR_VULKAN=true
-MIXED_CARDS="65:00.0,b5:00.0"
+MIXED_CARDS="01:00.0,05:00.0"
 MIXED_FAN_SERVICE=case-fans
 MIXED_REQUIRE_RAM_OFFLINE=true
 MIXED_RAM_OFFLINE_FIX="sudo bash /opt/offline.sh"
@@ -530,7 +530,7 @@ MIXED_POWER_CAP_W=150
 	if err := loadFile(path, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.MixedVendorVulkan || cfg.MixedCards != "65:00.0,b5:00.0" || cfg.MixedFanService != "case-fans" || !cfg.MixedRequireRAMOffline ||
+	if !cfg.MixedVendorVulkan || cfg.MixedCards != "01:00.0,05:00.0" || cfg.MixedFanService != "case-fans" || !cfg.MixedRequireRAMOffline ||
 		cfg.MixedRAMOfflineFix != "sudo bash /opt/offline.sh" || cfg.MixedRAMWaiverFile != "/var/tmp/waiver" || cfg.MixedQueueHoldFile != "/var/tmp/HOLD" || cfg.MixedPowerCapW != 150 {
 		t.Fatalf("loaded %+v", cfg)
 	}
