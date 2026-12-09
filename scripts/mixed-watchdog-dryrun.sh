@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Dry run of the mixed-vendor mode's watchdog in a built ggrun binary, against fake amdgpu sysfs trees.
 # No GPU and no network: each case watches a `sleep` stand-in, breaks one fake sensor, and checks the exit code,
-# the stop, the trip file and that a bystander process survives.
+# the stop, the trip file and that a bystander process survives. A pid whose start time is not the one given
+# (a reused pid) is refused without a stop.
 # Usage: scripts/mixed-watchdog-dryrun.sh <ggrun binary>
 # Prints one line per check and a total; exits 0 only if every check passed.
 set -u
@@ -14,6 +15,7 @@ BAD=0
 ok() { if eval "$2" >/dev/null 2>&1; then PASS=$((PASS + 1)); echo "  ok    $1"; else BAD=$((BAD + 1)); echo "  FAIL  $1"; fi; }
 A=0000:0d:00.0
 B=0000:0e:00.0
+starttime() { sed 's/.*) //' "/proc/$1/stat" | cut -d' ' -f20; }  # field 22 of /proc/<pid>/stat
 card() { # root pci critJ
   local h=$1/sys/bus/pci/devices/$2/hwmon/hwmon3
   mkdir -p "$h"
@@ -25,7 +27,7 @@ scenario() { # name action expect-code expect-text
   local name=$1 action=$2 code=$3 text=$4 R=$W/$1
   card "$R" $A 110; card "$R" $B 100
   sleep 60 & local T=$!
-  "$BIN" __mixed-watchdog --pid $T --card $A --card $B --junction-stop 90 --junction-crit-margin 15 --mem-stop 80 \
+  "$BIN" __mixed-watchdog --pid $T --start "$(starttime $T)" --card $A --card $B --junction-stop 90 --junction-crit-margin 15 --mem-stop 80 \
     --max-cap-w 100 --sysfs-root "$R" --interval 200ms --grace 1s --log "$R.log" --trip-file "$R.trip" > "$R.out" & local WD=$!
   for _ in $(seq 50); do grep -q armed "$R.out" 2>/dev/null && break; sleep 0.1; done
   sleep 0.5; eval "$action"
@@ -54,6 +56,13 @@ sleep 60 & T=$!
 "$BIN" __mixed-watchdog --pid $T --card $A --sysfs-root "$W/normal" > /dev/null; rc=$?
 ok "no limit: refuses (exit 2)" "[ $rc = 2 ]"
 ok "no limit: backend untouched" "kill -0 $T"
+kill $T 2>/dev/null; wait $T 2>/dev/null
+# A reused pid (its start time is not the given one): refused, nothing stopped.
+sleep 60 & T=$!
+"$BIN" __mixed-watchdog --pid $T --start 1 --card $A --mem-stop 80 --sysfs-root "$W/normal" --log "$W/reused.log" > /dev/null; rc=$?
+ok "reused pid: refuses (exit 2)" "[ $rc = 2 ]"
+ok "reused pid: process untouched" "kill -0 $T"
+ok "reused pid: log says nothing is stopped" "grep -q 'nothing is stopped' $W/reused.log"
 kill $T 2>/dev/null; wait $T 2>/dev/null
 echo "total: $PASS passed, $BAD failed"
 [ $BAD = 0 ]

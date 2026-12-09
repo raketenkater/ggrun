@@ -279,6 +279,44 @@ func TestWatchdogNormalRun(t *testing.T) {
 	}
 }
 
+// A pid whose start time is not the one ggrun read was reused: the watchdog
+// refuses and stops nothing.
+func TestWatchdogRefusesAReusedPID(t *testing.T) {
+	root := t.TempDir()
+	newFakeCard(t, root, wdCardA, 110)
+	target := startTarget(t, false)
+	log := &syncBuilder{}
+	got := runWatchdog(watchdogConfig{PID: target.Process.Pid, Cards: []string{wdCardA}, Root: root, Limits: wdLimits,
+		Interval: 20 * time.Millisecond, Grace: 300 * time.Millisecond, Log: log, Start: "1",
+		Armed: func() { t.Error("armed for a reused pid") }})
+	if got != wdExitRefused || !alive(target.Process.Pid) || !strings.Contains(log.String(), "nothing is stopped") {
+		t.Fatalf("exit %d alive %v log %q", got, alive(target.Process.Pid), log.String())
+	}
+}
+
+// Trip files are per launch (pid and start time); the file of an ended
+// launch is removed, the file of a running one stays.
+func TestMixedTripFiles(t *testing.T) {
+	dir := t.TempDir()
+	own := mixedTripFile(dir, os.Getpid(), procStartTime(os.Getpid()))
+	reused := mixedTripFile(dir, os.Getpid(), "1")
+	other := filepath.Join(dir, "mixed-trip-12")
+	for _, f := range []string{own, reused, other} {
+		if err := os.WriteFile(f, []byte("hot\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removeStaleTripFiles(dir)
+	if _, err := os.Stat(own); err != nil {
+		t.Fatalf("the running launch's trip file was removed: %v", err)
+	}
+	for _, f := range []string{reused, other} {
+		if _, err := os.Stat(f); err == nil {
+			t.Fatalf("stale %s kept", f)
+		}
+	}
+}
+
 func TestWatchdogRefusesToArmAndStopsTheBackend(t *testing.T) {
 	root := t.TempDir()
 	newFakeCard(t, root, wdCardA, 110)

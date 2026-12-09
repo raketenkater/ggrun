@@ -202,6 +202,9 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	}
 
 	plan.ServerArgv = buildLaunchServerArgs(req, cfg, be, caps, model, strategy)
+	if mixErr := mixedSplitError(req); mixErr != nil {
+		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", mixErr), Err: mixErr}
+	}
 	if key, value := gpuVisibilityEnv(req, backendDialect(be)); key != "" {
 		plan.EnvPrefix = key + "=" + value
 		plan.EnvUnset = gpuVisibilityUnset(req, key)

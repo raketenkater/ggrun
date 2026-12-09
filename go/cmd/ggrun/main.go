@@ -1714,15 +1714,21 @@ func effectiveClaudeProfile(req *launchRequest) string {
 // requestWorkloadProfile scopes placement/probe evidence to a versioned Claude
 // scheduling profile. A non-empty value deliberately does not match legacy
 // generic cache entries, which were never validation for an agent workload.
+// A mixed-mode placement flag adds its own scope (mixedSplitEvidenceScope).
 func requestWorkloadProfile(req *launchRequest, model *placement.ModelProfile) string {
 	profile := effectiveClaudeProfile(req)
+	split := mixedSplitEvidenceScope(req)
 	if profile == "" && (req == nil || (!req.BatchSizeSet && !req.UBatchSizeSet)) {
-		return ""
+		return split
 	}
 	if profile == "" {
 		profile = "explicit-batch"
 	}
-	return fmt.Sprintf("claude-%s-v4:%s", profile, requestSamplingProfile(req, model))
+	workload := fmt.Sprintf("claude-%s-v4:%s", profile, requestSamplingProfile(req, model))
+	if split != "" {
+		workload += "+" + split
+	}
+	return workload
 }
 
 func requestWorkloadConcurrency(req *launchRequest) int {

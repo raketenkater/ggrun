@@ -15,7 +15,7 @@
   work on hosts whose GPUs are all AMD, and identical AMD cards can be selected on
   a Vulkan build, each with its own memory admission.
 - Opt-in mixed-vendor Vulkan mode (`--mixed-vendor-vulkan`, `--mixed-cards`, `MIXED_VENDOR_VULKAN`): one Vulkan server over NVIDIA and AMD cards chosen by PCI address, admitted through the fit tool of the same build.
-- Mixed-vendor mode: an opt-in thermal and power watchdog per backend start (`MIXED_JUNCTION_STOP_C`, `MIXED_JUNCTION_CRIT_MARGIN_C`, `MIXED_MEM_STOP_C`, `MIXED_POWER_CAP_W`) and placement flags (`--mixed-tensor-split`, `--mixed-expert-layers`, `--mixed-split-mode layer`, `--mixed-placement dense-fast`) whose argv the fit tool still has to admit.
+- Mixed-vendor mode: an opt-in thermal and power watchdog per backend start (`MIXED_JUNCTION_STOP_C`, `MIXED_JUNCTION_CRIT_MARGIN_C`, `MIXED_MEM_STOP_C`, `MIXED_POWER_CAP_W`) and placement flags (`--mixed-tensor-split`, `--mixed-expert-layers`, `--mixed-split-mode layer`, `--mixed-placement dense-fast`) whose argv the fit tool still has to admit. Opt-in and not yet proven on a live load; a watchdog killed after ggrun has exited leaves the server unwatched.
 
 ### Changed
 

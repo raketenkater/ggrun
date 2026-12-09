@@ -284,7 +284,9 @@ func TestDenseFastPlan(t *testing.T) {
 }
 
 // dense-fast reaches the argv as -ts 1 on the NVIDIA card plus expert
-// ranges; when it cannot be built the plan's split stays, with the reason.
+// ranges. It is a user constraint: when it cannot be built for a plan, or the
+// model has no expert layers, the launch refuses instead of serving the
+// plan's split.
 func TestDenseFastReachesTheArgv(t *testing.T) {
 	model := &placement.ModelProfile{NumLayers: 8, IsMoE: true, ExpertBytes: 8 * 1000 << 20, NonExpertBytes: 1000 << 20}
 	caps := &detect.Capabilities{GPUs: []detect.GPU{
@@ -305,15 +307,81 @@ func TestDenseFastReachesTheArgv(t *testing.T) {
 	if len(notes) != 1 || !strings.HasPrefix(notes[0], "placement dense-fast: fast=Vulkan0") {
 		t.Fatalf("notes %q", notes)
 	}
-	// No room for the dense part: the plan stays, and says why.
+	if mixedSplitError(req) != nil {
+		t.Fatalf("a dense-fast that fits recorded %v", mixedSplitError(req))
+	}
+	// No room for the dense part: the refusal is recorded and stays.
 	caps.GPUs[0].VRAMTotalMB = 3000
 	req = splitRequest(mixedSplitFlags{Placement: "dense-fast"})
 	notes = nil
 	if err := prepareMixedSplit(req, model, caps, func(s string) { notes = append(notes, s) }); err != nil {
 		t.Fatal(err)
 	}
-	args = mixedArgsStrategy(req, s).Args("/m.gguf", 8080)
-	if argValue(args, "--tensor-split") != "0.30,0.70,0.00" || len(notes) != 1 || !strings.Contains(notes[0], "keeping the plan's split") {
-		t.Fatalf("fallback: %v %q", args, notes)
+	_ = mixedArgsStrategy(req, s).Args("/m.gguf", 8080)
+	if err := mixedSplitError(req); err == nil || !strings.Contains(err.Error(), "do not fit") || len(notes) != 0 {
+		t.Fatalf("no refusal: %v %q", err, notes)
+	}
+	// A dense model has no expert layers: refused before anything is planned.
+	dense := &placement.ModelProfile{NumLayers: 8}
+	req = splitRequest(mixedSplitFlags{Placement: "dense-fast"})
+	if err := prepareMixedSplit(req, dense, caps, func(string) {}); err == nil || !strings.Contains(err.Error(), "no expert layers") || req.mixedSplit != nil {
+		t.Fatalf("dense model: %v", err)
+	}
+}
+
+// The gated admission refuses a recorded dense-fast refusal before the oracle
+// runs, so no other split is ever admitted in its place.
+func TestDenseFastRefusalStopsTheAdmission(t *testing.T) {
+	fakeAMDGPUSysfs(t, synthAMD, synthAMDT*testMiB, 10*testMiB, "active")
+	caps := &detect.Capabilities{GPUs: []detect.GPU{admissionAMD32(0)}}
+	model := &placement.ModelProfile{Path: filepath.Join(t.TempDir(), "m.gguf"), NumLayers: 12, IsMoE: true}
+	req := &launchRequest{MixedVendorVulkan: true, MixedPlacement: "dense-fast",
+		vendorSelection: &vendorSelection{Mixed: true, Dialect: "vulkan", Devices: []vendorDevice{{Row: "Vulkan0", Display: detect.PCIDisplay{Address: synthAMD, Vendor: "amd"}}}}}
+	req.mixedSplit = &mixedSplit{out: func(string) {}, err: errors.New("--mixed-placement dense-fast: placement dense-fast: do not fit")}
+	be, argvFile := splitFitFixture(t, `Vulkan0 16000 1200 400\nHost 600 0 100\n`)
+	gatedHostFixture(t, synthInventory(true), true)
+	s := &placement.Strategy{ContextSize: 32768, BatchSize: 2048, Parallel: 1, KVPlacement: "gpu"}
+	out := preflightPlacement(req, be, &configForPreflight{CacheDir: t.TempDir()}, caps, model, s, []string{be.Path, "-m", model.Path})
+	var unknown *admissionUnknownError
+	if !errors.As(out.Err, &unknown) || !strings.Contains(out.Err.Error(), "dense-fast") {
+		t.Fatalf("not refused: %+v", out)
+	}
+	if _, err := os.Stat(argvFile); err == nil {
+		t.Fatal("the oracle ran for a refused dense-fast")
+	}
+}
+
+// Evidence measured under a placement flag is filed under its own scope:
+// without a flag every key is the one it was before, and two different
+// overrides never share evidence.
+func TestMixedSplitEvidenceScope(t *testing.T) {
+	model := splitModel()
+	be := &backendInfo{Tag: "vulkan", Identity: "build-1"}
+	plain := splitRequest(mixedSplitFlags{})
+	if got := requestWorkloadProfile(plain, model); got != "" {
+		t.Fatalf("no flag changed the workload scope: %q", got)
+	}
+	plainTag := scopedProbeBackendTag(plain, model, be)
+	if plainTag != "vulkan@build-1" {
+		t.Fatalf("no flag changed the probe tag: %q", plainTag)
+	}
+	a := splitRequest(mixedSplitFlags{TensorSplit: "1,0,0"})
+	b := splitRequest(mixedSplitFlags{TensorSplit: "0,1,0"})
+	sa, sb := requestWorkloadProfile(a, model), requestWorkloadProfile(b, model)
+	if !strings.HasPrefix(sa, "mixed-split-") || sa == sb || strings.Contains(sa, "parallel") {
+		t.Fatalf("scopes %q %q", sa, sb)
+	}
+	if scopedProbeBackendTag(a, model, be) == plainTag || scopedProbeBackendTag(a, model, be) == scopedProbeBackendTag(b, model, be) {
+		t.Fatal("the probe tag does not follow the override")
+	}
+	if requestedLaunchPolicyIdentity(a, model) == requestedLaunchPolicyIdentity(plain, model) {
+		t.Fatal("the launch policy identity does not follow the override")
+	}
+	// A Claude profile keeps its prefix (the optimizer reads it) and gains the scope.
+	c := splitRequest(mixedSplitFlags{TensorSplit: "1,0,0"})
+	c.BatchSizeSet = true
+	c.BatchSize = 2048
+	if got := requestWorkloadProfile(c, model); !strings.HasPrefix(got, "claude-explicit-batch-v4:") || !strings.HasSuffix(got, "+"+sa) {
+		t.Fatalf("claude scope %q", got)
 	}
 }

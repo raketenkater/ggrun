@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strconv"
@@ -37,6 +39,20 @@ func (f mixedSplitFlags) any() bool {
 	return strings.TrimSpace(f.TensorSplit+f.ExpertLayers+f.SplitMode+f.Placement) != ""
 }
 
+// mixedSplitEvidenceScope is the evidence namespace of a launch that gives a
+// placement flag: memory measured under an override describes that argv, not
+// the planner's placement, so its probe records, placement cache and verified
+// config must never answer a launch without the same flags. Empty without a
+// flag, which leaves every existing key unchanged.
+func mixedSplitEvidenceScope(req *launchRequest) string {
+	if req == nil || !req.mixedSplitFlags().any() {
+		return ""
+	}
+	f := req.mixedSplitFlags()
+	sum := sha256.Sum256([]byte(strings.Join([]string{"mixed-split-v1", f.TensorSplit, f.ExpertLayers, f.SplitMode, f.Placement}, "\x00")))
+	return "mixed-split-" + hex.EncodeToString(sum[:6])
+}
+
 func (req *launchRequest) mixedSplitFlags() mixedSplitFlags {
 	return mixedSplitFlags{req.MixedTensorSplit, req.MixedExpertLayers, req.MixedSplitMode, req.MixedPlacement}
 }
@@ -44,6 +60,8 @@ func (req *launchRequest) mixedSplitFlags() mixedSplitFlags {
 const (
 	mixedPlacementDense = "dense-fast"
 	mixedPlacementPlan  = "plan"
+	// Starting guesses, not measurements: they only shape the dense-fast
+	// split, whose argv the memory oracle still prices before any load.
 	mixedFastComputeMB  = 2048 // compute buffers on the card that runs every dense op
 	mixedOtherComputeMB = 512  // compute buffers on a card that holds only expert layers
 )
@@ -57,6 +75,18 @@ type mixedSplit struct {
 	model     *placement.ModelProfile
 	out       func(string)
 	once      sync.Once
+	// err is set once a dense-fast split cannot be built for a plan. It is
+	// sticky: the user asked for dense-fast, so the launch refuses (in the
+	// gated admission and in the dry run) instead of serving another split.
+	err error
+}
+
+// mixedSplitError is the refusal a prepared override recorded, if any.
+func mixedSplitError(req *launchRequest) error {
+	if req == nil || req.mixedSplit == nil {
+		return nil
+	}
+	return req.mixedSplit.err
 }
 
 // mixedSelectionRows are the selected cards in backend device order. Their
@@ -150,8 +180,7 @@ func prepareMixedSplit(req *launchRequest, model *placement.ModelProfile, caps *
 			return fmt.Errorf("--mixed-placement dense-fast sets -ts and -ot itself; drop --mixed-tensor-split and --mixed-expert-layers, or use --mixed-placement plan")
 		}
 		if model == nil || !model.IsMoE || model.NumLayers <= 0 {
-			out("placement dense-fast: the model has no expert layers to place; keeping the plan's split")
-			break
+			return fmt.Errorf("--mixed-placement dense-fast: the model has no expert layers to place; drop the flag or use --mixed-placement plan")
 		}
 		for _, d := range devs {
 			free, _ := mixedPlannedVRAM(d, capsGPUs(caps))
@@ -237,7 +266,9 @@ func mixedArgsStrategy(req *launchRequest, s *placement.Strategy) *placement.Str
 	if o.dense != nil {
 		r, err := denseFastPlan(denseFastInputFor(o.model, s, o.dense))
 		if err != nil {
-			o.once.Do(func() { o.out(err.Error() + "; keeping the plan's split") })
+			if o.err == nil {
+				o.err = fmt.Errorf("--mixed-placement dense-fast: %w; drop the flag or free memory on the fast card", err)
+			}
 		} else {
 			var note string
 			c.TensorSplit, c.OTString, note = denseFastArgs(o.dense, r)

@@ -154,7 +154,10 @@ type watchdogConfig struct {
 	Grace    time.Duration
 	Log      io.Writer
 	TripFile string
-	Armed    func() // called once, after the start check passed
+	// Start is the start time ggrun read for PID; a different one means the
+	// pid was reused and the watchdog refuses without stopping anything.
+	Start string
+	Armed func() // called once, after the start check passed
 }
 
 // runWatchdog is the watchdog loop. It returns the exit code.
@@ -166,6 +169,10 @@ func runWatchdog(cfg watchdogConfig) int {
 	if start == "" {
 		logf("backend pid %d is not running; nothing to watch", cfg.PID)
 		return wdExitServerGone
+	}
+	if cfg.Start != "" && start != cfg.Start {
+		logf("pid %d started at %s, not at %s: not the backend ggrun started; nothing is stopped", cfg.PID, start, cfg.Start)
+		return wdExitRefused
 	}
 	// The started pid may be a wrapper (ggrun-scope-watch runs the server as
 	// a setsid child). The real server is resolved and watched too, so it is
@@ -298,6 +305,7 @@ func mixedWatchdogMain(args []string) int {
 	grace := fs.Duration("grace", mixedStopGrace, "time between stop signals")
 	logPath := fs.String("log", "", "log file")
 	tripFile := fs.String("trip-file", "", "written before a stop")
+	startTime := fs.String("start", "", "start time of --pid as ggrun read it (/proc/<pid>/stat field 22)")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(os.Stderr, "ggrun %s: %v (internal command of ggrun launch)\n", mixedWatchdogCommand, err)
 		return wdExitRefused
@@ -316,7 +324,7 @@ func mixedWatchdogMain(args []string) int {
 	}
 	return runWatchdog(watchdogConfig{
 		PID: *pid, Cards: cards, Root: *root, Limits: l, Interval: *interval, Grace: *grace,
-		Log: log, TripFile: *tripFile,
+		Log: log, TripFile: *tripFile, Start: *startTime,
 		// The only stdout write: ggrun waits for it. Closing stdout afterwards
 		// means a gone ggrun can never kill the watchdog with SIGPIPE.
 		Armed: func() { fmt.Fprintln(os.Stdout, "armed"); _ = os.Stdout.Close() },
@@ -390,6 +398,9 @@ func (g *mixedGuard) start(p *server.Process) error {
 func (g *mixedGuard) startWatchdog(p *server.Process, pid int, start string) error {
 	logPath := filepath.Join(g.logDir, fmt.Sprintf("mixed-watchdog-%d.log", pid))
 	args := []string{mixedWatchdogCommand, "--pid", strconv.Itoa(pid), "--log", logPath, "--trip-file", g.tripFile}
+	if start != "" {
+		args = append(args, "--start", start)
+	}
 	for _, c := range g.cards {
 		args = append(args, "--card", c)
 	}
@@ -461,8 +472,37 @@ func (g *mixedGuard) startWatchdog(p *server.Process, pid int, start string) err
 	return nil
 }
 
+// mixedTripFile is the trip file of one ggrun launch, named by its pid and
+// start time so a later launch that reuses the pid never reads it.
+func mixedTripFile(dir string, pid int, start string) string {
+	return filepath.Join(dir, fmt.Sprintf("mixed-trip-%d-%s", pid, start))
+}
+
+// removeStaleTripFiles deletes the trip files of launches that have ended
+// (their pid no longer runs with the recorded start time). The file of a
+// running launch stays: it keeps that launch's stop sticky.
+func removeStaleTripFiles(dir string) {
+	names, _ := filepath.Glob(filepath.Join(dir, "mixed-trip-*"))
+	for _, name := range names {
+		var pid int
+		var start string
+		rest := strings.TrimPrefix(filepath.Base(name), "mixed-trip-")
+		i := strings.IndexByte(rest, '-')
+		if i > 0 {
+			pid, _ = strconv.Atoi(rest[:i])
+			start = rest[i+1:]
+		}
+		if pid > 0 && start != "" && procStartTime(pid) == start {
+			continue
+		}
+		_ = os.Remove(name)
+	}
+}
+
 // installMixedGuard arms the watchdog for a mixed launch with an AMD card
 // and at least one configured limit, and sets the server's start hooks.
+// ggrun stops a backend whose watchdog ends while ggrun runs; a watchdog
+// killed after ggrun has exited leaves the server unwatched.
 // Without either it leaves the hooks nil: today's launch. It refuses the
 // launch when a card fails the start check.
 func installMixedGuard(req *launchRequest, limits mixedThermalLimits, logDir string) error {
@@ -485,7 +525,8 @@ func installMixedGuard(req *launchRequest, limits mixedThermalLimits, logDir str
 		return fmt.Errorf("mixed mode: watchdog log directory: %w", err)
 	}
 	g := &mixedGuard{cards: cards, limits: limits, root: "/", exe: exe, logDir: logDir, armWait: 10 * time.Second,
-		tripFile: filepath.Join(logDir, fmt.Sprintf("mixed-trip-%d", os.Getpid()))}
+		tripFile: mixedTripFile(logDir, os.Getpid(), procStartTime(os.Getpid()))}
+	removeStaleTripFiles(logDir)
 	if err := g.preStart(); err != nil {
 		return err
 	}
