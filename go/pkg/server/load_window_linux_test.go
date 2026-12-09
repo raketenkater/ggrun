@@ -68,13 +68,36 @@ func TestNoProgressWindowWaitsWhileOutputGrows(t *testing.T) {
 	shortLoadSampling(t)
 	script := writeScript(t, "i=0\nwhile [ $i -lt 12 ]; do echo \"load_tensors: chunk $i\" >&2; sleep 0.25; i=$((i+1)); done\nexit 3\n")
 	var out bytes.Buffer
-	_, err := StartWithTimeoutToOptions([]string{script}, 59990, 0, &out, &out, StartOptions{NoProgressWindow: time.Second})
+	// Activity alone may carry 3 windows (6 s), longer than the 3 s of output.
+	_, err := StartWithTimeoutToOptions([]string{script}, 59990, 0, &out, &out, StartOptions{NoProgressWindow: 2 * time.Second})
 	var failure *StartupFailure
 	if !errors.As(err, &failure) || failure.Outcome != "exited" {
 		t.Fatalf("progressing loader = %v (%#v); want it to run to its own exit", err, failure)
 	}
 	if failure.Elapsed < 2500*time.Millisecond {
 		t.Fatalf("loader ended after %s, before its 3 s of output", failure.Elapsed)
+	}
+}
+
+// A backend that prints forever but loads no model bytes still fails: output
+// alone keeps a start alive for at most activityWindowsWithoutBytes windows.
+func TestChattyBackendThatLoadsNothingStillFails(t *testing.T) {
+	shortLoadSampling(t)
+	script := writeScript(t, "while :; do echo 'retrying device init' >&2; sleep 0.1; done\n")
+	var out bytes.Buffer
+	window := 500 * time.Millisecond
+	started := time.Now()
+	p, err := StartWithTimeoutToOptions([]string{script}, 59987, 0, &out, &out, StartOptions{NoProgressWindow: window})
+	if err == nil {
+		_ = p.Stop()
+		t.Fatal("chatty backend reported ready")
+	}
+	var failure *StartupFailure
+	if !errors.As(err, &failure) || failure.Outcome != "timeout" || !strings.Contains(err.Error(), "no model bytes loaded") {
+		t.Fatalf("chatty backend = %v (%#v)", err, failure)
+	}
+	if elapsed := time.Since(started); elapsed < activityWindowsWithoutBytes*window || elapsed > 15*time.Second {
+		t.Fatalf("chatty backend ended after %s", elapsed)
 	}
 }
 

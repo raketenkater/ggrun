@@ -133,29 +133,29 @@ func TestLoadProgressCountsCachestatAndReadBytes(t *testing.T) {
 	defer tr.Close()
 	now := time.Unix(1000, 0)
 
-	if p, _ := tr.Sample(now); p.Done != 0 || p.Total != 10*mib {
+	if p, _, _ := tr.Sample(now); p.Done != 0 || p.Total != 10*mib {
 		t.Fatalf("start = %+v, want 0 of 10 MiB (rchar of the header read is not progress)", p)
 	}
 	cs.set(model, 4*mib, 0)
-	if p, grew := tr.Sample(now.Add(time.Second)); p.Done != 4*mib || !grew {
+	if p, grew, _ := tr.Sample(now.Add(time.Second)); p.Done != 4*mib || !grew {
 		t.Fatalf("cachestat growth = %+v grew=%v, want 4 MiB", p, grew)
 	}
 	proc.io(101, 6*mib, 12*mib) // ext4: read_bytes ahead of the sampled cache
-	if p, _ := tr.Sample(now.Add(2 * time.Second)); p.Done != 6*mib {
+	if p, _, _ := tr.Sample(now.Add(2 * time.Second)); p.Done != 6*mib {
 		t.Fatalf("read_bytes = %+v, want 6 MiB", p)
 	}
 	// Under reclaim nr_cache falls while nr_evicted rises: the sum still counts.
 	cs.set(model, 1*mib, 7*mib)
-	if p, _ := tr.Sample(now.Add(3 * time.Second)); p.Done != 8*mib {
+	if p, _, _ := tr.Sample(now.Add(3 * time.Second)); p.Done != 8*mib {
 		t.Fatalf("cache+evicted under reclaim = %+v, want 8 MiB", p)
 	}
 	// Shadow entries dropped: never move backwards.
 	cs.set(model, 1*mib, 0)
-	if p, _ := tr.Sample(now.Add(4 * time.Second)); p.Done != 8*mib {
+	if p, _, _ := tr.Sample(now.Add(4 * time.Second)); p.Done != 8*mib {
 		t.Fatalf("progress regressed: %+v", p)
 	}
 	cs.set(model, 30*mib, 0)
-	if p, _ := tr.Sample(now.Add(5 * time.Second)); p.Done != 10*mib {
+	if p, _, _ := tr.Sample(now.Add(5 * time.Second)); p.Done != 10*mib {
 		t.Fatalf("progress not clamped to the model: %+v", p)
 	}
 }
@@ -170,13 +170,13 @@ func TestLoadProgressSeparatesPagesCachedBeforeStart(t *testing.T) {
 	cs := &fakeCachestat{pages: map[string][2]int64{model: {4 * mib, 3 * mib}}}
 	tr := newLoadProgressTrackerWith(100, []string{"x", "-m", model}, loadSignalReaders{procRoot: proc.root, openCachestat: cs.open}, "", nil)
 	defer tr.Close()
-	p, _ := tr.Sample(time.Unix(0, 0))
+	p, _, _ := tr.Sample(time.Unix(0, 0))
 	if p.Done != 0 || p.Total != 6*mib || p.Cached != 4*mib {
 		t.Fatalf("partly warm start = %+v, want 0 of 6 MiB with 4 MiB cached", p)
 	}
 	// Re-reading a page that left a shadow entry turns evicted into cache.
 	cs.set(model, 10*mib, 0)
-	p, _ = tr.Sample(time.Unix(1, 0))
+	p, _, _ = tr.Sample(time.Unix(1, 0))
 	if p.Done != p.Total {
 		t.Fatalf("all pages in cache = %+v, want done == total", p)
 	}
@@ -188,7 +188,7 @@ func TestLoadProgressSeparatesPagesCachedBeforeStart(t *testing.T) {
 	warm := &fakeCachestat{pages: map[string][2]int64{model: {10 * mib, 0}}}
 	tr2 := newLoadProgressTrackerWith(100, []string{"x", "-m", model}, loadSignalReaders{procRoot: proc.root, openCachestat: warm.open}, "", nil)
 	defer tr2.Close()
-	p, _ = tr2.Sample(time.Unix(0, 0))
+	p, _, _ = tr2.Sample(time.Unix(0, 0))
 	status = startupStatus("load_tensors: loading model", time.Second, 0, p)
 	if !strings.Contains(status, "weights already in page cache") || strings.Contains(status, "%") {
 		t.Fatalf("fully warm status = %q", status)
@@ -221,7 +221,7 @@ func TestLoadProgressMatchesSymlinkedModelPath(t *testing.T) {
 	none := &fakeCachestat{failAll: true}
 	tr = newLoadProgressTrackerWith(100, []string{"x", "-m", argvPath}, loadSignalReaders{procRoot: proc.root, openCachestat: none.open}, "", nil)
 	defer tr.Close()
-	if p, _ := tr.Sample(time.Unix(0, 0)); p.Done != 5*mib {
+	if p, _, _ := tr.Sample(time.Unix(0, 0)); p.Done != 5*mib {
 		t.Fatalf("symlinked fd progress = %+v, want 5 MiB", p)
 	}
 }
@@ -235,7 +235,7 @@ func TestLoadProgressFallsBackToRssFileWithoutCachestat(t *testing.T) {
 	none := &fakeCachestat{failAll: true}
 	tr := newLoadProgressTrackerWith(100, []string{"x", "-m", model}, loadSignalReaders{procRoot: proc.root, openCachestat: none.open}, "", nil)
 	defer tr.Close()
-	if p, _ := tr.Sample(time.Unix(0, 0)); p.Done != 4*mib || p.Cached != 0 {
+	if p, _, _ := tr.Sample(time.Unix(0, 0)); p.Done != 4*mib || p.Cached != 0 {
 		t.Fatalf("RssFile fallback = %+v, want 4 MiB", p)
 	}
 }
@@ -286,11 +286,11 @@ func TestAnyGrowingLoadSignalIsProgress(t *testing.T) {
 			defer tr.Close()
 			now := time.Unix(0, 0)
 			tr.Sample(now)
-			if _, grew := tr.Sample(now.Add(time.Second)); grew {
+			if _, grew, _ := tr.Sample(now.Add(time.Second)); grew {
 				t.Fatal("no signal changed but the sample reported progress")
 			}
 			fn(e)
-			if _, grew := tr.Sample(now.Add(2 * time.Second)); !grew {
+			if _, grew, _ := tr.Sample(now.Add(2 * time.Second)); !grew {
 				t.Fatalf("%s grew but the sample reported no progress", name)
 			}
 		})
@@ -345,17 +345,17 @@ func TestStartWatchWindowMovesWithProgressAndExpiresWithout(t *testing.T) {
 	if got := w.deadline(); !got.Equal(t0.Add(10 * time.Second)) {
 		t.Fatalf("initial deadline = %s", got)
 	}
-	w.progressed(t0.Add(8 * time.Second))
-	if w.stalled(t0.Add(17 * time.Second)) {
+	w.progressed(t0.Add(8*time.Second), true)
+	if w.stalled(t0.Add(17*time.Second)) != "" {
 		t.Fatal("expired 9 s after the last progress with a 10 s window")
 	}
-	if !w.stalled(t0.Add(18 * time.Second)) {
+	if w.stalled(t0.Add(18*time.Second)) == "" {
 		t.Fatal("did not expire after 10 s without progress")
 	}
 	// A slow load that keeps progressing is never cut off by the window...
 	w = newStartWatch(newStartLimit(0, 10*time.Second), t0)
 	for i := 1; i <= 100; i++ {
-		w.progressed(t0.Add(time.Duration(i*5) * time.Second))
+		w.progressed(t0.Add(time.Duration(i*5)*time.Second), true)
 	}
 	if !w.deadline().Equal(t0.Add(510 * time.Second)) {
 		t.Fatalf("deadline after a long progressing load = %s", w.deadline())
@@ -363,10 +363,40 @@ func TestStartWatchWindowMovesWithProgressAndExpiresWithout(t *testing.T) {
 	// ...unless the user set a hard total limit.
 	w = newStartWatch(newStartLimit(30*time.Second, 10*time.Second), t0)
 	for i := 1; i <= 100; i++ {
-		w.progressed(t0.Add(time.Duration(i*5) * time.Second))
+		w.progressed(t0.Add(time.Duration(i*5)*time.Second), true)
 	}
 	if !w.deadline().Equal(t0.Add(30 * time.Second)) {
 		t.Fatalf("hard total limit did not hold: %s", w.deadline())
+	}
+}
+
+// Activity without loaded bytes (a chatty retry loop, reclaim thrash) keeps a
+// start alive only for activityWindowsWithoutBytes windows after the bytes
+// figure last grew.
+func TestActivityWithoutBytesIsBounded(t *testing.T) {
+	if !loadSignalsSupported {
+		t.Skip("no load signals on this platform")
+	}
+	t0 := time.Unix(1000, 0)
+	w := newStartWatch(newStartLimit(0, 10*time.Second), t0)
+	for i := 1; i <= 100; i++ {
+		w.progressed(t0.Add(time.Duration(i)*time.Second), false)
+	}
+	if got := w.deadline(); !got.Equal(t0.Add(30 * time.Second)) {
+		t.Fatalf("chatty start deadline = %s, want 3 windows after the start", got.Sub(t0))
+	}
+	if why := w.stalled(t0.Add(30 * time.Second)); !strings.Contains(why, "no model bytes loaded for 30s") {
+		t.Fatalf("stall reason = %q", why)
+	}
+	// Bytes growing moves the bound; activity alone then carries the
+	// post-read phase (upload, warm-up) for three more windows.
+	w = newStartWatch(newStartLimit(0, 10*time.Second), t0)
+	w.progressed(t0.Add(25*time.Second), true)
+	for i := 26; i <= 60; i++ {
+		w.progressed(t0.Add(time.Duration(i)*time.Second), false)
+	}
+	if got := w.deadline(); !got.Equal(t0.Add(55 * time.Second)) {
+		t.Fatalf("post-read deadline = %s, want 30s after the last byte growth", got.Sub(t0))
 	}
 }
 

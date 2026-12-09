@@ -259,7 +259,7 @@ type launchWorkRecord struct {
 	TimeoutSec    float64 `json:"timeout_sec,omitempty"`
 	// NoProgress is set when timeout_sec was a no-progress window, not a
 	// total limit.
-	NoProgress bool `json:"no_progress_window,omitempty"`
+	NoProgress    bool    `json:"no_progress_window,omitempty"`
 	Outcome       string  `json:"outcome"`
 	Reason        string  `json:"reason,omitempty"`
 	LastOutputAge float64 `json:"last_output_age_sec,omitempty"`

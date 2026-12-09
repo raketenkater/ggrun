@@ -234,7 +234,6 @@ func (b *threadSafeBuffer) gapMarker() string {
 	return fmt.Sprintf("\n[ggrun: %d bytes of backend output not kept]\n", b.dropped())
 }
 
-// LastWrite is when the backend last produced output; zero when it never did.
 // Written is the number of bytes the backend has written so far.
 func (b *threadSafeBuffer) Written() int {
 	b.mu.Lock()
@@ -242,6 +241,7 @@ func (b *threadSafeBuffer) Written() int {
 	return b.written
 }
 
+// LastWrite is when the backend last produced output; zero when it never did.
 func (b *threadSafeBuffer) LastWrite() time.Time {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -640,24 +640,41 @@ func (l startLimit) String() string {
 	}
 }
 
+// activityWindowsWithoutBytes bounds how long activity alone keeps a start
+// alive: backend output, scope page faults/reclaim and RssFile count as
+// progress only until the bytes-loaded figure has been flat for this many
+// windows. A backend stuck in a chatty retry loop, or thrashing a model larger
+// than its memory scope, still fails; a start that has read its weights keeps
+// this many windows for upload, repacking and warm-up.
+const activityWindowsWithoutBytes = 3
+
 // startWatch is the readiness limit of one start, fed by the progress
 // sampler.
 type startWatch struct {
-	limit        startLimit
-	start        time.Time
-	lastProgress atomic.Int64 // unix nanoseconds
+	limit startLimit
+	start time.Time
+	// lastProgress is the last growth of any load signal; lastBytes the last
+	// growth of the bytes-loaded figure. Unix nanoseconds.
+	lastProgress atomic.Int64
+	lastBytes    atomic.Int64
 }
 
 func newStartWatch(limit startLimit, start time.Time) *startWatch {
 	w := &startWatch{limit: limit, start: start}
 	w.lastProgress.Store(start.UnixNano())
+	w.lastBytes.Store(start.UnixNano())
 	return w
 }
 
-// progressed records that a load signal grew at t.
-func (w *startWatch) progressed(t time.Time) {
-	if n := t.UnixNano(); n > w.lastProgress.Load() {
+// progressed records that a load signal grew at t; bytes says the
+// bytes-loaded figure itself grew.
+func (w *startWatch) progressed(t time.Time, bytes bool) {
+	n := t.UnixNano()
+	if n > w.lastProgress.Load() {
 		w.lastProgress.Store(n)
+	}
+	if bytes && n > w.lastBytes.Load() {
+		w.lastBytes.Store(n)
 	}
 }
 
@@ -665,8 +682,12 @@ func (w *startWatch) idle(now time.Time) time.Duration {
 	return max(0, now.Sub(time.Unix(0, w.lastProgress.Load())))
 }
 
-// deadline is when the start fails if nothing changes: the hard total, or
-// the last progress plus the window, whichever comes first.
+func (w *startWatch) activityDeadline() time.Time {
+	return time.Unix(0, w.lastBytes.Load()).Add(activityWindowsWithoutBytes * w.limit.window)
+}
+
+// deadline is when the start fails if nothing changes: the hard total, the
+// last progress plus the window, or the activity bound, whichever is first.
 func (w *startWatch) deadline() time.Time {
 	var d time.Time
 	if w.limit.total > 0 {
@@ -674,6 +695,9 @@ func (w *startWatch) deadline() time.Time {
 	}
 	if w.limit.window > 0 {
 		stall := time.Unix(0, w.lastProgress.Load()).Add(w.limit.window)
+		if act := w.activityDeadline(); act.Before(stall) {
+			stall = act
+		}
 		if d.IsZero() || stall.Before(d) {
 			d = stall
 		}
@@ -684,9 +708,18 @@ func (w *startWatch) deadline() time.Time {
 	return d
 }
 
-// stalled reports whether the no-progress window has run out.
-func (w *startWatch) stalled(now time.Time) bool {
-	return w.limit.window > 0 && w.idle(now) >= w.limit.window
+// stalled says why the no-progress window ended the start, "" when it did not.
+func (w *startWatch) stalled(now time.Time) string {
+	if w.limit.window <= 0 {
+		return ""
+	}
+	if w.idle(now) >= w.limit.window {
+		return fmt.Sprintf("no load progress for %s", w.limit.window)
+	}
+	if !now.Before(w.activityDeadline()) {
+		return fmt.Sprintf("no model bytes loaded for %s, only other backend activity", activityWindowsWithoutBytes*w.limit.window)
+	}
+	return ""
 }
 
 func (p *Process) waitReady(timeout time.Duration) error {
@@ -781,8 +814,8 @@ func (p *Process) waitReadyWatch(w *startWatch) error {
 		case <-timer.C:
 		}
 	}
-	if w.stalled(time.Now()) {
-		return fmt.Errorf("timeout waiting for server on port %d: no load progress for %s", p.Port, w.limit.window)
+	if why := w.stalled(time.Now()); why != "" {
+		return fmt.Errorf("timeout waiting for server on port %d: %s", p.Port, why)
 	}
 	return fmt.Errorf("timeout waiting for server on port %d", p.Port)
 }
@@ -1072,9 +1105,9 @@ func spinUntilReady(stop <-chan struct{}, log *threadSafeBuffer, start time.Time
 			logTail = log.Tail(64 * 1024)
 		}
 		now := time.Now()
-		snap, grew := progress.Sample(now)
+		snap, grew, bytesGrew := progress.Sample(now)
 		if grew {
-			watch.progressed(now)
+			watch.progressed(now, bytesGrew)
 		}
 		view := statusLimit{total: watch.limit.total, window: watch.limit.window, idle: watch.idle(now)}
 		status := startupStatusLimit(logTail, now.Sub(start), view, snap)
@@ -1366,20 +1399,21 @@ func (t *loadProgressTracker) Close() {
 }
 
 func (t *loadProgressTracker) Snapshot() loadProgress {
-	snap, _ := t.Sample(time.Now())
+	snap, _, _ := t.Sample(time.Now())
 	return snap
 }
 
-// Sample reads every load signal once. It returns the user-visible progress
-// and whether any signal grew since the previous sample.
+// Sample reads every load signal once. It returns the user-visible progress,
+// whether any signal grew since the previous sample, and whether the
+// bytes-loaded figure itself grew.
 //
 // Bytes loaded = max(cachestat growth, family read_bytes), clamped to what
 // had to be read and never moving backwards. Without cachestat the family's
 // RssFile stands in (correct without memory pressure, it stalls at a cgroup
 // limit); without /proc, today's fd-offset/rchar figure.
-func (t *loadProgressTracker) Sample(now time.Time) (loadProgress, bool) {
+func (t *loadProgressTracker) Sample(now time.Time) (loadProgress, bool, bool) {
 	if t == nil {
-		return loadProgress{}, false
+		return loadProgress{}, false, false
 	}
 	sig := unknownLoadSignals()
 	var pids []int
@@ -1408,7 +1442,7 @@ func (t *loadProgressTracker) Sample(now time.Time) (loadProgress, bool) {
 	}
 	grew := sig.grewFrom(&t.hi)
 	if t.total <= 0 {
-		return loadProgress{}, grew
+		return loadProgress{}, grew, false
 	}
 
 	need, cached := t.total, int64(0)
@@ -1426,6 +1460,7 @@ func (t *loadProgressTracker) Sample(now time.Time) (loadProgress, bool) {
 		done = max(sig.Legacy, 0)
 	}
 	done = min(max(done, 0), need)
+	bytesGrew := done > t.maxDone
 	if done < t.maxDone {
 		done = t.maxDone
 	} else {
@@ -1433,7 +1468,7 @@ func (t *loadProgressTracker) Sample(now time.Time) (loadProgress, bool) {
 	}
 	p := loadProgress{Done: done, Total: need, Cached: cached}
 	p.Rate, p.RateKnown = t.recentRate(now, done)
-	return p, grew
+	return p, grew || bytesGrew, bytesGrew
 }
 
 // recentRate is the byte rate over the last loadRateSpan, known once the
