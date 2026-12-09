@@ -192,15 +192,16 @@ func TestApplyCacheHoldCreditOnlyForTheHeldModel(t *testing.T) {
 	caps := &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 200000, FreeMB: withoutHold - 3072}}
 	var notes []string
 	note := func(s string) { notes = append(notes, s) }
-	if credit := applyCacheHoldCredit(caps, dir, model, "", startTime, note); credit != 3072 || caps.RAM.FreeMB != withoutHold || len(notes) != 1 {
-		t.Fatalf("credit %d free %d notes %q", credit, caps.RAM.FreeMB, notes)
+	ref := applyCacheHoldCredit(caps, dir, model, "", startTime, note)
+	if ref == nil || caps.RAM.FreeMB != withoutHold || len(notes) != 1 {
+		t.Fatalf("ref %v free %d notes %q", ref, caps.RAM.FreeMB, notes)
 	}
 
 	noCredit := func(name, path string) {
 		t.Helper()
 		caps := &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 200000, FreeMB: 5000}}
-		if credit := applyCacheHoldCredit(caps, dir, path, "", startTime, note); credit != 0 || caps.RAM.FreeMB != 5000 {
-			t.Fatalf("%s: credit %d free %d", name, credit, caps.RAM.FreeMB)
+		if ref := applyCacheHoldCredit(caps, dir, path, "", startTime, note); ref != nil || caps.RAM.FreeMB != 5000 {
+			t.Fatalf("%s: ref %v free %d", name, ref, caps.RAM.FreeMB)
 		}
 	}
 	noCredit("another model", other)
@@ -216,53 +217,112 @@ func TestApplyCacheHoldCreditOnlyForTheHeldModel(t *testing.T) {
 
 	writeState(live)
 	caps = &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 2000, FreeMB: 1000}}
-	if credit := applyCacheHoldCredit(caps, dir, model, "", startTime, note); credit != 1000 || caps.RAM.FreeMB != 2000 {
-		t.Fatalf("capped credit %d free %d", credit, caps.RAM.FreeMB)
+	if ref := applyCacheHoldCredit(caps, dir, model, "", startTime, note); ref == nil || caps.RAM.FreeMB != 2000 {
+		t.Fatalf("capped: ref %v free %d", ref, caps.RAM.FreeMB)
 	}
 	if _, err := os.Stat(cacheHoldStatePath(dir)); err != nil {
 		t.Fatal("the launch side must never remove the state file")
 	}
+
+	// A hold that has locked nothing yet still links the launch (the
+	// load-mode check needs it) but credits nothing.
+	locking := live
+	locking.Locked, locking.Phase = 0, "locking"
+	writeState(locking)
+	caps = &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 200000, FreeMB: 5000}}
+	if ref := applyCacheHoldCredit(caps, dir, model, "", startTime, note); ref == nil || caps.RAM.FreeMB != 5000 || !strings.Contains(notes[len(notes)-1], "still locking") {
+		t.Fatalf("locking hold: ref %v free %d notes %q", ref, caps.RAM.FreeMB, notes)
+	}
 }
 
-// The containment check's re-reads of MemAvailable keep the credit, so a
-// settled reading never undoes it.
-func TestCacheHoldAvailableMBKeepsTheCredit(t *testing.T) {
-	read := func() int { return 900 }
-	if got := cacheHoldAvailableMB(read, 100)(); got != 1000 {
+// The containment check's re-reads of MemAvailable add the hold's credit as
+// it is at each reading: more as it locks, none once it is released.
+func TestCacheHoldAvailableMBFollowsTheHold(t *testing.T) {
+	dir := t.TempDir()
+	model := filepath.Join(dir, "m.gguf")
+	if err := os.WriteFile(model, make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	startTime := func(pid int) string {
+		if pid == 4242 {
+			return "777"
+		}
+		return ""
+	}
+	st := cacheHoldState{PID: 4242, Start: "777", Model: model, Locked: 100 << 20, Phase: "locking", Files: []string{model}, Sizes: []int64{4096}}
+	if err := writeCacheHoldState(cacheHoldStatePath(dir), &st, false); err != nil {
+		t.Fatal(err)
+	}
+	ref := &cacheHoldRef{cacheDir: dir, modelPath: model, startTime: startTime}
+	read := cacheHoldAvailableMB(func() int { return 900 }, ref, 0)
+	if got := read(); got != 1000 {
 		t.Fatalf("credited reading %d", got)
 	}
-	if got := cacheHoldAvailableMB(read, 0)(); got != 900 {
-		t.Fatalf("uncredited reading %d", got)
+	st.Locked = 300 << 20
+	if err := writeCacheHoldState(cacheHoldStatePath(dir), &st, false); err != nil {
+		t.Fatal(err)
 	}
-	if got := cacheHoldAvailableMB(func() int { return 0 }, 100)(); got != 0 {
+	if got := read(); got != 1200 {
+		t.Fatalf("reading while locking %d", got)
+	}
+	if err := os.Remove(cacheHoldStatePath(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); got != 900 {
+		t.Fatalf("reading after release %d", got)
+	}
+	if got := cacheHoldAvailableMB(func() int { return 0 }, ref, 0)(); got != 0 {
 		t.Fatalf("a failed reading must stay 0, got %d", got)
+	}
+	if got := cacheHoldAvailableMB(func() int { return 900 }, nil, 0)(); got != 900 {
+		t.Fatalf("no hold: %d", got)
 	}
 }
 
 func TestCacheHoldLoadModeCheck(t *testing.T) {
+	dir := t.TempDir()
+	model := filepath.Join(dir, "m.gguf")
+	if err := os.WriteFile(model, make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	startTime := func(pid int) string { return map[int]string{4242: "777"}[pid] }
+	// Nothing locked yet: the check still applies.
+	st := cacheHoldState{PID: 4242, Start: "777", Model: model, Phase: "locking", Files: []string{model}, Sizes: []int64{4096}}
+	if err := writeCacheHoldState(cacheHoldStatePath(dir), &st, false); err != nil {
+		t.Fatal(err)
+	}
+	ref := &cacheHoldRef{cacheDir: dir, modelPath: model, startTime: startTime}
 	base := []string{"llama-server", "-m", "m.gguf"}
 	with := func(extra ...string) []string { return append(append([]string(nil), base...), extra...) }
 	var warned []string
 	warn := func(s string) { warned = append(warned, s) }
 	for _, args := range [][]string{base, with("--mmap"), with("--load-mode", "mmap"), with("--load-mode=mmap+mlock"), with("--no-mmap", "--mmap")} {
-		if err := cacheHoldLoadModeCheck(1024, args, warn); err != nil {
+		if err := cacheHoldLoadModeCheck(ref, args, warn); err != nil {
 			t.Fatalf("%q: %v", args, err)
 		}
 	}
 	if len(warned) != 0 {
 		t.Fatalf("mapped starts warned: %q", warned)
 	}
-	for _, args := range [][]string{with("--no-mmap"), with("--load-mode", "none"), with("--load-mode", "dio"), with("-lm", "mlock"), with("--no-mmap", "--mlock")} {
-		err := cacheHoldLoadModeCheck(1024, args, warn)
+	copying := [][]string{with("--no-mmap"), with("--load-mode", "none"), with("--load-mode", "dio"), with("-lm", "mlock"), with("--no-mmap", "--mlock")}
+	for _, args := range copying {
+		err := cacheHoldLoadModeCheck(ref, args, warn)
 		if err == nil || !strings.Contains(err.Error(), "ggrun cache release") {
 			t.Fatalf("%q: want a refusal, got %v", args, err)
 		}
-		if err := cacheHoldLoadModeCheck(0, args, warn); err != nil {
+		if err := cacheHoldLoadModeCheck(nil, args, warn); err != nil {
 			t.Fatalf("%q without a hold: %v", args, err)
 		}
 	}
-	if err := cacheHoldLoadModeCheck(1024, with("--load-mode", "auto"), warn); err != nil || len(warned) != 1 {
+	if err := cacheHoldLoadModeCheck(ref, with("--load-mode", "auto"), warn); err != nil || len(warned) != 1 {
 		t.Fatalf("auto: %v, warnings %q", err, warned)
+	}
+	// Released during the launch: nothing left to protect.
+	if err := os.Remove(cacheHoldStatePath(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := cacheHoldLoadModeCheck(ref, copying[0], warn); err != nil {
+		t.Fatalf("released hold still refuses: %v", err)
 	}
 }
 

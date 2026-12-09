@@ -881,10 +881,10 @@ type launchRequest struct {
 	// measured argv under one last-known-good family while keeping genuinely
 	// different user workload/quality policies isolated.
 	ProfilePolicyIdentity string
-	// cacheHoldCreditMB is the host RAM a running `ggrun cache hold` of this
-	// model keeps locked and the launch credits back (applyCacheHoldCredit);
-	// every backend start then must map the model (cacheHoldLoadModeCheck).
-	cacheHoldCreditMB  int
+	// cacheHold links the launch to a running `ggrun cache hold` of its model:
+	// its locked RAM is credited back (applyCacheHoldCredit) and every backend
+	// start must map the model (cacheHoldLoadModeCheck). nil without a hold.
+	cacheHold          *cacheHoldRef
 	EmitServerArgvJSON bool // dry-run machine interface for reproducible benchmark harnesses
 	// InventoryPath names a captured hardware inventory (detect.Capabilities JSON)
 	// to plan against instead of the live machine. Accepted on dry-run only; a
@@ -5761,7 +5761,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 			return nil, strategy, serverArgs, err
 		}
 		// A credited cache hold is shared only with a server that maps the model.
-		if err := cacheHoldLoadModeCheck(req.cacheHoldCreditMB, serverArgs, func(line string) { fmt.Fprintln(os.Stderr, line) }); err != nil {
+		if err := cacheHoldLoadModeCheck(req.cacheHold, serverArgs, func(line string) { fmt.Fprintln(os.Stderr, line) }); err != nil {
 			return nil, strategy, serverArgs, err
 		}
 		if admittedArgv != "" && admittedArgv == formatCommand(serverArgs) {
@@ -7308,7 +7308,7 @@ func cmdLaunch(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	req.cacheHoldCreditMB = applyCacheHoldCredit(caps, cfg.CacheDir, req.ModelPath, cfg.ModelDir, procStartTime,
+	req.cacheHold = applyCacheHoldCredit(caps, cfg.CacheDir, req.ModelPath, cfg.ModelDir, procStartTime,
 		func(line string) { fmt.Fprintln(os.Stderr, line) })
 
 	be := resolveLaunchBackend(req, model, caps)

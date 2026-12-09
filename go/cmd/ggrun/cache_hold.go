@@ -298,10 +298,11 @@ func liveCacheHold(path string, startTime func(int) string) (st *cacheHoldState,
 
 // heldCacheHold is the running hold of exactly this model, or nil: the state's
 // process runs, it names the model as launch resolves it, and it holds the
-// same shard files at the same sizes. It never removes anything.
+// same shard files at the same sizes. Any phase counts, also a hold that has
+// locked nothing yet. It never removes anything.
 func heldCacheHold(cacheDir, modelPath, modelDir string, startTime func(int) string) *cacheHoldState {
 	st, err := readCacheHoldState(cacheHoldStatePath(cacheDir))
-	if err != nil || !cacheHoldAlive(st, startTime) || st.Locked <= 0 {
+	if err != nil || !cacheHoldAlive(st, startTime) {
 		return nil
 	}
 	key := cacheHoldModelKey(modelPath, modelDir)
@@ -321,42 +322,71 @@ func heldCacheHold(cacheDir, modelPath, modelDir string, startTime func(int) str
 	return st
 }
 
+// cacheHoldRef is a launch's link to the hold of its model. Every use re-reads
+// the state file, so a hold that is still locking, or was released during the
+// launch, is credited with what it holds at that moment.
+type cacheHoldRef struct {
+	cacheDir, modelPath, modelDir string
+	startTime                     func(int) string
+}
+
+// current is the hold now, or nil once it is gone.
+func (r *cacheHoldRef) current() *cacheHoldState {
+	if r == nil {
+		return nil
+	}
+	return heldCacheHold(r.cacheDir, r.modelPath, r.modelDir, r.startTime)
+}
+
+// creditMB is the hold's locked MiB, so that a MemAvailable reading of
+// availableMB plus the credit never exceeds totalMB (0 = unknown).
+func (r *cacheHoldRef) creditMB(availableMB, totalMB int) int {
+	st := r.current()
+	if st == nil {
+		return 0
+	}
+	credit := int(st.Locked >> 20)
+	if totalMB > 0 {
+		credit = max(0, min(credit, totalMB-availableMB))
+	}
+	return credit
+}
+
 // applyCacheHoldCredit gives the planner back the host RAM a hold of the
 // launched model takes from MemAvailable. The kernel moves mlocked pages to
 // the unevictable list, so MemAvailable stops counting them, although the
 // server's own mapping shares exactly those pages: without the credit a hold
 // would shrink the plan or refuse it. Only this model's locked bytes are
-// credited, never past MemTotal. It returns the credit in MiB (0 without a
-// matching hold) and prints the launch's one info line.
-func applyCacheHoldCredit(caps *detect.Capabilities, cacheDir, modelPath, modelDir string, startTime func(int) string, note func(string)) int {
-	st := heldCacheHold(cacheDir, modelPath, modelDir, startTime)
+// credited, never past MemTotal. It returns the launch's link to the hold
+// (nil without one) and prints the launch's one info line.
+func applyCacheHoldCredit(caps *detect.Capabilities, cacheDir, modelPath, modelDir string, startTime func(int) string, note func(string)) *cacheHoldRef {
+	ref := &cacheHoldRef{cacheDir: cacheDir, modelPath: modelPath, modelDir: modelDir, startTime: startTime}
+	st := ref.current()
 	if st == nil || caps == nil {
-		return 0
+		return nil
 	}
-	credit := int(st.Locked >> 20)
-	if caps.RAM.TotalMB > 0 {
-		credit = max(0, min(credit, caps.RAM.TotalMB-caps.RAM.FreeMB))
-	}
+	credit := ref.creditMB(caps.RAM.FreeMB, caps.RAM.TotalMB)
 	caps.RAM.FreeMB += credit
 	line := fmt.Sprintf("[cache] hold pid %d keeps %s of this model locked in RAM; host RAM available to the plan includes those %d MiB (see ggrun cache status)", st.PID, cacheSize(st.Locked), credit)
 	if st.Phase != "held" {
 		line += "; the hold is still locking, so available RAM can keep falling during this launch"
 	}
 	note(line)
-	return credit
+	return ref
 }
 
-// cacheHoldAvailableMB is a MemAvailable reader with a launch's hold credit
-// added, for the re-reads the containment check makes after planning.
-func cacheHoldAvailableMB(read func() int, creditMB int) func() int {
-	if creditMB <= 0 {
+// cacheHoldAvailableMB is a MemAvailable reader with the hold's current
+// credit added, for the re-reads the containment check makes after planning.
+func cacheHoldAvailableMB(read func() int, ref *cacheHoldRef, totalMB int) func() int {
+	if ref == nil {
 		return read
 	}
 	return func() int {
-		if now := read(); now > 0 {
-			return now + creditMB
+		now := read()
+		if now <= 0 {
+			return 0
 		}
-		return 0
+		return now + ref.creditMB(now, totalMB)
 	}
 }
 
@@ -365,13 +395,15 @@ func cacheHoldAvailableMB(read func() int, creditMB int) func() int {
 const cacheHoldLoadModeWarning = "[cache] warning: the hold shares its pages only with a server that maps the model (ggrun's default load mode). " +
 	"--no-mmap, --load-mode none, mlock or dio copy the weights instead, so they would be held twice; ggrun launch refuses such a start while this hold runs"
 
-// cacheHoldLoadModeCheck runs before every backend start of a launch that
-// credited a hold. The hold's pages are shared only when the server maps the
-// model: a copying (--no-mmap, --load-mode none or mlock) or direct-I/O
-// (--load-mode dio) start would hold the bytes twice, so it is refused.
-// "auto" may or may not map, so it is started with a warning.
-func cacheHoldLoadModeCheck(creditMB int, args []string, warn func(string)) error {
-	if creditMB <= 0 {
+// cacheHoldLoadModeCheck runs before every backend start of a launch whose
+// model a hold covers, whatever the hold has locked so far. Its pages are
+// shared only when the server maps the model: a copying (--no-mmap,
+// --load-mode none or mlock) or direct-I/O (--load-mode dio) start would hold
+// the bytes twice, so it is refused. "auto" may or may not map, so it is
+// started with a warning.
+func cacheHoldLoadModeCheck(ref *cacheHoldRef, args []string, warn func(string)) error {
+	st := ref.current()
+	if st == nil {
 		return nil
 	}
 	mode, err := server.ParseLoadMode(args)
@@ -381,9 +413,10 @@ func cacheHoldLoadModeCheck(creditMB int, args []string, warn func(string)) erro
 	mapped, known := mode.Mapped()
 	switch {
 	case known && !mapped:
-		return fmt.Errorf("a ggrun cache hold keeps %d MiB of this model locked, but this start loads it with --load-mode %s, which copies the weights instead of mapping the held pages, so they would be held twice; run ggrun cache release first, or launch with --mmap", creditMB, mode.Spelling())
+		return fmt.Errorf("ggrun cache hold pid %d covers this model (%s locked, %s), but this start loads it with --load-mode %s, which copies the weights instead of mapping the held pages, so they would be held twice; run ggrun cache release first, or launch with --mmap",
+			st.PID, cacheSize(st.Locked), st.Phase, mode.Spelling())
 	case !known:
-		warn(fmt.Sprintf("[cache] this start uses --load-mode %s, which maps the model only where every device supports it; otherwise the held %d MiB are copied and held twice", mode.Spelling(), creditMB))
+		warn(fmt.Sprintf("[cache] this start uses --load-mode %s, which maps the model only where every device supports it; otherwise the %s held by pid %d are copied and held twice", mode.Spelling(), cacheSize(st.Locked), st.PID))
 	}
 	return nil
 }

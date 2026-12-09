@@ -97,7 +97,7 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	warnModelCompatibility(model)
 	if !fromInventory {
 		// The launch's hold credit (cmdLaunch), so the dry run plans what a launch would.
-		req.cacheHoldCreditMB = applyCacheHoldCredit(caps, cfg.CacheDir, req.ModelPath, cfg.ModelDir, procStartTime,
+		req.cacheHold = applyCacheHoldCredit(caps, cfg.CacheDir, req.ModelPath, cfg.ModelDir, procStartTime,
 			func(line string) { in.Note(planNote{Stream: planStderr, Text: line + "\n"}) })
 	}
 

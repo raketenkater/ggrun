@@ -792,7 +792,7 @@ func runGuardedAllocationPreflight(req *launchRequest, be *backendInfo, cfg *con
 		envOverrides = memprobe.GuardEnvironment(guardLibrary, guardLogPath, gpuLimitsMB, 0, os.Getenv("LD_PRELOAD"))
 	}
 	if req != nil {
-		if err := cacheHoldLoadModeCheck(req.cacheHoldCreditMB, args, func(line string) { fmt.Fprintln(os.Stderr, line) }); err != nil {
+		if err := cacheHoldLoadModeCheck(req.cacheHold, args, func(line string) { fmt.Fprintln(os.Stderr, line) }); err != nil {
 			return memoryPlanEvidence{}, err
 		}
 	}

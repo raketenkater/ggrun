@@ -61,8 +61,8 @@ func validateHostMemoryContainmentSettled(req *launchRequest, caps *detect.Capab
 
 func validateHostMemoryContainmentWaiting(req *launchRequest, caps *detect.Capabilities, strategy *placement.Strategy) error {
 	available := currentAvailableRAMMB
-	if req != nil {
-		available = cacheHoldAvailableMB(available, req.cacheHoldCreditMB)
+	if req != nil && caps != nil {
+		available = cacheHoldAvailableMB(available, req.cacheHold, caps.RAM.TotalMB)
 	}
 	return validateHostMemoryContainmentSettled(req, caps, strategy, defaultHostMemorySettle, available, time.Sleep)
 }
