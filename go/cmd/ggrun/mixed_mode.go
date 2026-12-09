@@ -668,10 +668,12 @@ func printInheritedServerEnv(label string, req *launchRequest, be *backendInfo, 
 	}
 }
 
-// planDeviceLabeler names a plan's GPU (a detected or selected host index) the
-// way the backend does: the selection's row (Vulkan1), or the dialect prefix
-// with the backend-visible index. nil for the CUDA-family dialects, whose
-// lines keep CUDA<index>.
+// planDeviceLabeler names a plan's memory row the way the backend does. The
+// ledgers number devices as the backend sees them (the -ot and --device names
+// use the same index): backend-visible index v is the v-th card of the sorted
+// --gpus list, whose selection row (Vulkan1, ROCm0) is the name; without a
+// selection row it is the dialect prefix with v. nil for the CUDA-family
+// dialects, whose lines keep CUDA<index>.
 func planDeviceLabeler(req *launchRequest, be *backendInfo) func(int) string {
 	prefix := admissionRowPrefix(be)
 	if prefix == "" {
@@ -685,13 +687,15 @@ func planDeviceLabeler(req *launchRequest, be *backendInfo) func(int) string {
 			}
 		}
 	}
-	return func(gpu int) string {
-		if row, ok := rows[gpu]; ok {
-			return row
-		}
-		visible := visibleGPUForPhysical(req, gpu)
-		if visible < 0 {
-			visible = gpu
+	var hosts []int
+	if req != nil && strings.TrimSpace(req.GPUsFlag) != "" {
+		hosts, _ = parseGPUIndices(req.GPUsFlag) // sorted, as runtimeGPUCapabilities numbers them
+	}
+	return func(visible int) string {
+		if visible >= 0 && visible < len(hosts) {
+			if row, ok := rows[hosts[visible]]; ok {
+				return row
+			}
 		}
 		return prefix + strconv.Itoa(visible)
 	}

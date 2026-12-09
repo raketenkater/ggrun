@@ -311,9 +311,26 @@ func TestPlanDeviceLabels(t *testing.T) {
 		t.Fatalf("summary:\n%s", text)
 	}
 	// Numeric --gpus on Vulkan without a selection: the visible index.
+	// The ledgers number devices as the backend sees them: with --gpus 1,3 on
+	// Vulkan the second card is Vulkan1, whatever its host index.
 	numeric := planDeviceLabeler(&launchRequest{GPUsFlag: "1,3"}, &backendInfo{Dialect: "vulkan"})
-	if numeric(3) != "Vulkan1" {
-		t.Fatalf("numeric label %s", numeric(3))
+	if numeric(0) != "Vulkan0" || numeric(1) != "Vulkan1" {
+		t.Fatalf("numeric labels %s %s", numeric(0), numeric(1))
+	}
+	// Mode on, two AMD cards beside a detected NVIDIA card: host indexes 1
+	// and 2, backend Vulkan0 and Vulkan1.
+	seen = nil
+	amdReq, amdBe, _, _, err := mxApply(t, "pci:"+mxAMD1+",pci:"+mxAMD2, mxListers(&seen))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if amdReq.GPUsFlag != "1,2" {
+		t.Fatalf("host list %s", amdReq.GPUsFlag)
+	}
+	amdLabel := planDeviceLabeler(amdReq, amdBe)
+	text = strings.Join(optimizationSummaryLinesFor("dry-run", strategy, true, amdLabel), "\n")
+	if amdLabel(0) != "Vulkan0" || amdLabel(1) != "Vulkan1" || strings.Count(text, "Vulkan0") != 1 || strings.Count(text, "Vulkan1") != 1 {
+		t.Fatalf("AMD-only mixed labels %s %s:\n%s", amdLabel(0), amdLabel(1), text)
 	}
 	if text := strings.Join(optimizationSummaryLines("dry-run", strategy, true), "\n"); !strings.Contains(text, "[dry-run] CUDA1 split-owner") {
 		t.Fatalf("CUDA summary changed:\n%s", text)
@@ -516,4 +533,57 @@ func TestInheritedEnvOnlyInTheMode(t *testing.T) {
 	if n := strings.Count(string(out), "LLAMA_ARG_MOE_CACHE_MIB=4096"); n != 1 {
 		t.Fatalf("want one line, from the mode's launch only; got %q", out)
 	}
+}
+
+// The #248 path with the mode off: amd:0,amd:1 beside one detected NVIDIA
+// card, so the AMD cards are host indexes 1 and 2 (overlapping the backend's
+// 0 and 1), GGML_VK_VISIBLE_DEVICES of their raw indexes, and a model that
+// uses one card and leaves the other unused. The dry-run rows name the cards
+// Vulkan0 and Vulkan1, once each, as the backend numbers them.
+func TestPlanLaunchTwoAMDCardsRowLabels(t *testing.T) {
+	launchOrderTestEnv(t)
+	c := launchOrderCase{goldenPlanCase: goldenPlanCase{name: "amd2/labels", hw: "mixed3", model: "dense-small"}}
+	launchOrderRunCase(t, c, func(t *testing.T) {
+		selectorsOn(t)
+		t.Setenv(detect.MixedVendorEnv, "")
+		root := fakeMI50Sysfs(t, 2, true, 0, 0)
+		loader := mi50Loader(2, true)
+		req, m := planLaunchFixture(t, c.hw, c.model, "--gpus", "amd:0,amd:1")
+		host, err := planLaunchSilentInventory(req.InventoryPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.InventoryPath = ""
+		host.GPUs = synthTwoNVIDIA().GPUs[:1]
+		be := goldenPlanBackend(t, "")
+		be.Dialect = "vulkan"
+		in := goldenPlanInputs(t, c.name, m, be, nil)
+		in.Detect = func() (*detect.Capabilities, error) { return host, nil }
+		in.HostDisplays = sysfsDisplays(t, root, nil)
+		in.ListVulkan = func(string) ([]listedDevice, error) { return loader.defaultListing(), nil }
+		in.ListVulkanUnder = func(_, visible string) (string, error) { return loader.output(visible, true), nil }
+		planLaunchCollect(&in)
+		plan, planErr := planLaunch(req, in)
+		if planErr != nil || plan == nil || plan.Refusal != nil {
+			t.Fatalf("plan failed: %+v", planErr)
+		}
+		if req.MixedVendorVulkan || req.GPUsFlag != "1,2" || !strings.HasPrefix(plan.EnvPrefix, "GGML_VK_VISIBLE_DEVICES=") {
+			t.Fatalf("not the #248 selection: mode %v gpus %s env %s", req.MixedVendorVulkan, req.GPUsFlag, plan.EnvPrefix)
+		}
+		ledger := plan.Strategy.ResourceLedger
+		if ledger == nil || len(ledger.Devices) != 2 {
+			t.Fatalf("want two ledger rows, got %+v", ledger)
+		}
+		roles := map[string]bool{}
+		for _, d := range ledger.Devices {
+			roles[d.Role] = true
+		}
+		if !roles["unused"] {
+			t.Fatalf("want one card unused, roles %v", roles)
+		}
+		text := strings.Join(optimizationSummaryLinesFor("dry-run", plan.Strategy, true, planDeviceLabeler(req, plan.Backend)), "\n")
+		if strings.Count(text, "] Vulkan0 ") != 1 || strings.Count(text, "] Vulkan1 ") != 1 || strings.Contains(text, "CUDA") {
+			t.Fatalf("rows must name Vulkan0 and Vulkan1 once each:\n%s", text)
+		}
+	})
 }
