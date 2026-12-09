@@ -144,6 +144,21 @@ type CalibrationDecision struct {
 	FinalistConfidence     string                `json:"finalist_estimate_confidence,omitempty"`
 	ExploredBoundary       *OptimizationBoundary `json:"explored_boundary,omitempty"`
 	MeasuredAt             string                `json:"measured_at"`
+	// The measured finalist's own numbers and the baseline's own estimate.
+	// When the baseline wins, the Winner* fields repeat the baseline, so
+	// without these a record cannot say by how much the finalist lost, nor
+	// compare the predicted gain (baseline cost / finalist cost) with the
+	// measured one. Informational only: no reuse, eligibility or scoring path
+	// reads them, so like ModelBasename they need no schema bump. Old
+	// decisions without them load and are reused unchanged; zero means the
+	// finalist was not measured or the estimate was unknown.
+	FinalistArgvHash      string  `json:"finalist_argv_hash,omitempty"`
+	FinalistTPS           float64 `json:"finalist_tps,omitempty"`
+	FinalistPromptTPS     float64 `json:"finalist_prompt_tps,omitempty"`
+	FinalistTurnTimeS     float64 `json:"finalist_turn_time_s,omitempty"`
+	FinalistTurnMaxS      float64 `json:"finalist_turn_max_s,omitempty"`
+	FinalistScore         float64 `json:"finalist_score,omitempty"`
+	BaselineEstimatedCost float64 `json:"baseline_estimated_agent_cost,omitempty"`
 }
 
 // CalibrationPath returns the cache file for one calibration scope.

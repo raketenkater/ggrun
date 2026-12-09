@@ -1648,11 +1648,13 @@ func annotateOptimizationDecision(decision *placement.CalibrationDecision, candi
 		decision.FinalistEstimatedCost = cost
 	}
 	decision.FinalistConfidence = finalist.Estimate.Confidence
+	decision.BaselineEstimatedCost = finiteOrZero(candidates[0].Estimate.AgentCost)
 	decision.FinalistOutcome = "unavailable"
 	for _, measured := range measurements {
 		if measured.Name != finalist.Name {
 			continue
 		}
+		recordFinalistMeasurement(decision, measured)
 		if decision.Winner == finalist.Name {
 			decision.FinalistOutcome = "promoted"
 		} else {
@@ -1660,6 +1662,33 @@ func annotateOptimizationDecision(decision *placement.CalibrationDecision, candi
 		}
 		return
 	}
+}
+
+// recordFinalistMeasurement keeps the measured finalist's own numbers beside
+// the decision, with the same derivations as the Winner* fields, so a
+// baseline-won record still says by how much the finalist lost. It reads
+// only the measurement and never changes which candidate won.
+func recordFinalistMeasurement(decision *placement.CalibrationDecision, measured calibrationMeasurement) {
+	if len(measured.Args) > 0 {
+		decision.FinalistArgvHash = argvHash(measured.Args)
+	}
+	if measured.Result == nil {
+		return
+	}
+	decision.FinalistTPS = finiteOrZero(measured.Result.GenTPS)
+	decision.FinalistPromptTPS = finiteOrZero(measured.Result.PromptTPS)
+	decision.FinalistTurnTimeS = finiteOrZero(calibrationTurnTime(measured.Result))
+	decision.FinalistTurnMaxS = finiteOrZero(calibrationWorstWorkloadTime(measured.Result))
+	decision.FinalistScore = finiteOrZero(measured.Score)
+}
+
+// finiteOrZero drops a value JSON cannot encode: one +Inf or NaN makes the
+// whole decision unsavable, and the next identical launch repeats the search.
+func finiteOrZero(v float64) float64 {
+	if math.IsInf(v, 0) || math.IsNaN(v) {
+		return 0
+	}
+	return v
 }
 
 func prioritizeCalibrationFinalist(candidates []placement.CalibrationCandidate, finalist placement.CalibrationCandidate) []placement.CalibrationCandidate {
