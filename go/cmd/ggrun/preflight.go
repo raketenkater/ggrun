@@ -1371,7 +1371,9 @@ func embeddedMTPPreflightReservationRows(adm *admissionRows, model *placement.Mo
 // free VRAM. The only extra terms are measured per-device CUDA context overhead
 // and measured runtime graph growth for the exact runtime signature. Missing
 // entries mean unknown and contribute 0; there are no percentage reserves or
-// static fallback margins hidden in this calculation. Device rows are matched
+// static fallback margins hidden in this calculation (the mixed-vendor mode's
+// per-card margin is explicit, printed policy: it replaces the overhead in
+// the map and is printed as margin=). Device rows are matched
 // to GPUs by CUDA index == detect index, both PCI-ordered under
 // CUDA_DEVICE_ORDER=PCI_BUS_ID.
 func cudaDeviceIndex(name string) (int, bool) {
@@ -1412,11 +1414,17 @@ func preflightWorstDeficitRows(rows *admissionRows, devs []preflightDevice, gpus
 			// re-deriving it by hand. That cost three wrong attributions on
 			// 2026-09-15 (see PLANOVER), including one that blamed compute buffers
 			// the probe cache then showed scale linearly.
+			// The mixed-vendor mode's margin is charged in the overhead's
+			// place and printed under its own name.
+			overheadLabel := "overhead"
+			if rows.chargesMargin() {
+				overheadLabel = "margin"
+			}
 			summary = append(summary, fmt.Sprintf(
-				"%s %d/%d MiB (fit=%d [model=%d context=%d compute=%d unaccounted=%d] overhead=%d runtime=%d)",
+				"%s %d/%d MiB (fit=%d [model=%d context=%d compute=%d unaccounted=%d] %s=%d runtime=%d)",
 				d.Name, need, free, fitMB,
 				d.ModelMB, d.ContextMB, d.ComputeMB, d.UnaccountedMB,
-				overheadMB, runtimeMB))
+				overheadLabel, overheadMB, runtimeMB))
 			if deficit := need - free; deficit > worstDeficit {
 				worstDev, worstDeficit = idx, deficit
 			}
@@ -1581,6 +1589,7 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 		var rowsErr error
 		rows, rowsErr = buildAdmissionRows(be, caps, inventory, cfg.BaselineServing)
 		if rowsErr == nil {
+			rows.marginMB = mixedAdmissionMarginMB(req)
 			// Each oracle run prints rows for the devices its own argv
 			// selects (a server --device, the companion's --device), so each
 			// run is checked against its argv before the merged rows are

@@ -1040,3 +1040,53 @@ func TestGatedPreflightLeavesACUDADeviceSelectionAlone(t *testing.T) {
 		t.Fatalf("the CUDA row was not admitted as today: %+v", off)
 	}
 }
+
+// The mixed-vendor mode charges each card its per-card margin in place of
+// the unmeasured overhead when that is larger: a plan that leaves the
+// overhead free but not the margin is refused like any other deficit, and
+// the line names the margin as what was charged. Outside the mode the charge
+// and the line are unchanged.
+func TestMixedModeAdmissionChargesPerCardMargin(t *testing.T) {
+	gpus := []detect.GPU{{Index: 0}, {Index: 1}}
+	devs := []preflightDevice{{Name: "Vulkan0", ModelMB: 8000, ComputeMB: 500}, {Name: "Vulkan1", ModelMB: 1000}}
+	two := &vendorSelection{Mixed: true, Devices: []vendorDevice{{Row: "Vulkan0"}, {Row: "Vulkan1"}}}
+	admit := func(req *launchRequest) (int, int, string) {
+		rows := &admissionRows{prefix: "Vulkan", devices: []admissionDevice{
+			{Row: "Vulkan0", View: 0, FreeOK: true, FreeMB: 10000},
+			{Row: "Vulkan1", View: 1, FreeOK: true, FreeMB: 10000},
+		}, marginMB: mixedAdmissionMarginMB(req)}
+		return preflightWorstDeficitRows(rows, devs, gpus, rows.overheadByGPU(t.TempDir(), gpus), nil)
+	}
+	// Not the mode (the experimental AMD path): 8500 + 1024 fits in 10000.
+	if dev, deficit, summary := admit(&launchRequest{}); dev != -1 || deficit != 0 ||
+		!strings.Contains(summary, "Vulkan0 9524/10000 MiB") || !strings.Contains(summary, "overhead=1024") || strings.Contains(summary, "margin=") {
+		t.Fatalf("without the mode: dev %d deficit %d %s", dev, deficit, summary)
+	}
+	// The mode's default: 8500 + 2048 does not fit.
+	mode := &launchRequest{MixedVendorVulkan: true, vendorSelection: two}
+	if dev, deficit, summary := admit(mode); dev != 0 || deficit != 548 ||
+		!strings.Contains(summary, "Vulkan0 10548/10000 MiB") || !strings.Contains(summary, "margin=2048") || strings.Contains(summary, "overhead=") {
+		t.Fatalf("mode default: dev %d deficit %d %s", dev, deficit, summary)
+	}
+	// --vram-headroom is a total; each selected card is charged an equal share,
+	// never less than the unmeasured overhead (an explicit 0 included).
+	for _, c := range []struct {
+		totalMB, deficit int
+		want             string
+	}{
+		{6000, 1500, "margin=3000"},
+		{3000, 0, "margin=1500"},
+		{1000, 0, "overhead=1024"},
+		{0, 0, "overhead=1024"},
+	} {
+		req := &launchRequest{MixedVendorVulkan: true, vendorSelection: two, VRAMHeadroomMB: c.totalMB, vramHeadroomSet: true}
+		if _, deficit, summary := admit(req); deficit != c.deficit || !strings.Contains(summary, c.want) {
+			t.Fatalf("--vram-headroom %d: deficit %d %s", c.totalMB, deficit, summary)
+		}
+	}
+	// The CUDA path (no rows) never sees the margin.
+	var cuda *admissionRows
+	if cuda.chargesMargin() {
+		t.Fatal("nil rows charge a margin")
+	}
+}
