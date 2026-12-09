@@ -1104,6 +1104,13 @@ func preflightArgs(serverArgs []string) []string {
 	return out
 }
 
+// fitPreflightArgs is the argv runFitPreflight gives the oracle (without the
+// binary), so the gated admission reads the oracle's device selection from
+// the same argv the oracle receives.
+func fitPreflightArgs(fitBin string, serverArgs []string) []string {
+	return server.LoadModeArgs(append([]string{fitBin}, preflightArgs(serverArgs[1:])...))[1:]
+}
+
 // runFitPreflight executes the no-alloc accounting and parses the per-device
 // rows. serverArgs are the real launch args (binary path at index 0).
 // runFitPreflight returns the measured per-device rows and the backend's own
@@ -1114,7 +1121,7 @@ func preflightArgs(serverArgs []string) []string {
 // carrying --swa-full cost 6364 MiB of context instead of 871 MiB — 5.5 GiB of
 // the main GPU spent on a feature the model silently ignored.
 func runFitPreflight(fitBin string, serverArgs []string) ([]preflightDevice, string, error) {
-	args := server.LoadModeArgs(append([]string{fitBin}, preflightArgs(serverArgs[1:])...))[1:]
+	args := fitPreflightArgs(fitBin, serverArgs)
 	cmd := exec.Command(fitBin, args...)
 	// Same device numbering contract as the real server launch (server.go):
 	// placement indices are PCI-ordered, CUDA's default order is fastest-first.
@@ -1544,13 +1551,17 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 	}
 	devs := targetDevs
 	companionRejected := false
+	var draftDevs []preflightDevice
+	var draftArgs []string
 	if !allocationProbe {
-		if draftArgs := draftPreflightServerArgs(strategy); len(draftArgs) > 0 {
-			draftDevs, _, draftErr := runFitPreflight(fitBin, draftArgs)
+		if args := draftPreflightServerArgs(strategy); len(args) > 0 {
+			var draftErr error
+			draftDevs, _, draftErr = runFitPreflight(fitBin, args)
 			if draftErr != nil {
 				fmt.Fprintf(os.Stderr, "[launch] companion rejected by selected backend; disabling speculation: %v\n", draftErr)
 				companionRejected = true
 			} else {
+				draftArgs = args
 				devs = mergePreflightDevices(targetDevs, draftDevs)
 			}
 		}
@@ -1560,7 +1571,17 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 		var rowsErr error
 		rows, rowsErr = buildAdmissionRows(be, caps, inventory, cfg.BaselineServing)
 		if rowsErr == nil {
-			rowsErr = rows.checkRows(devs)
+			// Each oracle run prints rows for the devices its own argv
+			// selects (a server --device, the companion's --device), so each
+			// run is checked against its argv before the merged rows are
+			// charged; a device no run selects is not charged.
+			sels := []oracleDevices{oracleDeviceSelection(fitPreflightArgs(fitBin, serverArgs), os.Environ())}
+			rowsErr = rows.checkSelectedRows(targetDevs, sels[0])
+			if rowsErr == nil && draftArgs != nil {
+				sels = append(sels, oracleDeviceSelection(fitPreflightArgs(fitBin, draftArgs), os.Environ()))
+				rowsErr = rows.checkSelectedRows(draftDevs, sels[1])
+			}
+			rows.useSelected(sels...)
 		}
 		if rowsErr != nil {
 			outcome.Err = admissionUnknown(rowsErr)

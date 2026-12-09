@@ -697,3 +697,280 @@ func TestGatedPreflightRefusesTensorSplit(t *testing.T) {
 		t.Errorf("CUDA launch with -sm tensor changed: %+v", out)
 	}
 }
+
+// The device selection the oracle argv makes, read as llama.cpp reads it:
+// both spellings, a comma list, the last occurrence winning, "none" only as
+// the sole entry, the argv over LLAMA_ARG_DEVICE.
+func TestOracleDeviceSelection(t *testing.T) {
+	all := oracleDevices{all: true}
+	for _, c := range []struct {
+		name    string
+		argv    []string
+		environ []string
+		want    oracleDevices
+	}{
+		{"no flag", []string{"-m", "m.gguf", "-ngl", "999"}, nil, all},
+		{"--device", []string{"-m", "m.gguf", "--device", "Vulkan0"}, nil, oracleDevices{names: []string{"Vulkan0"}}},
+		{"-dev list", []string{"-dev", "Vulkan0,Vulkan1", "-m", "m.gguf"}, nil, oracleDevices{names: []string{"Vulkan0", "Vulkan1"}}},
+		{"last wins across spellings", []string{"--device", "Vulkan0,Vulkan1", "-dev", "Vulkan1"}, nil, oracleDevices{names: []string{"Vulkan1"}}},
+		{"none", []string{"--device", "none"}, nil, oracleDevices{}},
+		{"none in a list is a name", []string{"--device", "none,Vulkan0"}, nil, oracleDevices{names: []string{"none", "Vulkan0"}}},
+		{"trailing flag without value", []string{"-m", "m.gguf", "--device"}, nil, all},
+		{"environment", []string{"-m", "m.gguf"}, []string{"PATH=/bin", "LLAMA_ARG_DEVICE=Vulkan1"}, oracleDevices{names: []string{"Vulkan1"}}},
+		{"argv over environment", []string{"--device", "Vulkan0"}, []string{"LLAMA_ARG_DEVICE=Vulkan1"}, oracleDevices{names: []string{"Vulkan0"}}},
+	} {
+		if got := oracleDeviceSelection(c.argv, c.environ); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+	// The selection is read from the argv the oracle receives: an inline
+	// --device=X of the server argv reaches it split, other flags dropped.
+	args := fitPreflightArgs("/x/llama-fit-params", []string{"/x/llama-server", "-m", "m.gguf", "--device=Vulkan1", "--port", "8080"})
+	if got := oracleDeviceSelection(args, nil); !reflect.DeepEqual(got, oracleDevices{names: []string{"Vulkan1"}}) {
+		t.Fatalf("oracle argv %q selects %+v", args, got)
+	}
+	if !(oracleDevices{names: []string{"vulkan0"}}).selects("Vulkan0") {
+		t.Fatal("device names match case-insensitively, as ggml_backend_dev_by_name does")
+	}
+}
+
+// Under an argv that selects devices, the rows required are those of the
+// selected mapped devices; an excluded device must print no memory; a named
+// device still needs exactly one row; no selection requires every device.
+func TestAdmissionRowsFollowTheOracleDeviceSelection(t *testing.T) {
+	rows := &admissionRows{prefix: "Vulkan", devices: []admissionDevice{
+		{Row: "Vulkan0", View: 0, FreeOK: true, FreeMB: 30000},
+		{Row: "Vulkan1", View: 1, FreeOK: true, FreeMB: 30000},
+	}}
+	only0 := oracleDevices{names: []string{"Vulkan0"}}
+	v0 := preflightDevice{Name: "Vulkan0", ModelMB: 20470, ContextMB: 2785, ComputeMB: 1634}
+	host := preflightDevice{Name: "Host", ModelMB: 600}
+	for name, devs := range map[string][]preflightDevice{
+		"excluded device absent":         {v0},
+		"excluded device absent, Host":   {v0, host},
+		"excluded device with empty row": {v0, {Name: "Vulkan1"}, host},
+	} {
+		if err := rows.checkSelectedRows(devs, only0); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, c := range map[string]struct {
+		devs []preflightDevice
+		sel  oracleDevices
+		want string
+	}{
+		"nonzero row for the excluded device": {[]preflightDevice{v0, {Name: "Vulkan1", ComputeMB: 1}}, only0, "which its argv does not select"},
+		"two rows for the excluded device":    {[]preflightDevice{v0, {Name: "Vulkan1"}, {Name: "Vulkan1"}}, only0, "which its argv does not select"},
+		"named device missing":                {[]preflightDevice{host}, only0, "printed 0 rows for Vulkan0"},
+		"named device twice":                  {[]preflightDevice{v0, v0}, only0, "printed 2 rows for Vulkan0"},
+		"second named device missing":         {[]preflightDevice{v0}, oracleDevices{names: []string{"Vulkan0", "Vulkan1"}}, "printed 0 rows for Vulkan1"},
+		"no --device: every device":           {[]preflightDevice{v0, host}, oracleDevices{all: true}, "printed 0 rows for Vulkan1"},
+		"named device outside the map":        {[]preflightDevice{v0}, oracleDevices{names: []string{"Vulkan0", "Vulkan3"}}, `selects device "Vulkan3"`},
+		"foreign nonzero row":                 {[]preflightDevice{v0, {Name: "CUDA0", ModelMB: 1}}, only0, "device map does not contain"},
+		"none, memory on a card":              {[]preflightDevice{{Name: "Vulkan0", ModelMB: 1}, host}, oracleDevices{}, "which its argv does not select"},
+	} {
+		if err := rows.checkSelectedRows(c.devs, c.sel); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err %v, want %q", name, err, c.want)
+		}
+	}
+	if err := rows.checkSelectedRows([]preflightDevice{host}, oracleDevices{}); err != nil {
+		t.Fatalf("--device none, Host only: %v", err)
+	}
+	// The measured launch: the oracle argv names Vulkan0 only and prints
+	// only its row. checkRows (every device) refuses it, as it did.
+	if err := rows.checkRows([]preflightDevice{v0}); err == nil || !strings.Contains(err.Error(), "printed 0 rows for Vulkan1") {
+		t.Fatalf("checkRows still requires every device: %v", err)
+	}
+
+	// An unselected device is never charged: no index, no memory check, no
+	// MTP terms, and it is named so in the summary.
+	rows.devices[1].FreeOK, rows.devices[1].Reasons = false, []string{"sysfs not read"}
+	rows.useSelected(only0)
+	if _, ok := rows.index("Vulkan1"); ok {
+		t.Fatal("an unselected device resolved to a GPU")
+	}
+	if v, ok := rows.index("Vulkan0"); !ok || v != 0 {
+		t.Fatalf("Vulkan0 -> %d %v", v, ok)
+	}
+	if err := rows.checkMemory([]preflightDevice{v0, {Name: "Vulkan1"}}); err != nil {
+		t.Fatalf("unknown free memory of an unselected device refused: %v", err)
+	}
+	if !strings.Contains(rows.summary(), "not selected by --device") {
+		t.Fatalf("summary %q", rows.summary())
+	}
+	// The companion's --device selects its card too; no selection is every
+	// device.
+	rows.useSelected(only0, oracleDevices{names: []string{"Vulkan1"}})
+	if _, ok := rows.index("Vulkan1"); !ok {
+		t.Fatal("a device the companion selects is not used")
+	}
+	rows.useSelected(only0, oracleDevices{all: true})
+	if len(rows.unused) != 0 {
+		t.Fatalf("unused %v under a selection of every device", rows.unused)
+	}
+	if err := rows.checkMemory([]preflightDevice{v0, {Name: "Vulkan1"}}); err == nil {
+		t.Fatal("a used device with unknown free memory was not refused")
+	}
+
+	var cuda *admissionRows
+	if err := cuda.checkSelectedRows(nil, only0); err != nil {
+		t.Fatalf("today's path checks nothing: %v", err)
+	}
+	cuda.useSelected(only0)
+	if idx, ok := cuda.index("CUDA1"); !ok || idx != 1 {
+		t.Fatalf("CUDA mapping changed: %d %v", idx, ok)
+	}
+}
+
+const synthAMD2 = "0000:0d:00.0"
+
+// fakeAMDGPUSysfsCards writes amdgpu's memory files for several cards under
+// one fixture root: pci -> {total bytes, used bytes, runtime status}.
+func fakeAMDGPUSysfsCards(t *testing.T, cards map[string][3]string) {
+	t.Helper()
+	root := t.TempDir()
+	for pci, c := range cards {
+		dir := filepath.Join(root, "sys", "bus", "pci", "devices", pci)
+		if err := os.MkdirAll(filepath.Join(dir, "power"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, value := range map[string]string{"mem_info_vram_total": c[0], "mem_info_vram_used": c[1], "power/runtime_status": c[2]} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(value+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	saved := amdgpuSysfsRoot
+	amdgpuSysfsRoot = root
+	t.Cleanup(func() { amdgpuSysfsRoot = saved })
+}
+
+func mib(n int) string { return strconv.FormatInt(int64(n)*testMiB, 10) }
+
+// twoAMDPreflight runs preflightPlacement on two AMD cards beside an NVIDIA
+// card with a fit tool that logs its argv and prints oracle when the argv
+// selects Vulkan1 alone as companionOracle, else oracle.
+func twoAMDPreflight(t *testing.T, listing, oracle, companionOracle string, caps *detect.Capabilities, strategy *placement.Strategy, extra ...string) (preflightOutcome, string) {
+	t.Helper()
+	be := gatedPreflightFixture(t, listing, oracle)
+	log := filepath.Join(t.TempDir(), "fit-argv.log")
+	fit := "#!/bin/sh\necho \"$*\" >> '" + log + "'\n" +
+		"case \" $* \" in *' --device Vulkan1 '*) printf '" + companionOracle + "' ;; *) printf '" + oracle + "' ;; esac\n"
+	if err := os.WriteFile(filepath.Join(filepath.Dir(be.Path), "llama-fit-params"), []byte(fit), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inv := append(synthInventory(true), detect.PCIDisplay{Address: synthAMD2, Vendor: "amd", Driver: "amdgpu"})
+	gatedHostFixture(t, inv, true)
+	model := &placement.ModelProfile{Path: filepath.Join(t.TempDir(), "m.gguf"), NumLayers: 41}
+	args := append([]string{be.Path, "-m", model.Path, "-ngl", "999"}, extra...)
+	out := preflightPlacement(&launchRequest{}, be, &configForPreflight{CacheDir: t.TempDir()}, caps, model, strategy, args)
+	data, _ := os.ReadFile(log)
+	return out, string(data)
+}
+
+// The measured two-card launch that uses one card: ggrun plans the model on
+// Vulkan0 and passes --device Vulkan0; the oracle prints only Vulkan0's row.
+// It is admitted; the unused card is neither charged nor admits anything.
+func TestGatedPreflightAdmitsAnUnusedSelectedCard(t *testing.T) {
+	const measured = `Vulkan0 20470 2785 1634\n`
+	twins := "Available devices:\n" +
+		"  Vulkan0: AMD Test GPU 32G (RADV) (32768 MiB, 32768 MiB free)\n" +
+		"  Vulkan1: AMD Test GPU 32G (RADV) (32768 MiB, 32768 MiB free)\n"
+	twinCaps := &detect.Capabilities{GPUs: []detect.GPU{admissionAMD32(0), admissionAMD32(1)}}
+	twinCaps.GPUs[1].PCIBusID = synthAMD2
+	fakeAMDGPUSysfsCards(t, map[string][3]string{
+		synthAMD:  {mib(synthAMDT), mib(10), "active"},
+		synthAMD2: {mib(synthAMDT), mib(10), "active"},
+	})
+	listing := strings.ReplaceAll(twins, "\n", `\n`)
+
+	out, argv := twoAMDPreflight(t, listing, measured, measured, twinCaps, plainPlan(), "--device", "Vulkan0")
+	if out.Err != nil || out.DoesNotFit || out.Device != -1 {
+		t.Fatalf("one card used of two selected: %+v", out)
+	}
+	if !strings.Contains(argv, "--device Vulkan0") {
+		t.Fatalf("the oracle did not receive the launch's --device: %q", argv)
+	}
+	// The same rows from an argv without --device (every device) refuse.
+	out, _ = twoAMDPreflight(t, listing, measured, measured, twinCaps, plainPlan())
+	if out.Err == nil || !strings.Contains(out.Err.Error(), "printed 0 rows for Vulkan1") {
+		t.Fatalf("no --device, one row: %+v", out)
+	}
+	// Memory on the card the argv excludes refuses.
+	out, _ = twoAMDPreflight(t, listing, measured+`Vulkan1 100 0 0\n`, measured, twinCaps, plainPlan(), "--device", "Vulkan0")
+	var unknown *admissionUnknownError
+	if out.Err == nil || !strings.Contains(out.Err.Error(), "which its argv does not select") || !errors.As(out.Err, &unknown) {
+		t.Fatalf("memory on the excluded card: %+v", out)
+	}
+
+	// Distinguishable cards: the excluded one is nearly full, then of
+	// unknown free memory; an empty row for it is not charged either way.
+	small := admissionAMD32(1)
+	small.Name, small.VRAMTotalMB, small.PCIBusID = "AMD Test GPU 16G (RADV)", 16384, synthAMD2
+	mixed := &detect.Capabilities{GPUs: []detect.GPU{admissionAMD32(0), small}}
+	mixedListing := `Available devices:\n  Vulkan0: AMD Test GPU 32G (RADV) (32768 MiB, 32768 MiB free)\n  Vulkan1: AMD Test GPU 16G (RADV) (16384 MiB, 16384 MiB free)\n`
+	for _, status := range []string{"active", "suspended"} {
+		fakeAMDGPUSysfsCards(t, map[string][3]string{
+			synthAMD:  {mib(synthAMDT), mib(10), "active"},
+			synthAMD2: {mib(16384), mib(16000), status},
+		})
+		out, _ = twoAMDPreflight(t, mixedListing, measured+`Vulkan1 0 0 0\n`, measured, mixed, plainPlan(), "--device", "Vulkan0")
+		if out.Err != nil || out.DoesNotFit {
+			t.Errorf("excluded card %s with 384 MiB free: %+v", status, out)
+		}
+	}
+	// A short Vulkan0 is not rescued by the empty Vulkan1: the deficit is
+	// Vulkan0's own.
+	fakeAMDGPUSysfsCards(t, map[string][3]string{
+		synthAMD:  {mib(synthAMDT), mib(20000), "active"},
+		synthAMD2: {mib(16384), mib(10), "active"},
+	})
+	out, _ = twoAMDPreflight(t, mixedListing, measured, measured, mixed, plainPlan(), "--device", "Vulkan0")
+	want := 20470 + 2785 + 1634 + placement.UnmeasuredCUDAOverheadMB - (synthAMDT - 20000)
+	if out.Err != nil || !out.DoesNotFit || out.Device != 0 || out.DeficitMB != want {
+		t.Fatalf("short Vulkan0 beside an empty Vulkan1: %+v, want a %d MiB deficit on GPU 0", out, want)
+	}
+
+	// The companion on the card the target excludes: each run is checked
+	// against its own --device, and the companion's card is charged.
+	fakeAMDGPUSysfsCards(t, map[string][3]string{
+		synthAMD:  {mib(synthAMDT), mib(10), "active"},
+		synthAMD2: {mib(16384), mib(16000), "active"},
+	})
+	draft := plainPlan()
+	draft.BackendTag = "vulkan"
+	draft.Draft = &placement.DraftConfig{Type: placement.DraftModel, Path: filepath.Join(t.TempDir(), "d.gguf"), DraftGPU: 1}
+	out, argv = twoAMDPreflight(t, mixedListing, measured, `Vulkan1 900 100 50\n`, mixed, draft, "--device", "Vulkan0")
+	want = 900 + 100 + 50 + placement.UnmeasuredCUDAOverheadMB - (16384 - 16000)
+	if out.Err != nil || !out.DoesNotFit || out.Device != 1 || out.DeficitMB != want || !strings.Contains(argv, "--device Vulkan1") {
+		t.Fatalf("companion on the excluded card: %+v (argv %q), want a %d MiB deficit on GPU 1", out, argv, want)
+	}
+	// A companion run that misses its own card's row refuses.
+	out, _ = twoAMDPreflight(t, mixedListing, measured, `Host 100 0 0\n`, mixed, draft, "--device", "Vulkan0")
+	if out.Err == nil || !strings.Contains(out.Err.Error(), "printed 0 rows for Vulkan1") {
+		t.Fatalf("companion without its row: %+v", out)
+	}
+}
+
+// A CUDA launch that selects one of two cards is today's admission with the
+// opt-in on: the oracle's single row is matched by name, nothing is listed.
+func TestGatedPreflightLeavesACUDADeviceSelectionAlone(t *testing.T) {
+	be := gatedPreflightFixture(t, `Available devices:\n  CUDA0: NVIDIA Test GPU 24G (24576 MiB, 21576 MiB free)\n`, `CUDA0 16000 1200 400\nHost 600 0 100\n`)
+	be.Tag, be.Dialect = "llama", "llama"
+	caps := synthTwoNVIDIA()
+	model := &placement.ModelProfile{Path: filepath.Join(t.TempDir(), "m.gguf"), NumLayers: 65}
+	run := func(optIn bool) (preflightOutcome, int, int) {
+		reads := gatedHostFixture(t, synthInventory(true), optIn)
+		before := devicelist.StartedListings()
+		out := preflightPlacement(&launchRequest{}, be, &configForPreflight{CacheDir: t.TempDir()}, caps, model, plainPlan(), []string{be.Path, "-m", model.Path, "--device", "CUDA0"})
+		return out, devicelist.StartedListings() - before, *reads
+	}
+	off, _, _ := run(false)
+	on, listings, reads := run(true)
+	if !reflect.DeepEqual(on, off) || listings != 0 || reads != 0 {
+		t.Fatalf("CUDA admission changed with the opt-in:\n%+v\n%+v (listings %d, reads %d)", on, off, listings, reads)
+	}
+	if off.DoesNotFit || off.Device != -1 || off.Err != nil {
+		t.Fatalf("the CUDA row was not admitted as today: %+v", off)
+	}
+}

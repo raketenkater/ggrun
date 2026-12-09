@@ -191,9 +191,14 @@ type admissionDevice struct {
 type admissionRows struct {
 	prefix  string
 	devices []admissionDevice // in ordinal order, which is view order
+	// unused holds the rows of mapped devices that no oracle argv of the
+	// attempt selects (useSelected): they stay in the map (order check,
+	// indistinguishable cards) but are never charged or admitted against.
+	unused map[string]bool
 }
 
-func (r *admissionRows) device(name string) (admissionDevice, bool) {
+// mapped finds a device of the map, selected by the argv or not.
+func (r *admissionRows) mapped(name string) (admissionDevice, bool) {
 	if r == nil {
 		return admissionDevice{}, false
 	}
@@ -203,6 +208,94 @@ func (r *admissionRows) device(name string) (admissionDevice, bool) {
 		}
 	}
 	return admissionDevice{}, false
+}
+
+// device finds a mapped device the launch uses: one an oracle argv selects.
+func (r *admissionRows) device(name string) (admissionDevice, bool) {
+	d, ok := r.mapped(name)
+	if !ok || r.unused[name] {
+		return admissionDevice{}, false
+	}
+	return d, true
+}
+
+// oracleDevices is the device list one oracle argv selects, read as
+// llama.cpp's parser reads it (common/arg.cpp): -dev or --device, the last
+// occurrence winning, over LLAMA_ARG_DEVICE in the environment; a comma list
+// of names matched case-insensitively (ggml_backend_dev_by_name); "none" as
+// the sole entry selects no device. Without either, every device.
+type oracleDevices struct {
+	all   bool
+	names []string
+}
+
+// oracleDeviceSelection reads the selection from the argv the oracle
+// receives (fitPreflightArgs: --device=X already split) and the environment
+// it inherits.
+func oracleDeviceSelection(argv, environ []string) oracleDevices {
+	value, set := "", false
+	for _, kv := range environ {
+		if key, val, ok := strings.Cut(kv, "="); ok && key == "LLAMA_ARG_DEVICE" {
+			value, set = val, true
+		}
+	}
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == "-dev" || argv[i] == "--device" {
+			value, set = argv[i+1], true
+			i++
+		}
+	}
+	switch {
+	case !set:
+		return oracleDevices{all: true}
+	case value == "none":
+		return oracleDevices{}
+	}
+	return oracleDevices{names: strings.Split(value, ",")}
+}
+
+func (s oracleDevices) selects(row string) bool {
+	if s.all {
+		return true
+	}
+	for _, name := range s.names {
+		if strings.EqualFold(name, row) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s oracleDevices) String() string {
+	switch {
+	case s.all:
+		return "every device"
+	case len(s.names) == 0:
+		return "--device none"
+	}
+	return "--device " + strings.Join(s.names, ",")
+}
+
+// useSelected marks the mapped devices that none of the attempt's oracle
+// argvs selects as unused: they get no model, KV or compute, so they are not
+// charged and their free memory admits nothing.
+func (r *admissionRows) useSelected(sels ...oracleDevices) {
+	if r == nil {
+		return
+	}
+	r.unused = nil
+	for _, m := range r.devices {
+		selected := false
+		for _, s := range sels {
+			selected = selected || s.selects(m.Row)
+		}
+		if !selected {
+			if r.unused == nil {
+				r.unused = map[string]bool{}
+			}
+			r.unused[m.Row] = true
+		}
+	}
 }
 
 // index is the view index an oracle row names.
@@ -243,30 +336,53 @@ func (r *admissionRows) overheadByGPU(cacheDir string, gpus []detect.GPU) map[in
 	return out
 }
 
-// checkRows requires the oracle's rows to match the map: one row for every
-// mapped device (0/0/0 is fine, absence is not: a missing row would compare
-// nothing and admit, as "fits ()" did), and no nonzero row that names no
-// device of the map (an empty one is an idle device and is ignored).
+// checkRows requires the rows of an oracle run whose argv selects every
+// device to match the map (checkSelectedRows).
 func (r *admissionRows) checkRows(devs []preflightDevice) error {
+	return r.checkSelectedRows(devs, oracleDevices{all: true})
+}
+
+// checkSelectedRows requires one oracle run's rows to match the map under
+// the device selection of that run's argv: one row for every mapped device
+// the argv selects (0/0/0 is fine, absence is not: a missing row would
+// compare nothing and admit, as "fits ()" did); no nonzero row, and at most
+// one row, for a mapped device it excludes (the oracle prints none for it);
+// every device it names in the map; and no nonzero row that names no device
+// of the map (an empty one is an idle device and is ignored).
+func (r *admissionRows) checkSelectedRows(devs []preflightDevice, sel oracleDevices) error {
 	if r == nil {
 		return nil
 	}
 	for _, m := range r.devices {
-		n := 0
+		n, nonzero := 0, false
 		for _, d := range devs {
 			if d.Name == m.Row {
 				n++
+				nonzero = nonzero || d.TotalMB() != 0
 			}
 		}
-		if n != 1 {
-			return fmt.Errorf("the memory oracle printed %d rows for %s (GPU %d), want exactly one (map: %s); refusing", n, m.Row, m.View, r.describe())
+		if sel.selects(m.Row) {
+			if n != 1 {
+				return fmt.Errorf("the memory oracle printed %d rows for %s (GPU %d), want exactly one (map: %s; oracle argv: %s); refusing", n, m.Row, m.View, r.describe(), sel)
+			}
+		} else if n > 1 || nonzero {
+			return fmt.Errorf("the memory oracle printed memory on %s (GPU %d), which its argv does not select (map: %s; oracle argv: %s); refusing", m.Row, m.View, r.describe(), sel)
+		}
+	}
+	for _, name := range sel.names {
+		known := false
+		for _, m := range r.devices {
+			known = known || strings.EqualFold(name, m.Row)
+		}
+		if !known {
+			return fmt.Errorf("the memory oracle argv selects device %q that this launch's device map does not contain (map: %s); refusing", name, r.describe())
 		}
 	}
 	for _, d := range devs {
 		if d.Name == "Host" || d.TotalMB() == 0 {
 			continue
 		}
-		if _, ok := r.device(d.Name); !ok {
+		if _, ok := r.mapped(d.Name); !ok {
 			return fmt.Errorf("the memory oracle printed device row %s that this launch's device map does not contain (map: %s); refusing", d.Name, r.describe())
 		}
 	}
@@ -314,7 +430,11 @@ func (r *admissionRows) summary() string {
 			free = fmt.Sprintf("free %d MiB", d.FreeMB)
 		}
 		readings := append(append([]string(nil), d.Sources...), d.Reasons...)
-		parts = append(parts, fmt.Sprintf("%s = GPU %d (%s, %s): %s [%s]", d.Row, d.View, d.Name, pci, free, strings.Join(readings, "; ")))
+		unused := ""
+		if r.unused[d.Row] {
+			unused = ", not selected by --device: not charged"
+		}
+		parts = append(parts, fmt.Sprintf("%s = GPU %d (%s, %s%s): %s [%s]", d.Row, d.View, d.Name, pci, unused, free, strings.Join(readings, "; ")))
 	}
 	return strings.Join(parts, ", ")
 }
