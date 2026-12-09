@@ -20,6 +20,8 @@
 
 ### Fixed
 
+- The installed-Claude-Code contract tests find the Auto review marker in
+  Claude Code 2.1.339 and later, which store it as UTF-16LE.
 - Claude Code: an effort level the model's chat template rejects (for example
   `xhigh`) is sent as the nearest level it supports instead of failing with
   HTTP 400; the default effort follows the served model.

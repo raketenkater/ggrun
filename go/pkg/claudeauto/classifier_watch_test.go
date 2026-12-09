@@ -56,7 +56,7 @@ func TestClassifierWatchQuietWhenReviewsArriveOrNotAuto(t *testing.T) {
 }
 
 // Contract with the installed Claude Code: its binary still carries the
-// marker IsClassifierRequest looks for. Skipped where Claude Code is absent
+// marker IsClassifierRequest looks for, in either string encoding. Skipped where Claude Code is absent
 // (CI); run on a machine with the tested version before qualifying it.
 func TestInstalledClaudeCarriesTheClassifierMarker(t *testing.T) {
 	path, err := exec.LookPath("claude")
@@ -71,7 +71,7 @@ func TestInstalledClaudeCarriesTheClassifierMarker(t *testing.T) {
 		t.Skip(err)
 	}
 	version, _ := exec.Command(path, "--version").Output()
-	if !bytes.Contains(data, []byte(ClassifierMarker)) {
+	if !binaryCarries(data, ClassifierMarker) {
 		t.Fatalf("Claude Code %s no longer contains the classifier marker %q; Auto reviews would be routed as main-model work", strings.TrimSpace(string(version)), ClassifierMarker)
 	}
 	t.Logf("marker present in Claude Code %s", strings.TrimSpace(string(version)))
