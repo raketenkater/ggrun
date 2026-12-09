@@ -217,6 +217,21 @@ func argsLazySparseLookup(be *backendInfo, serverArgs []string) bool {
 	return mode == "on"
 }
 
+// lazyLoadRanges are the lookup-table ranges a start's backend maps lazily
+// and does not read at load, so load progress leaves them out: only when this
+// argv turns a reviewed lazy loader on (argsLazySparseLookup), never under the
+// layer policy, whose loader reads the tables like any weight.
+func lazyLoadRanges(be *backendInfo, serverArgs []string, model *placement.ModelProfile) []server.ShardRange {
+	if model == nil || len(model.SparseLookupRanges) == 0 || !argsLazySparseLookup(be, serverArgs) {
+		return nil
+	}
+	out := make([]server.ShardRange, len(model.SparseLookupRanges))
+	for i, r := range model.SparseLookupRanges {
+		out[i] = server.ShardRange{Shard: r.Shard, Offset: r.Offset, Bytes: r.Bytes}
+	}
+	return out
+}
+
 // applyNativeLazyMode folds a passthrough lazy-read choice into the request.
 // ggrun re-emits the flag from the plan, so the token is consumed: "on" and
 // "off" are explicit constraints, "auto" leaves the choice to placement.

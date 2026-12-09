@@ -793,7 +793,7 @@ func runGuardedAllocationPreflight(req *launchRequest, be *backendInfo, cfg *con
 	}
 	// The probe reads the weights, so it spends one of the admission's loads and
 	// may not outlive the admission's deadline.
-	timeout, budgetErr := cfg.Work.beginLoad(allocationProbeTimeout(model))
+	timeout, budgetErr := cfg.Work.beginLoad(cfg.Work.probeTimeout(model))
 	if budgetErr != nil {
 		cfg.Work.record(launchWorkRecord{Kind: "budget-refusal", Model: modelBasename(model), Backend: backendIdentity(be),
 			ArgvHash: argvHash(serverArgs), EvidenceKey: key, Outcome: "refused", Reason: budgetErr.Error()})
@@ -807,6 +807,7 @@ func runGuardedAllocationPreflight(req *launchRequest, be *backendInfo, cfg *con
 	// probe and launch from ever diverging.
 	limit := cfg.Work.loadLimit(timeout)
 	probeTimeout, probeOpts := allocationProbeStartOptions(limit, backendStartOptions(req, caps, be, envOverrides, args), os.Stderr)
+	probeOpts.LazyRanges = lazyLoadRanges(be, args, model)
 	p, startErr := server.StartWithTimeoutToOptions(args, port, probeTimeout, io.Discard, io.Discard, probeOpts)
 	cfg.Work.endLoad(timeout, time.Since(probeStarted))
 	logData := ""

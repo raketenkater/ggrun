@@ -365,8 +365,8 @@ func configHealthTimeout(cfg *config.Config) time.Duration {
 }
 
 // autoStartupTimeout is a model's size-scaled startup ceiling. An ordinary
-// start uses it as its no-progress window: the start fails only when no load
-// signal grew for this long (admissionWork.loadLimit). Optimizer challengers
+// start's no-progress window starts from it (startLoadWindow): the start
+// fails only when no load signal grew for that long. Optimizer challengers
 // and restorations keep it as a hard total, and the calibration budget prices
 // unobserved loads at it.
 func autoStartupTimeout(model *placement.ModelProfile) time.Duration {
@@ -4612,6 +4612,7 @@ func hostReclaimCeilingMB(req *launchRequest, caps *detect.Capabilities) int {
 func startLaunchProcess(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, serverArgs []string, limit loadLimit) (*server.Process, error) {
 	ensureAMDComputeProfile(req, os.Stderr) // planned and admitted: the first production start
 	timeout, startOpts := limit.startOptions(backendStartOptions(req, caps, be, hostExpertPinningEnv(be, serverArgs), serverArgs))
+	startOpts.LazyRanges = lazyLoadRanges(be, serverArgs, model)
 	if req.ClaudeCode {
 		// In Claude Code mode ggrun hands the terminal to the `claude` client, so
 		// the backend's ongoing per-request logs must go to a file instead of
@@ -5226,7 +5227,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 	if cfg != nil {
 		cacheDir = cfg.CacheDir
 	}
-	work := newAdmissionWork(phase, timeout, autoStartupTimeout(model), maxLoads, cacheDir, nil)
+	work := newAdmissionWork(phase, timeout, admissionLoadCeiling(phase, model), maxLoads, cacheDir, nil)
 	work.healthTimeout = configHealthTimeout(cfg)
 	// A refusal is cheap only when this admission read no weights. The class of
 	// the final error cannot say that: a memory deficit or compatibility verdict
@@ -7502,7 +7503,7 @@ func cmdLaunch(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	if warning := longModelLoadWarningLimit(model, autoStartupTimeout(model), configHealthTimeout(cfg)); warning != "" {
+	if warning := longModelLoadWarningLimit(model, startLoadWindow(model), configHealthTimeout(cfg)); warning != "" {
 		fmt.Fprintln(os.Stderr, warning)
 	}
 
@@ -7602,7 +7603,7 @@ func cmdLaunch(args []string) {
 				fmt.Fprintf(os.Stderr, "[launch] could not re-plan: %v\n", relaunchErr)
 			}
 		}
-		p, strategy, serverArgs, claudeAuto, err = retryStartWithAdvisor(req, cfg, model, be, caps, strategy, err, restartAdmissionWindow(model), launchRecovery)
+		p, strategy, serverArgs, claudeAuto, err = retryStartWithAdvisor(req, cfg, model, be, caps, strategy, err, relaunchAdmissionWindow(model), launchRecovery)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error starting server: %v\n", err)
 			os.Exit(1)
@@ -8058,7 +8059,7 @@ func cmdLaunch(args []string) {
 			os.Exit(1)
 		}
 		fmt.Printf("[launch] %s\n", displayCommand(nextArgs))
-		newP, newStrategy, newArgs, err := startLaunchWithCUDAOOMRecoveryState(req, cfg, model, nextStrategy, be, caps, nextArgs, restartAdmissionWindow(model), launchRecovery)
+		newP, newStrategy, newArgs, err := startLaunchWithCUDAOOMRecoveryState(req, cfg, model, nextStrategy, be, caps, nextArgs, relaunchAdmissionWindow(model), launchRecovery)
 		if err != nil {
 			claudeAuto.stop()
 			fmt.Fprintf(os.Stderr, "[launch] relaunch after runtime OOM failed: %v\n", err)
