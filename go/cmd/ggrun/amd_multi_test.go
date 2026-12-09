@@ -505,3 +505,39 @@ func TestAMDSelectionTwinProofRejectsFreeAboveTotal(t *testing.T) {
 		t.Fatalf("free above total: %v, planned %+v, want the fuller twin's 20000", err, caps)
 	}
 }
+
+// Twins of one device id and total whose Vulkan names and listed totals
+// differ (another vBIOS names the card "AMD Radeon Graphics", and a card with
+// a partial CPU-visible window lists the sum of its two device-local heaps)
+// beside an NVIDIA card: still twins, paired in PCI order, charged at the
+// fullest twin until the proof listing shows each one's own use.
+func TestAMDSelectionPairsTwinsOfDifferentVulkanNames(t *testing.T) {
+	selectorsOn(t)
+	for _, tc := range []struct {
+		used         []int
+		wantPlanned1 int
+	}{
+		{[]int{900, 20}, 900}, // uses within the tolerance: unproven, fullest charged
+		{[]int{3300, 20}, 20}, // distinct uses: the proof listing gives each its own
+	} {
+		root := fakeMI50Sysfs(t, 2, true, tc.used...)
+		loader := mi50Loader(2, true, tc.used...)
+		loader.devices[3].name, loader.devices[3].totalMB = "AMD Radeon Graphics (RADV VEGA20)", 32768
+		req := &launchRequest{GPUsFlag: "amd:1"}
+		if _, err := resolveGPUSelectors(req, synthTwoNVIDIA(), sysfsDisplays(t, root, nil)); err != nil {
+			t.Fatal(err)
+		}
+		var calls []string
+		caps, _, err := applyVendorSelection(req, vulkanTestBackend(), synthTwoNVIDIA(), vendorVulkanListers(loader, &calls))
+		if err != nil {
+			t.Fatalf("uses %v: %v", tc.used, err)
+		}
+		d := req.vendorSelection.Devices[0]
+		if d.Display.Address != mi50Address(1) || d.Name != "AMD Radeon Graphics (RADV VEGA20)" || len(d.Twins) != 2 {
+			t.Fatalf("uses %v: amd:1 paired with %s %q, %d twins", tc.used, d.Display.Address, d.Name, len(d.Twins))
+		}
+		if got := caps.GPUs[len(caps.GPUs)-1].VRAMUsedMB; got != tc.wantPlanned1 {
+			t.Fatalf("uses %v: planned use %d MiB, want %d", tc.used, got, tc.wantPlanned1)
+		}
+	}
+}
