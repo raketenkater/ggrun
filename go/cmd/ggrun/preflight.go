@@ -1417,7 +1417,7 @@ func preflightWorstDeficitRows(rows *admissionRows, devs []preflightDevice, gpus
 			// The mixed-vendor mode's margin is charged in the overhead's
 			// place and printed under its own name.
 			overheadLabel := "overhead"
-			if rows.chargesMargin() {
+			if rows.chargesMargin(idx) {
 				overheadLabel = "margin"
 			}
 			summary = append(summary, fmt.Sprintf(
@@ -1589,7 +1589,7 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 		var rowsErr error
 		rows, rowsErr = buildAdmissionRows(be, caps, inventory, cfg.BaselineServing)
 		if rowsErr == nil {
-			rows.marginMB = mixedAdmissionMarginMB(req)
+			rows.marginByGPU = mixedAdmissionMarginsMB(req, caps)
 			// Each oracle run prints rows for the devices its own argv
 			// selects (a server --device, the companion's --device), so each
 			// run is checked against its argv before the merged rows are

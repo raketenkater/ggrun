@@ -195,15 +195,15 @@ type admissionRows struct {
 	// attempt selects (useSelected): they stay in the map (order check,
 	// indistinguishable cards) but are never charged or admitted against.
 	unused map[string]bool
-	// marginMB is the mixed-vendor mode's per-card VRAM margin
-	// (mixedAdmissionMarginMB); 0 outside the mode.
-	marginMB int
+	// marginByGPU is the mixed-vendor mode's VRAM margin per view GPU
+	// (mixedAdmissionMarginsMB); nil outside the mode.
+	marginByGPU map[int]int
 }
 
-// chargesMargin reports whether a card is charged the mode's margin instead
-// of the unmeasured overhead.
-func (r *admissionRows) chargesMargin() bool {
-	return r != nil && r.marginMB > placement.UnmeasuredCUDAOverheadMB
+// chargesMargin reports whether view GPU idx is charged the mode's margin
+// instead of the unmeasured overhead.
+func (r *admissionRows) chargesMargin(idx int) bool {
+	return r != nil && r.marginByGPU[idx] > placement.UnmeasuredCUDAOverheadMB
 }
 
 // mapped finds a device of the map, selected by the argv or not.
@@ -350,13 +350,9 @@ func (r *admissionRows) overheadByGPU(cacheDir string, gpus []detect.GPU) map[in
 	if r == nil {
 		return placement.PlanningCUDAOverheadByGPU(cacheDir, gpus)
 	}
-	charge := placement.UnmeasuredCUDAOverheadMB
-	if r.chargesMargin() {
-		charge = r.marginMB
-	}
 	out := map[int]int{}
 	for _, g := range gpus {
-		out[g.Index] = charge
+		out[g.Index] = max(placement.UnmeasuredCUDAOverheadMB, r.marginByGPU[g.Index])
 	}
 	return out
 }
