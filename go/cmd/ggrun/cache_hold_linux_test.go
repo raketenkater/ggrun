@@ -14,10 +14,12 @@ import (
 	"time"
 )
 
-// writeEngramGGUF writes a small deepseek41 GGUF whose blk.0.engram_embd
-// table is a sparse lookup range the parser reports. F32 tensors; offsets
-// are relative to the data start.
-func writeEngramGGUF(t *testing.T, path string) (tableStart, tableBytes, fileSize int64) {
+// writeEngramGGUF writes a small deepseek41 GGUF with two lookup tables:
+// blk.0.engram_embd, a sparse lookup range the parser reports, and
+// per_layer_token_embd, which the parser counts as a token embedding (the
+// layout of real DeepSeek-V4.1 exports). F32 tensors; offsets are relative to
+// the data start. It returns the tables' absolute [offset, bytes] pairs.
+func writeEngramGGUF(t *testing.T, path string) (tables [][2]int64, fileSize int64) {
 	t.Helper()
 	type tensor struct {
 		name   string
@@ -30,8 +32,9 @@ func writeEngramGGUF(t *testing.T, path string) (tableStart, tableBytes, fileSiz
 		{"blk.0.engram_embd.weight", 8192, 24576}, // 32768 bytes
 		{"blk.0.ffn_gate_exps.weight", 4096, 57344},
 		{"output.weight", 2048, 73728},
+		{"per_layer_token_embd.weight", 4096, 81920}, // 16384 bytes, to the end
 	}
-	dataSize := 73728 + 2048*4
+	dataSize := 81920 + 4096*4
 	const align = 32
 	buf := new(bytes.Buffer)
 	w := func(v any) { _ = binary.Write(buf, binary.LittleEndian, v) }
@@ -63,7 +66,7 @@ func writeEngramGGUF(t *testing.T, path string) (tableStart, tableBytes, fileSiz
 	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return int64(dataStart) + 24576, 32768, int64(buf.Len())
+	return [][2]int64{{int64(dataStart) + 24576, 32768}, {int64(dataStart) + 81920, 16384}}, int64(buf.Len())
 }
 
 func testCacheHoldEnv(t *testing.T, cacheDir string, memlock int64) cacheHoldEnv {
@@ -78,29 +81,32 @@ func testCacheHoldEnv(t *testing.T, cacheDir string, memlock int64) cacheHoldEnv
 	}
 }
 
-// The real parser's sparse ranges reach the plan: every byte of the file is
-// planned except the Engram table's pages.
-func TestCacheHoldPlanFromSyntheticGGUFSkipsEngramTable(t *testing.T) {
+// The real parser's sparse ranges and the tensor table's lookup tensors reach
+// the plan: every byte of the file is planned except the tables' pages.
+func TestCacheHoldPlanFromSyntheticGGUFSkipsLookupTables(t *testing.T) {
 	model := filepath.Join(t.TempDir(), "engram.gguf")
-	tStart, tBytes, size := writeEngramGGUF(t, model)
+	tables, size := writeEngramGGUF(t, model)
 	env := testCacheHoldEnv(t, t.TempDir(), math.MaxInt64)
 	plan, _, err := env.planCacheHold(model, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	tBytes := tables[0][1] + tables[1][1]
 	if plan.Sparse != tBytes {
-		t.Fatalf("sparse bytes %d, want %d", plan.Sparse, tBytes)
+		t.Fatalf("excluded bytes %d, want %d", plan.Sparse, tBytes)
 	}
 	page := int64(os.Getpagesize())
 	var planned int64
 	for _, r := range plan.Ranges {
-		if r.Offset < tStart+tBytes && r.Offset+r.Bytes > tStart {
-			t.Fatalf("range %+v overlaps the table [%d,%d)", r, tStart, tStart+tBytes)
+		for _, tb := range tables {
+			if r.Offset < tb[0]+tb[1] && r.Offset+r.Bytes > tb[0] {
+				t.Fatalf("range %+v overlaps the table [%d,%d)", r, tb[0], tb[0]+tb[1])
+			}
 		}
 		planned += r.Bytes
 	}
-	if planned != plan.Planned || planned < size-tBytes-2*page || planned > size-tBytes {
-		t.Fatalf("planned %d (sum %d) of %d-byte file with a %d-byte table", plan.Planned, planned, size, tBytes)
+	if planned != plan.Planned || planned < size-tBytes-3*page || planned > size-tBytes {
+		t.Fatalf("planned %d (sum %d) of %d-byte file with %d table bytes", plan.Planned, planned, size, tBytes)
 	}
 
 	// The memlock refusal happens before any helper starts.

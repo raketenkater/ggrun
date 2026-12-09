@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/raketenkater/ggrun/pkg/gguf"
 	modelstore "github.com/raketenkater/ggrun/pkg/models"
 	"golang.org/x/sys/unix"
 )
@@ -155,7 +156,11 @@ func (e cacheHoldEnv) planCacheHold(model string, requested int64) (*cacheHoldPl
 		}
 		sizes[i] = st.Size()
 	}
-	ranges, err := cacheHoldRanges(files, sizes, profile.SparseLookupRanges, profile.SparseLookupBytes, int64(os.Getpagesize()))
+	lookup, err := cacheHoldLookupRanges(files, gguf.ReadTensorRanges)
+	if err != nil {
+		return nil, "", err
+	}
+	ranges, excluded, err := cacheHoldRanges(files, sizes, profile.SparseLookupRanges, profile.SparseLookupBytes, lookup, int64(os.Getpagesize()))
 	if err != nil {
 		return nil, "", err
 	}
@@ -167,7 +172,7 @@ func (e cacheHoldEnv) planCacheHold(model string, requested int64) (*cacheHoldPl
 	if err != nil {
 		return nil, "", err
 	}
-	return &cacheHoldPlan{Model: key, Files: files, Sizes: sizes, Ranges: ranges, Planned: planned, Budget: budget, Sparse: profile.SparseLookupBytes}, why, nil
+	return &cacheHoldPlan{Model: key, Files: files, Sizes: sizes, Ranges: ranges, Planned: planned, Budget: budget, Sparse: excluded}, why, nil
 }
 
 func (e cacheHoldEnv) hold(args []string) error {
@@ -195,7 +200,7 @@ func (e cacheHoldEnv) hold(args []string) error {
 	}
 	fmt.Fprintf(e.out, "[cache] hold %s: %s in %d ranges of %d file(s)", plan.Model, cacheSize(plan.Planned), len(plan.Ranges), len(plan.Files))
 	if plan.Sparse > 0 {
-		fmt.Fprintf(e.out, "; sparse lookup tables (%s) stay unlocked", cacheSize(plan.Sparse))
+		fmt.Fprintf(e.out, "; lookup tables (%s) stay unlocked", cacheSize(plan.Sparse))
 	}
 	fmt.Fprintf(e.out, "; budget %s (%s)\n", cacheSize(plan.Budget), why)
 	fmt.Fprintln(e.out, cacheHoldLoadModeWarning)
@@ -376,7 +381,7 @@ func (e cacheHoldEnv) status() error {
 	fmt.Fprintf(e.out, "[cache] pid %d (since %s) holds %s\n", live.PID, live.Since, live.Model)
 	fmt.Fprintf(e.out, "[cache] %s: %s locked of %s planned (budget %s)", live.Phase, cacheSize(live.Locked), cacheSize(live.Planned), cacheSize(live.Budget))
 	if live.Sparse > 0 {
-		fmt.Fprintf(e.out, "; sparse lookup tables %s unlocked by design", cacheSize(live.Sparse))
+		fmt.Fprintf(e.out, "; lookup tables %s unlocked by design", cacheSize(live.Sparse))
 	}
 	fmt.Fprintln(e.out)
 	if live.Note != "" {

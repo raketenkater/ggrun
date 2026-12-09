@@ -7308,8 +7308,7 @@ func cmdLaunch(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	req.cacheHold = applyCacheHoldCredit(caps, cfg.CacheDir, req.ModelPath, cfg.ModelDir, procStartTime,
-		func(line string) { fmt.Fprintln(os.Stderr, line) })
+	req.cacheHold = applyCacheHoldCredit(caps, cfg.CacheDir, req.ModelPath, cfg.ModelDir, procStartTime)
 
 	be := resolveLaunchBackend(req, model, caps)
 	// Before any install, build or download offer: the mixed-vendor mode
@@ -7462,6 +7461,14 @@ func cmdLaunch(args []string) {
 				os.Exit(1)
 			}
 		}
+	}
+	// A cache hold's credit was all of its locked bytes; cut it to this plan's
+	// host-resident weights before anything else reads caps.
+	strategy, err = trimCacheHoldCredit(req.cacheHold, caps, model, strategy, func() (*placement.Strategy, error) { return computeStrategy(req) },
+		func(line string) { fmt.Fprintln(os.Stderr, line) })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, placementFailureReport("Error computing placement", req, err))
+		os.Exit(1)
 	}
 	// Proactive reviewer-drop gate: a dense model that fits fully on GPU with
 	// comfortable spare VRAM does not need a separate Auto reviewer — review

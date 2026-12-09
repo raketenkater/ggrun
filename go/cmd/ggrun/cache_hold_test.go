@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/raketenkater/ggrun/pkg/detect"
+	"github.com/raketenkater/ggrun/pkg/gguf"
 	"github.com/raketenkater/ggrun/pkg/placement"
 )
 
@@ -18,9 +19,9 @@ func TestCacheHoldRangesExcludeSparseTablesPageInward(t *testing.T) {
 	sizes := []int64{10000, 30000}
 	// The table starts and ends mid-page: the pages it touches stay unlocked.
 	sparse := []placement.SparseLookupRange{{Shard: "x-00002-of-00002.gguf", Offset: 5000, Bytes: 10000}}
-	got, err := cacheHoldRanges(files, sizes, sparse, 10000, 4096)
-	if err != nil {
-		t.Fatal(err)
+	got, excluded, err := cacheHoldRanges(files, sizes, sparse, 10000, nil, 4096)
+	if err != nil || excluded != 10000 {
+		t.Fatal(excluded, err)
 	}
 	want := []cacheHoldRange{
 		{Path: files[0], Offset: 0, Bytes: 10000}, // whole first shard, EOF not rounded
@@ -37,6 +38,32 @@ func TestCacheHoldRangesExcludeSparseTablesPageInward(t *testing.T) {
 	}
 }
 
+// Lookup tensors found by name are excluded beside the parser's ranges, and an
+// overlap between the two is excluded once.
+func TestCacheHoldRangesExcludeLookupTensorsByName(t *testing.T) {
+	files := []string{"/m/a.gguf", "/m/b.gguf"}
+	tables := map[string][]gguf.TensorRange{
+		"/m/a.gguf": {{Name: "token_embd.weight", Offset: 0, Bytes: 8192}, {Name: "blk.0.engram_embd.weight", Offset: 8192, Bytes: 8192}},
+		"/m/b.gguf": {{Name: "per_layer_token_embd.weight", Offset: 4096, Bytes: 16384}, {Name: "output.weight", Offset: 20480, Bytes: 4096}},
+	}
+	lookup, err := cacheHoldLookupRanges(files, func(f string) ([]gguf.TensorRange, error) { return tables[f], nil })
+	if err != nil || len(lookup) != 1 || lookup[0] != (placement.SparseLookupRange{Shard: "b.gguf", Offset: 4096, Bytes: 16384}) {
+		t.Fatalf("lookup %+v %v", lookup, err)
+	}
+	sparse := []placement.SparseLookupRange{{Shard: "a.gguf", Offset: 8192, Bytes: 8192}, {Shard: "b.gguf", Offset: 8192, Bytes: 4096}}
+	got, excluded, err := cacheHoldRanges(files, []int64{16384, 24576}, sparse, 12288, lookup, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []cacheHoldRange{{Path: "/m/a.gguf", Offset: 0, Bytes: 8192}, {Path: "/m/b.gguf", Offset: 0, Bytes: 4096}, {Path: "/m/b.gguf", Offset: 20480, Bytes: 4096}}
+	if !reflect.DeepEqual(got, want) || excluded != 8192+16384 {
+		t.Fatalf("ranges %+v excluded %d", got, excluded)
+	}
+	if _, err := cacheHoldLookupRanges(files, func(string) ([]gguf.TensorRange, error) { return nil, errors.New("bad table") }); err == nil {
+		t.Fatal("an unreadable tensor table must refuse the hold")
+	}
+}
+
 func TestCacheHoldRangesRefuseUnlocatedTables(t *testing.T) {
 	files, sizes := []string{"/m/a.gguf"}, []int64{1 << 20}
 	for name, tc := range map[string]struct {
@@ -47,10 +74,9 @@ func TestCacheHoldRangesRefuseUnlocatedTables(t *testing.T) {
 		"short sum":      {[]placement.SparseLookupRange{{Shard: "a.gguf", Offset: 0, Bytes: 100}}, 4096},
 		"unknown shard":  {[]placement.SparseLookupRange{{Shard: "b.gguf", Offset: 0, Bytes: 4096}}, 4096},
 		"past file end":  {[]placement.SparseLookupRange{{Shard: "a.gguf", Offset: 1<<20 - 10, Bytes: 4096}}, 4096},
-		"overlap":        {[]placement.SparseLookupRange{{Shard: "a.gguf", Offset: 0, Bytes: 4096}, {Shard: "a.gguf", Offset: 100, Bytes: 4096}}, 8192},
 		"negative bytes": {[]placement.SparseLookupRange{{Shard: "a.gguf", Offset: 0, Bytes: -1}}, -1},
 	} {
-		if got, err := cacheHoldRanges(files, sizes, tc.ranges, tc.bytes, 4096); err == nil {
+		if got, _, err := cacheHoldRanges(files, sizes, tc.ranges, tc.bytes, nil, 4096); err == nil {
 			t.Errorf("%s: want a refusal, got %+v", name, got)
 		}
 	}
@@ -164,10 +190,11 @@ func TestLiveCacheHoldRemovesStaleState(t *testing.T) {
 	}
 }
 
-// Invariant: a hold of the launched model never lowers the host RAM the plan
-// sees. MemAvailable drops by the locked bytes; the credit gives exactly those
-// back, only for that model's unchanged files, never past MemTotal.
-func TestApplyCacheHoldCreditOnlyForTheHeldModel(t *testing.T) {
+// Invariant: the hold credit is min(locked bytes of the exact held model, the
+// plan's host-resident weights). The first step credits all locked bytes, so
+// the first plan is the plan without the hold; the trim then cuts it to the
+// plan's host weights, so GPU-tensor pages stay counted as used.
+func TestCacheHoldCreditIsLockedCappedByHostWeights(t *testing.T) {
 	dir := t.TempDir()
 	model := filepath.Join(dir, "m.gguf")
 	other := filepath.Join(dir, "other.gguf")
@@ -176,7 +203,6 @@ func TestApplyCacheHoldCreditOnlyForTheHeldModel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const held = int64(3) << 30
 	starts := map[int]string{4242: "777"}
 	startTime := func(pid int) string { return starts[pid] }
 	writeState := func(st cacheHoldState) {
@@ -185,22 +211,67 @@ func TestApplyCacheHoldCreditOnlyForTheHeldModel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	live := cacheHoldState{PID: 4242, Start: "777", Model: model, Locked: held, Phase: "held", Files: []string{model}, Sizes: []int64{8192}}
+	// 3072 MiB held; MemAvailable without the hold would read 100000.
+	live := cacheHoldState{PID: 4242, Start: "777", Model: model, Locked: 3072 << 20, Phase: "held", Files: []string{model}, Sizes: []int64{8192}}
 	writeState(live)
-
 	const withoutHold = 100000
 	caps := &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 200000, FreeMB: withoutHold - 3072}}
-	var notes []string
-	note := func(s string) { notes = append(notes, s) }
-	ref := applyCacheHoldCredit(caps, dir, model, "", startTime, note)
-	if ref == nil || caps.RAM.FreeMB != withoutHold || len(notes) != 1 {
-		t.Fatalf("ref %v free %d notes %q", ref, caps.RAM.FreeMB, notes)
+	ref := applyCacheHoldCredit(caps, dir, model, "", startTime)
+	if ref == nil || caps.RAM.FreeMB != withoutHold {
+		t.Fatalf("first step: ref %v free %d", ref, caps.RAM.FreeMB)
 	}
 
+	// The hold is larger than the plan's host weights (1000 MiB of CPU
+	// experts): only the host weights are credited, and the plan is
+	// recomputed on the lowered reading.
+	plans := []*placement.Strategy{{Type: placement.MoEOffload, ReclaimableHostWeightsMB: 1000}}
+	computed := 0
+	compute := func() (*placement.Strategy, error) {
+		computed++
+		return &placement.Strategy{Type: placement.MoEOffload, ReclaimableHostWeightsMB: 1000}, nil
+	}
+	var notes []string
+	note := func(s string) { notes = append(notes, s) }
+	got, err := trimCacheHoldCredit(ref, caps, nil, plans[0], compute, note)
+	if err != nil || got == nil || computed != 1 {
+		t.Fatalf("trim: %v %v computed %d", got, err, computed)
+	}
+	if ref.creditedMB != 1000 || caps.RAM.FreeMB != withoutHold-3072+1000 {
+		t.Fatalf("credited %d free %d", ref.creditedMB, caps.RAM.FreeMB)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "keeps 3072 MiB") || !strings.Contains(notes[0], "credited 1000 MiB") {
+		t.Fatalf("launch line %q", notes)
+	}
+
+	// Host weights above the hold: the credit stays the locked bytes, no
+	// re-plan.
+	caps = &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 200000, FreeMB: withoutHold - 3072}}
+	ref = applyCacheHoldCredit(caps, dir, model, "", startTime)
+	computed = 0
+	if _, err := trimCacheHoldCredit(ref, caps, nil, &placement.Strategy{Type: placement.MoEOffload, ReclaimableHostWeightsMB: 5000}, compute, note); err != nil || computed != 0 || ref.creditedMB != 3072 || caps.RAM.FreeMB != withoutHold {
+		t.Fatalf("small hold: err %v computed %d credited %d free %d", err, computed, ref.creditedMB, caps.RAM.FreeMB)
+	}
+
+	// A plan with no host weights (all on GPUs) gets no credit at all.
+	caps = &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 200000, FreeMB: withoutHold - 3072}}
+	ref = applyCacheHoldCredit(caps, dir, model, "", startTime)
+	gpuOnly := func() (*placement.Strategy, error) { return &placement.Strategy{Type: placement.SingleGPU}, nil }
+	if _, err := trimCacheHoldCredit(ref, caps, nil, &placement.Strategy{Type: placement.SingleGPU}, gpuOnly, note); err != nil || ref.creditedMB != 0 || caps.RAM.FreeMB != withoutHold-3072 {
+		t.Fatalf("gpu plan: err %v credited %d free %d", err, ref.creditedMB, caps.RAM.FreeMB)
+	}
+
+	// A failed re-plan fails the launch.
+	caps = &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 200000, FreeMB: withoutHold - 3072}}
+	ref = applyCacheHoldCredit(caps, dir, model, "", startTime)
+	if _, err := trimCacheHoldCredit(ref, caps, nil, plans[0], func() (*placement.Strategy, error) { return nil, errors.New("no plan") }, note); err == nil {
+		t.Fatal("a failed re-plan must be returned")
+	}
+
+	// No credit for another model, a gone helper, a changed file or no state.
 	noCredit := func(name, path string) {
 		t.Helper()
 		caps := &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 200000, FreeMB: 5000}}
-		if ref := applyCacheHoldCredit(caps, dir, path, "", startTime, note); ref != nil || caps.RAM.FreeMB != 5000 {
+		if ref := applyCacheHoldCredit(caps, dir, path, "", startTime); ref != nil || caps.RAM.FreeMB != 5000 {
 			t.Fatalf("%s: ref %v free %d", name, ref, caps.RAM.FreeMB)
 		}
 	}
@@ -215,9 +286,10 @@ func TestApplyCacheHoldCreditOnlyForTheHeldModel(t *testing.T) {
 	noCredit("file changed", model)
 	noCredit("no state", filepath.Join(t.TempDir(), "m.gguf"))
 
+	// Never past MemTotal.
 	writeState(live)
 	caps = &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 2000, FreeMB: 1000}}
-	if ref := applyCacheHoldCredit(caps, dir, model, "", startTime, note); ref == nil || caps.RAM.FreeMB != 2000 {
+	if ref := applyCacheHoldCredit(caps, dir, model, "", startTime); ref == nil || caps.RAM.FreeMB != 2000 {
 		t.Fatalf("capped: ref %v free %d", ref, caps.RAM.FreeMB)
 	}
 	if _, err := os.Stat(cacheHoldStatePath(dir)); err != nil {
@@ -230,8 +302,27 @@ func TestApplyCacheHoldCreditOnlyForTheHeldModel(t *testing.T) {
 	locking.Locked, locking.Phase = 0, "locking"
 	writeState(locking)
 	caps = &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 200000, FreeMB: 5000}}
-	if ref := applyCacheHoldCredit(caps, dir, model, "", startTime, note); ref == nil || caps.RAM.FreeMB != 5000 || !strings.Contains(notes[len(notes)-1], "still locking") {
-		t.Fatalf("locking hold: ref %v free %d notes %q", ref, caps.RAM.FreeMB, notes)
+	ref = applyCacheHoldCredit(caps, dir, model, "", startTime)
+	if ref == nil || caps.RAM.FreeMB != 5000 {
+		t.Fatalf("locking hold: ref %v free %d", ref, caps.RAM.FreeMB)
+	}
+	notes = nil
+	if _, err := trimCacheHoldCredit(ref, caps, nil, plans[0], compute, note); err != nil || len(notes) != 1 || !strings.Contains(notes[0], "still locking") {
+		t.Fatalf("locking hold line: %v %q", err, notes)
+	}
+}
+
+// A CPU-only plan keeps every weight outside the lookup tables in host RAM.
+func TestPlanHostWeightsMB(t *testing.T) {
+	model := &placement.ModelProfile{SizeBytes: 5000 << 20, SparseLookupBytes: 1000 << 20}
+	if got := planHostWeightsMB(&placement.Strategy{Type: placement.CPUOnly}, model); got != 4000 {
+		t.Fatalf("cpu-only %d", got)
+	}
+	if got := planHostWeightsMB(&placement.Strategy{Type: placement.MoEOffload, ReclaimableHostWeightsMB: 700}, model); got != 700 {
+		t.Fatalf("moe offload %d", got)
+	}
+	if got := planHostWeightsMB(nil, model); got != 0 {
+		t.Fatalf("no plan %d", got)
 	}
 }
 
@@ -253,7 +344,7 @@ func TestCacheHoldAvailableMBFollowsTheHold(t *testing.T) {
 	if err := writeCacheHoldState(cacheHoldStatePath(dir), &st, false); err != nil {
 		t.Fatal(err)
 	}
-	ref := &cacheHoldRef{cacheDir: dir, modelPath: model, startTime: startTime}
+	ref := &cacheHoldRef{cacheDir: dir, modelPath: model, startTime: startTime, creditedMB: 250}
 	read := cacheHoldAvailableMB(func() int { return 900 }, ref, 0)
 	if got := read(); got != 1000 {
 		t.Fatalf("credited reading %d", got)
@@ -262,8 +353,8 @@ func TestCacheHoldAvailableMBFollowsTheHold(t *testing.T) {
 	if err := writeCacheHoldState(cacheHoldStatePath(dir), &st, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(); got != 1200 {
-		t.Fatalf("reading while locking %d", got)
+	if got := read(); got != 1150 {
+		t.Fatalf("reading while locking must stop at the settled credit: %d", got)
 	}
 	if err := os.Remove(cacheHoldStatePath(dir)); err != nil {
 		t.Fatal(err)

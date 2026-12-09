@@ -11,6 +11,7 @@ import (
 	"sort"
 
 	"github.com/raketenkater/ggrun/pkg/detect"
+	"github.com/raketenkater/ggrun/pkg/gguf"
 	modelstore "github.com/raketenkater/ggrun/pkg/models"
 	"github.com/raketenkater/ggrun/pkg/placement"
 	"github.com/raketenkater/ggrun/pkg/server"
@@ -91,14 +92,40 @@ func cacheHoldModelKey(path, modelDir string) string {
 	return filepath.Clean(p)
 }
 
-// cacheHoldRanges is every byte of the shard files except the sparse lookup
-// tables. Edges that touch a table are shrunk inward to page boundaries, so
-// no page that holds table bytes is ever locked (mlock rounds outward); the
-// cost is under two pages per table. The tables must be fully located:
-// without ranges that add up to the table bytes the plan would lock them.
-func cacheHoldRanges(files []string, sizes []int64, sparse []placement.SparseLookupRange, sparseBytes, pageSize int64) ([]cacheHoldRange, error) {
+// cacheHoldLookupTensors are token-indexed lookup tables a backend reads row
+// by row (per-layer and n-gram embeddings; DeepSeek-V4.1 exports carry their
+// Engram table under this name without the parser's adapter metadata). They
+// are never locked, whatever the parser classified.
+var cacheHoldLookupTensors = map[string]bool{"per_layer_token_embd.weight": true}
+
+// cacheHoldLookupRanges finds cacheHoldLookupTensors in each shard's tensor
+// table.
+func cacheHoldLookupRanges(files []string, read func(string) ([]gguf.TensorRange, error)) ([]placement.SparseLookupRange, error) {
+	var out []placement.SparseLookupRange
+	for _, f := range files {
+		ranges, err := read(f)
+		if err != nil {
+			return nil, fmt.Errorf("reading the tensor table of %s: %w", filepath.Base(f), err)
+		}
+		for _, r := range ranges {
+			if cacheHoldLookupTensors[r.Name] && r.Bytes > 0 {
+				out = append(out, placement.SparseLookupRange{Shard: filepath.Base(f), Offset: r.Offset, Bytes: r.Bytes})
+			}
+		}
+	}
+	return out, nil
+}
+
+// cacheHoldRanges is every byte of the shard files except the lookup tables:
+// the parser's sparse lookup ranges and the lookup tensors found by name.
+// Edges that touch a table are shrunk inward to page boundaries, so no page
+// that holds table bytes is ever locked (mlock rounds outward); the cost is
+// under two pages per table. The parser's tables must be fully located:
+// without ranges that add up to its table bytes the plan would lock them. It
+// also returns the excluded bytes (overlapping exclusions counted once).
+func cacheHoldRanges(files []string, sizes []int64, sparse []placement.SparseLookupRange, sparseBytes int64, lookup []placement.SparseLookupRange, pageSize int64) ([]cacheHoldRange, int64, error) {
 	if len(files) != len(sizes) {
-		return nil, fmt.Errorf("internal: %d files, %d sizes", len(files), len(sizes))
+		return nil, 0, fmt.Errorf("internal: %d files, %d sizes", len(files), len(sizes))
 	}
 	if pageSize <= 0 {
 		pageSize = 4096
@@ -108,22 +135,35 @@ func cacheHoldRanges(files []string, sizes []int64, sparse []placement.SparseLoo
 		byShard[filepath.Base(f)] = i
 	}
 	cuts := make([][]placement.SparseLookupRange, len(files))
-	var located int64
-	for _, r := range sparse {
+	add := func(r placement.SparseLookupRange) (int64, error) {
 		i, ok := byShard[r.Shard]
 		if !ok {
-			return nil, fmt.Errorf("sparse lookup table range names shard %q, which is not part of this model", r.Shard)
+			return 0, fmt.Errorf("lookup table range names shard %q, which is not part of this model", r.Shard)
 		}
 		if r.Offset < 0 || r.Bytes <= 0 || r.Offset > sizes[i]-r.Bytes {
-			return nil, fmt.Errorf("sparse lookup table range %s+%d (%d bytes) lies outside the %d-byte file", r.Shard, r.Offset, r.Bytes, sizes[i])
+			return 0, fmt.Errorf("lookup table range %s+%d (%d bytes) lies outside the %d-byte file", r.Shard, r.Offset, r.Bytes, sizes[i])
 		}
 		cuts[i] = append(cuts[i], r)
-		located += r.Bytes
+		return r.Bytes, nil
+	}
+	var located int64
+	for _, r := range sparse {
+		n, err := add(r)
+		if err != nil {
+			return nil, 0, err
+		}
+		located += n
 	}
 	if located != sparseBytes {
-		return nil, fmt.Errorf("the parser located %d of %d sparse lookup table bytes; refusing, since the rest could be locked (update ggrun so its GGUF parser reports the table ranges)", located, sparseBytes)
+		return nil, 0, fmt.Errorf("the parser located %d of %d sparse lookup table bytes; refusing, since the rest could be locked (update ggrun so its GGUF parser reports the table ranges)", located, sparseBytes)
+	}
+	for _, r := range lookup {
+		if _, err := add(r); err != nil {
+			return nil, 0, err
+		}
 	}
 	var out []cacheHoldRange
+	var excluded int64
 	for i, f := range files {
 		sort.Slice(cuts[i], func(a, b int) bool { return cuts[i][a].Offset < cuts[i][b].Offset })
 		cursor, cursorAtTable := int64(0), false
@@ -139,15 +179,21 @@ func cacheHoldRanges(files []string, sizes []int64, sparse []placement.SparseLoo
 			}
 		}
 		for _, c := range cuts[i] {
-			if c.Offset < cursor {
-				return nil, fmt.Errorf("sparse lookup table ranges overlap in %s at %d", c.Shard, c.Offset)
+			end := c.Offset + c.Bytes
+			if c.Offset < cursor { // overlaps the previous table: exclude the union
+				if end > cursor {
+					excluded += end - cursor
+					cursor = end
+				}
+				continue
 			}
 			emit(cursor, c.Offset, cursorAtTable, true)
-			cursor, cursorAtTable = c.Offset+c.Bytes, true
+			excluded += c.Bytes
+			cursor, cursorAtTable = end, true
 		}
 		emit(cursor, sizes[i], cursorAtTable, false)
 	}
-	return out, nil
+	return out, excluded, nil
 }
 
 // cacheHoldBudget caps the bytes to lock: the plan, RLIMIT_MEMLOCK minus
@@ -324,10 +370,12 @@ func heldCacheHold(cacheDir, modelPath, modelDir string, startTime func(int) str
 
 // cacheHoldRef is a launch's link to the hold of its model. Every use re-reads
 // the state file, so a hold that is still locking, or was released during the
-// launch, is credited with what it holds at that moment.
+// launch, counts with what it holds at that moment.
 type cacheHoldRef struct {
 	cacheDir, modelPath, modelDir string
 	startTime                     func(int) string
+	// creditedMB is what the launch's host RAM reading was raised by.
+	creditedMB int
 }
 
 // current is the hold now, or nil once it is gone.
@@ -338,41 +386,102 @@ func (r *cacheHoldRef) current() *cacheHoldState {
 	return heldCacheHold(r.cacheDir, r.modelPath, r.modelDir, r.startTime)
 }
 
-// creditMB is the hold's locked MiB, so that a MemAvailable reading of
-// availableMB plus the credit never exceeds totalMB (0 = unknown).
+// creditMB is the credit for a MemAvailable reading of availableMB taken now:
+// the hold's locked MiB, at most the launch's settled credit, and never so much
+// that the reading would pass totalMB (0 = unknown).
 func (r *cacheHoldRef) creditMB(availableMB, totalMB int) int {
 	st := r.current()
 	if st == nil {
 		return 0
 	}
-	credit := int(st.Locked >> 20)
+	credit := min(int(st.Locked>>20), r.creditedMB)
 	if totalMB > 0 {
-		credit = max(0, min(credit, totalMB-availableMB))
+		credit = min(credit, totalMB-availableMB)
 	}
-	return credit
+	return max(0, credit)
 }
 
-// applyCacheHoldCredit gives the planner back the host RAM a hold of the
-// launched model takes from MemAvailable. The kernel moves mlocked pages to
-// the unevictable list, so MemAvailable stops counting them, although the
-// server's own mapping shares exactly those pages: without the credit a hold
-// would shrink the plan or refuse it. Only this model's locked bytes are
-// credited, never past MemTotal. It returns the launch's link to the hold
-// (nil without one) and prints the launch's one info line.
-func applyCacheHoldCredit(caps *detect.Capabilities, cacheDir, modelPath, modelDir string, startTime func(int) string, note func(string)) *cacheHoldRef {
-	ref := &cacheHoldRef{cacheDir: cacheDir, modelPath: modelPath, modelDir: modelDir, startTime: startTime}
-	st := ref.current()
-	if st == nil || caps == nil {
+// applyCacheHoldCredit is the first step of the hold credit, before any plan
+// exists. Locked pages leave MemAvailable (the kernel moves them to the
+// unevictable list), although the server's own mapping shares those of them
+// the plan keeps in host RAM; without a credit a hold would shrink the plan or
+// refuse it. This step raises caps.RAM.FreeMB by all of this model's locked
+// bytes (never past MemTotal), so the first plan is the plan without the hold;
+// trimCacheHoldCredit then cuts the credit to that plan's host weights. It
+// returns the launch's link to the hold, nil without one, and prints nothing.
+func applyCacheHoldCredit(caps *detect.Capabilities, cacheDir, modelPath, modelDir string, startTime func(int) string) *cacheHoldRef {
+	ref := &cacheHoldRef{cacheDir: cacheDir, modelPath: modelPath, modelDir: modelDir, startTime: startTime, creditedMB: math.MaxInt}
+	if caps == nil || ref.current() == nil {
 		return nil
 	}
-	credit := ref.creditMB(caps.RAM.FreeMB, caps.RAM.TotalMB)
-	caps.RAM.FreeMB += credit
-	line := fmt.Sprintf("[cache] hold pid %d keeps %s of this model locked in RAM; host RAM available to the plan includes those %d MiB (see ggrun cache status)", st.PID, cacheSize(st.Locked), credit)
-	if st.Phase != "held" {
+	ref.creditedMB = ref.creditMB(caps.RAM.FreeMB, caps.RAM.TotalMB)
+	caps.RAM.FreeMB += ref.creditedMB
+	return ref
+}
+
+// planHostWeightsMB is the weight bytes a plan keeps in host RAM, from the
+// figures the planner already computes: every weight for a CPU-only plan, the
+// CPU-resident routed experts otherwise (0 where the planner derives none,
+// which only makes the credit smaller).
+func planHostWeightsMB(s *placement.Strategy, model *placement.ModelProfile) int {
+	if s == nil {
+		return 0
+	}
+	if s.Type == placement.CPUOnly && model != nil {
+		return int((model.SizeBytes - model.SparseLookupBytes) >> 20)
+	}
+	return max(0, s.ReclaimableHostWeightsMB)
+}
+
+// trimCacheHoldCredit is the second step, run on the launch's first plan. The
+// hold locks every weight outside the lookup tables, also those the plan
+// uploads to GPUs, whose pages a launch without a hold could reclaim. Only the
+// locked bytes the plan keeps in host RAM are shared with the server, so the
+// credit becomes min(locked, the plan's host weights) and the GPU-tensor
+// pages count as used. When that lowers the credit, caps is lowered by the
+// difference and the plan recomputed, until the credit is within the host
+// weights of the plan in use (three rounds at most; the last plan stands
+// with its own host weights as the credit). It prints the launch's one hold line.
+func trimCacheHoldCredit(ref *cacheHoldRef, caps *detect.Capabilities, model *placement.ModelProfile, strategy *placement.Strategy,
+	compute func() (*placement.Strategy, error), note func(string)) (*placement.Strategy, error) {
+	if ref == nil || caps == nil {
+		return strategy, nil
+	}
+	lower := func(to int) {
+		if to < ref.creditedMB {
+			caps.RAM.FreeMB -= ref.creditedMB - to
+			ref.creditedMB = to
+		}
+	}
+	for round := 0; ; round++ {
+		allowed := min(ref.creditedMB, planHostWeightsMB(strategy, model))
+		if allowed >= ref.creditedMB {
+			break
+		}
+		lower(allowed)
+		if round == 2 {
+			break
+		}
+		next, err := compute()
+		if err != nil {
+			return nil, err
+		}
+		strategy = next
+	}
+	lower(min(ref.creditedMB, planHostWeightsMB(strategy, model)))
+	st := ref.current()
+	heldMB := 0
+	phase := "released"
+	pid := 0
+	if st != nil {
+		heldMB, phase, pid = int(st.Locked>>20), st.Phase, st.PID
+	}
+	line := fmt.Sprintf("[cache] hold pid %d keeps %d MiB of this model locked (%s); credited %d MiB of it back to host RAM, the plan's host-resident weights (see ggrun cache status)", pid, heldMB, phase, ref.creditedMB)
+	if phase == "locking" {
 		line += "; the hold is still locking, so available RAM can keep falling during this launch"
 	}
 	note(line)
-	return ref
+	return strategy, nil
 }
 
 // cacheHoldAvailableMB is a MemAvailable reader with the hold's current

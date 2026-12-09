@@ -153,6 +153,12 @@ func ReadTypeHistogram(src io.Reader, fileSize int64) ([]TypeUsage, error) {
 
 // readProfileAndTypes is the one tensor-table walk behind both.
 func readProfileAndTypes(src io.Reader, fileSize int64) (QuantProfile, *typeAcc, error) {
+	return walkTensorTable(src, fileSize, nil)
+}
+
+// walkTensorTable is readProfileAndTypes that also hands visit (when not nil)
+// each tensor's name and absolute byte range in the file, in offset order.
+func walkTensorTable(src io.Reader, fileSize int64, visit func(name string, offset, span int64)) (QuantProfile, *typeAcc, error) {
 	p := QuantProfile{Version: QuantProfileVersion, FileType: -1, Shards: 1}
 	r := &countingReader{r: bufio.NewReaderSize(src, 1<<20)}
 	var buf [8]byte
@@ -314,6 +320,9 @@ func readProfileAndTypes(src io.Reader, fileSize int64) (QuantProfile, *typeAcc,
 			return p, nil, fmt.Errorf("tensor %q: %w", t.name, ErrTensorDataIncomplete)
 		}
 		span := end - t.offset
+		if visit != nil {
+			visit(t.name, int64(dataStart+t.offset), int64(span))
+		}
 		acc.addBytes(t.ttype, span)
 		if need, known := layoutBytes(t.ttype, t.elems); known {
 			if span < need {
@@ -406,4 +415,35 @@ func (c *HeaderCache) QuantProfile(path string) (QuantProfile, error) {
 		}
 		return p, nil
 	})
+}
+
+// TensorRange is one tensor's absolute byte range in a GGUF file: from its
+// data offset to the next tensor's (the last runs to the end of the file).
+type TensorRange struct {
+	Name   string
+	Offset int64
+	Bytes  int64
+}
+
+// ReadTensorRanges reads one GGUF file's tensor table and returns every
+// tensor's byte range. It fails on the same unusable offsets as
+// ReadQuantProfile, so a range is never a guess.
+func ReadTensorRanges(path string) ([]TensorRange, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	var out []TensorRange
+	_, _, err = walkTensorTable(f, st.Size(), func(name string, offset, span int64) {
+		out = append(out, TensorRange{Name: name, Offset: offset, Bytes: span})
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return out, nil
 }

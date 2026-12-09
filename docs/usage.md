@@ -298,15 +298,18 @@ ggrun cache release [model.gguf]               # stop the hold and unlock
 ```
 
 `hold` starts one detached helper that maps the model's shard files read-only
-and locks every byte a launch reads, shard by shard, except sparse lookup tables
-(such as DeepSeek-V4.1's Engram table), which the backend reads lazily. The
+and locks every byte a launch reads, shard by shard, except lookup tables
+(sparse lookup tables such as DeepSeek-V4.1's Engram table, and
+`per_layer_token_embd`), which the backend reads row by row. The
 budget is the smallest of the model's bytes, the memlock limit minus 1 GiB,
 MemTotal minus 32 GiB and `--budget-gib`; what does not fit is reported. A
 memlock limit too small to lock anything is refused: raise the memlock limit
 for your user first. The server's own mapping shares the locked pages, so
 launches need no extra flag. Locked pages leave the kernel's MemAvailable, so
-a launch (and a dry run) of the held model adds its locked bytes back to the
-host RAM it plans with and prints one line saying so. That holds only while the
+a launch (and a dry run) of the held model adds back the locked bytes it keeps
+in host RAM: the smaller of the locked bytes and the first plan's host-resident
+weights. Locked pages of weights the plan puts on GPUs stay counted as used.
+One launch line shows the held and the credited MiB. That holds only while the
 server maps the model: a start that would copy it (`--no-mmap`, `--load-mode
 none`, `mlock` or `dio`) is refused until the hold is released, and `hold`
 warns about this. One hold at a time: holding the same model again does nothing, and
