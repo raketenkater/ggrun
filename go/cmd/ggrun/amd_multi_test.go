@@ -541,3 +541,17 @@ func TestAMDSelectionPairsTwinsOfDifferentVulkanNames(t *testing.T) {
 		}
 	}
 }
+
+// Twins whose uses differ by less than twice the tolerance prove nothing: a
+// swapped listing could put each ordinal within the tolerance of both, and
+// the plan would charge a card at the emptier twin's use.
+func TestAMDSelectionTwinProofNeedsTwiceTheTolerance(t *testing.T) {
+	selectorsOn(t)
+	root := fakeMI50Sysfs(t, 2, false, 0, 1100)
+	loader := mi50Loader(2, false, 1000, 0) // swapped: ordinal 0 reads 1000, ordinal 1 reads 100
+	var calls []string
+	_, caps, err := resolveMI50Selection(t, root, "amd:0", 2, loader, &calls)
+	if err != nil || caps.GPUs[0].VRAMUsedMB != 1100 {
+		t.Fatalf("swapped listing within the tolerance: %v, planned %+v, want the fuller twin's 1100", err, caps)
+	}
+}

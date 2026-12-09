@@ -607,7 +607,9 @@ func vulkanTwinOrderProven(twins []detect.PCIDisplay, cands, listed, raw []liste
 	distinct := false
 	for i := range twins {
 		for j := range twins {
-			if d := twins[i].VRAMUsedMB - twins[j].VRAMUsedMB; d > twinUseToleranceMB {
+			// Above twice the tolerance, so no ordinal can sit within the
+			// tolerance of both twins: a swapped order cannot pass.
+			if d := twins[i].VRAMUsedMB - twins[j].VRAMUsedMB; d > 2*twinUseToleranceMB {
 				distinct = true
 			}
 		}
