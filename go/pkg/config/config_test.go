@@ -510,7 +510,8 @@ func TestClaudePenaltiesSettingRoundTripsAndValidates(t *testing.T) {
 func TestMixedVendorKeysDefaultOffAndRoundTrip(t *testing.T) {
 	cfg := Defaults()
 	if cfg.MixedVendorVulkan || cfg.MixedCards != "" || cfg.MixedFanService != "" || cfg.MixedRequireRAMOffline ||
-		cfg.MixedRAMOfflineFix != "" || cfg.MixedRAMWaiverFile != "" || cfg.MixedQueueHoldFile != "" || cfg.MixedPowerCapW != 0 {
+		cfg.MixedRAMOfflineFix != "" || cfg.MixedRAMWaiverFile != "" || cfg.MixedQueueHoldFile != "" || cfg.MixedPowerCapW != 0 ||
+		cfg.MixedJunctionStopC != 0 || cfg.MixedJunctionCritMarginC != 0 || cfg.MixedMemStopC != 0 {
 		t.Fatalf("mixed keys not off by default: %+v", cfg)
 	}
 	dir := t.TempDir()
@@ -523,6 +524,9 @@ MIXED_RAM_OFFLINE_FIX="sudo bash /opt/offline.sh"
 MIXED_RAM_WAIVER_FILE=/var/tmp/waiver
 MIXED_QUEUE_HOLD_FILE=/var/tmp/HOLD
 MIXED_POWER_CAP_W=150
+MIXED_JUNCTION_STOP_C=90
+MIXED_JUNCTION_CRIT_MARGIN_C=12
+MIXED_MEM_STOP_C=80
 `
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
@@ -531,7 +535,8 @@ MIXED_POWER_CAP_W=150
 		t.Fatal(err)
 	}
 	if !cfg.MixedVendorVulkan || cfg.MixedCards != "01:00.0,05:00.0" || cfg.MixedFanService != "case-fans" || !cfg.MixedRequireRAMOffline ||
-		cfg.MixedRAMOfflineFix != "sudo bash /opt/offline.sh" || cfg.MixedRAMWaiverFile != "/var/tmp/waiver" || cfg.MixedQueueHoldFile != "/var/tmp/HOLD" || cfg.MixedPowerCapW != 150 {
+		cfg.MixedRAMOfflineFix != "sudo bash /opt/offline.sh" || cfg.MixedRAMWaiverFile != "/var/tmp/waiver" || cfg.MixedQueueHoldFile != "/var/tmp/HOLD" || cfg.MixedPowerCapW != 150 ||
+		cfg.MixedJunctionStopC != 90 || cfg.MixedJunctionCritMarginC != 12 || cfg.MixedMemStopC != 80 {
 		t.Fatalf("loaded %+v", cfg)
 	}
 	if err := os.WriteFile(path, []byte("MIXED_POWER_CAP_W=-1\n"), 0o644); err != nil {
@@ -539,5 +544,11 @@ MIXED_POWER_CAP_W=150
 	}
 	if err := loadFile(path, Defaults()); err == nil {
 		t.Fatal("a negative power cap was accepted")
+	}
+	if err := os.WriteFile(path, []byte("MIXED_MEM_STOP_C=hot\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := loadFile(path, Defaults()); err == nil {
+		t.Fatal("a non-numeric memory stop was accepted")
 	}
 }

@@ -287,6 +287,9 @@ type mixedHostChecks struct {
 	QueueHold  string
 	MaxCapW    int
 	BusyMiB    int
+	// Thermal holds the watchdog's temperature stops: a card at or above one
+	// is refused at the start (its MaxCapW is unused; the cap is MaxCapW).
+	Thermal mixedThermalLimits
 }
 
 // mixedBusyMiB is the VRAM use above which a chosen AMD card counts as used
@@ -320,6 +323,8 @@ func mixedHostChecksFromConfig(cfg *config.Config) mixedHostChecks {
 		c.WaiverFile = strings.TrimSpace(cfg.MixedRAMWaiverFile)
 		c.QueueHold = strings.TrimSpace(cfg.MixedQueueHoldFile)
 		c.MaxCapW = cfg.MixedPowerCapW
+		c.Thermal = mixedThermalLimitsFromConfig(cfg)
+		c.Thermal.MaxCapW = 0
 	}
 	return c
 }
@@ -402,6 +407,12 @@ func (c mixedHostChecks) run(cards []string) error {
 				fix = "touch " + c.QueueHold + " (MIXED_QUEUE_HOLD_FILE) and wait for the queue's running job to end, or " + fix
 			}
 			return fmt.Errorf("refusing: %s already has %d MiB in use by another process; fix: %s; check with cat /sys/bus/pci/devices/%s/mem_info_vram_used", pci, mib, fix, pci)
+		}
+	}
+	if t := c.Thermal; t.temps() {
+		t.MaxCapW = 0 // checked above, with its fix
+		if _, err := mixedCheckCards(c.Root, cards, t); err != nil {
+			return fmt.Errorf("refusing: %v (MIXED_JUNCTION_STOP_C, MIXED_JUNCTION_CRIT_MARGIN_C, MIXED_MEM_STOP_C); fix: let the card cool down and check its fans", err)
 		}
 	}
 	return nil

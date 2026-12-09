@@ -63,6 +63,7 @@ func main() {
 
 	args := os.Args[1:]
 	runAMDProfileGuard(args)
+	runMixedWatchdog(args)
 	if dispatchCompat(args) {
 		return
 	}
@@ -650,7 +651,7 @@ func firstPositional(args []string) string {
 		if strings.HasPrefix(a, "-") {
 			// Must stay in sync with the value-taking flags in parseLaunchArgs.
 			switch a {
-			case "--gateway-host", "--gateway-port", "--gateway-url", "--gateway-token-file", "--model", "-m", "--port", "-port", "--ctx", "-ctx", "--ctx-size", "-c", "--kv", "-kv", "--kv-placement", "--kv-quality", "--gpus", "--host", "--server-bin", "--mixed-cards", "--mmproj", "--backend", "--rounds", "--ram-budget", "--ram-limit-percent", "--vram-headroom", "--ram-headroom", "--spec", "--parallel", "--claude-profile", "--lib-path", "--threads", "-t", "--cache-ram", "-cram", "--batch-size", "-b", "--ubatch-size", "-ub", "--support-expert", "--claude-penalties", "--inventory":
+			case "--gateway-host", "--gateway-port", "--gateway-url", "--gateway-token-file", "--model", "-m", "--port", "-port", "--ctx", "-ctx", "--ctx-size", "-c", "--kv", "-kv", "--kv-placement", "--kv-quality", "--gpus", "--host", "--server-bin", "--mixed-cards", "--mixed-tensor-split", "--mixed-expert-layers", "--mixed-split-mode", "--mixed-placement", "--mmproj", "--backend", "--rounds", "--ram-budget", "--ram-limit-percent", "--vram-headroom", "--ram-headroom", "--spec", "--parallel", "--claude-profile", "--lib-path", "--threads", "-t", "--cache-ram", "-cram", "--batch-size", "-b", "--ubatch-size", "-ub", "--support-expert", "--claude-penalties", "--inventory":
 				skip = true
 			}
 			continue
@@ -740,6 +741,14 @@ type launchRequest struct {
 	MixedVendorVulkan bool
 	MixedCards        string
 	mixedCardsSet     bool // --mixed-cards was given (not only the config key)
+	// The mode's placement flags (mixed_split.go): --mixed-tensor-split,
+	// --mixed-expert-layers, --mixed-split-mode, --mixed-placement. They are
+	// refused without the mode; mixedSplit is their prepared override.
+	MixedTensorSplit  string
+	MixedExpertLayers string
+	MixedSplitMode    string
+	MixedPlacement    string
+	mixedSplit        *mixedSplit
 	AppHome           string
 	Backend           string
 	BackendExplicit   bool
@@ -1426,6 +1435,21 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			}
 			// Naming the cards asks for the mode.
 			req.MixedCards, req.MixedVendorVulkan, req.mixedCardsSet = v, true, true
+		case "--mixed-tensor-split", "--mixed-expert-layers", "--mixed-split-mode", "--mixed-placement":
+			v, err := next()
+			if err != nil {
+				return nil, err
+			}
+			switch a {
+			case "--mixed-tensor-split":
+				req.MixedTensorSplit = v
+			case "--mixed-expert-layers":
+				req.MixedExpertLayers = v
+			case "--mixed-split-mode":
+				req.MixedSplitMode = v
+			default:
+				req.MixedPlacement = v
+			}
 		case "--backend":
 			v, err := next()
 			if err != nil {
@@ -1585,6 +1609,9 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 		// The off switch wins over the config key, the environment and
 		// --mixed-cards, for this one run.
 		req.MixedVendorVulkan, req.MixedCards = false, ""
+	}
+	if req.mixedSplitFlags().any() && !req.MixedVendorVulkan {
+		return nil, errMixedFlagsWithoutMode
 	}
 	if err := gpusFlagSyntaxError(req.GPUsFlag, req.MixedVendorVulkan); err != nil {
 		return nil, fmt.Errorf("--gpus: %w", err)
@@ -3455,7 +3482,9 @@ func buildLaunchServerArgs(req *launchRequest, cfg *config.Config, be *backendIn
 		fmt.Printf("[launch] normalized batch/ubatch %d/%d -> %d/%d (llama.cpp requires ubatch <= batch)\n",
 			oldBatch, oldUBatch, strategy.BatchSize, strategy.UBatchSize)
 	}
-	serverArgs := append([]string{be.Path}, strategy.Args(req.ModelPath, req.Port)...)
+	// The mixed mode's placement flags replace -ts, -ot and -sm here, so the
+	// server and the memory oracle (fitPreflightArgs) get the same argv.
+	serverArgs := append([]string{be.Path}, mixedArgsStrategy(req, strategy).Args(req.ModelPath, req.Port)...)
 	serverArgs = append(serverArgs, hy3CompatibilityArgs(req.ExtraArgs, model, be)...)
 	serverArgs = append(serverArgs, hy3TemplateArgs(req.ExtraArgs, be)...)
 	serverArgs = append(serverArgs, catalogTemplateArgs(req, cfg, model)...)
@@ -7326,6 +7355,14 @@ func cmdLaunch(args []string) {
 	planAMDComputeProfile(req, be, amdPCIDevicesRoot, cfg.CacheDir, os.Stderr)
 	applyMixedPolicy(req, func(line string) { fmt.Fprintf(os.Stderr, "[mixed] %s\n", line) })
 	if err := mixedLaunchChecks(req, be, model, mixedHostChecksFromConfig(cfg)); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	if err := prepareMixedSplit(req, model, caps, func(line string) { fmt.Fprintf(os.Stderr, "[mixed] %s\n", line) }); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	if err := installMixedGuard(req, mixedThermalLimitsFromConfig(cfg), filepath.Join(cfg.CacheDir, "mixed-watchdog")); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}

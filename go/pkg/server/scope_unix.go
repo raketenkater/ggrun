@@ -501,3 +501,7 @@ func checkMemoryMax(value string, wantMB int) error {
 }
 
 func scopeOptOutHintText() string { return scopeOptOutHint }
+
+// ScopeWatchScript is the ggrun-scope-watch wrapper text, for tests that
+// resolve the server behind it.
+func ScopeWatchScript() string { return scopedParentWatchScript }

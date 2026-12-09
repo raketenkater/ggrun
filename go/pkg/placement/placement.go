@@ -4740,6 +4740,10 @@ func buildOTString(layersPerGPU []int, gpus []detect.GPU, gpuOrder []int, backen
 
 const expertTensorPattern = `ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b)`
 
+// ExpertTensorPattern is the expert-tensor alternation of the planned -ot
+// rules, for callers that write expert-layer rules of their own.
+const ExpertTensorPattern = expertTensorPattern
+
 func buildOTStringFromStart(layersPerGPU []int, gpus []detect.GPU, gpuOrder []int, startLayer int, backendTag string) string {
 	var parts []string
 

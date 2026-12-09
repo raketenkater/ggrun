@@ -84,6 +84,14 @@ type Config struct {
 	MixedQueueHoldFile string `json:"mixed_queue_hold_file,omitempty"`
 	// MixedPowerCapW refuses an AMD card whose hwmon power cap is above it.
 	MixedPowerCapW int `json:"mixed_power_cap_w,omitempty"`
+	// Thermal limits of the mode's watchdog (0 = off). A card's junction stop
+	// is MixedJunctionStopC, lowered to its own critical junction temperature
+	// (hwmon temp2_crit) minus MixedJunctionCritMarginC when that margin is
+	// set; MixedMemStopC is the memory-temperature stop. The watchdog runs
+	// only when one of these or MixedPowerCapW is set.
+	MixedJunctionStopC       int `json:"mixed_junction_stop_c,omitempty"`
+	MixedJunctionCritMarginC int `json:"mixed_junction_crit_margin_c,omitempty"`
+	MixedMemStopC            int `json:"mixed_mem_stop_c,omitempty"`
 
 	// sources is populated by Load and intentionally not serialized. Keeping
 	// provenance next to the merged value lets `config show` report the source
@@ -102,6 +110,7 @@ var DefaultKeys = []string{
 	"SUPPORT_EXPERT", "SUPPORT_ONLINE", "SUPPORT_MODEL", "CLAUDE_PENALTIES",
 	"MIXED_VENDOR_VULKAN", "MIXED_CARDS", "MIXED_FAN_SERVICE", "MIXED_REQUIRE_RAM_OFFLINE",
 	"MIXED_RAM_OFFLINE_FIX", "MIXED_RAM_WAIVER_FILE", "MIXED_QUEUE_HOLD_FILE", "MIXED_POWER_CAP_W",
+	"MIXED_JUNCTION_STOP_C", "MIXED_JUNCTION_CRIT_MARGIN_C", "MIXED_MEM_STOP_C",
 }
 
 // Defaults returns the built-in defaults.
@@ -314,6 +323,7 @@ var EnvKeys = []string{
 	"LLM_SUPPORT_EXPERT", "LLM_SUPPORT_ONLINE", "LLM_SUPPORT_MODEL", "LLM_CLAUDE_PENALTIES",
 	"LLM_MIXED_VENDOR_VULKAN", "LLM_MIXED_CARDS", "LLM_MIXED_FAN_SERVICE", "LLM_MIXED_REQUIRE_RAM_OFFLINE",
 	"LLM_MIXED_RAM_OFFLINE_FIX", "LLM_MIXED_RAM_WAIVER_FILE", "LLM_MIXED_QUEUE_HOLD_FILE", "LLM_MIXED_POWER_CAP_W",
+	"LLM_MIXED_JUNCTION_STOP_C", "LLM_MIXED_JUNCTION_CRIT_MARGIN_C", "LLM_MIXED_MEM_STOP_C",
 }
 
 // GGRUNAlias is the GGRUN_ spelling of an EnvKeys name.
@@ -523,6 +533,19 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 			return err
 		}
 		cfg.MixedPowerCapW = n
+	case "MIXED_JUNCTION_STOP_C", "MIXED_JUNCTION_CRIT_MARGIN_C", "MIXED_MEM_STOP_C":
+		n, err := parseNonNegativeInt(val)
+		if err != nil {
+			return err
+		}
+		switch key {
+		case "MIXED_JUNCTION_STOP_C":
+			cfg.MixedJunctionStopC = n
+		case "MIXED_JUNCTION_CRIT_MARGIN_C":
+			cfg.MixedJunctionCritMarginC = n
+		default:
+			cfg.MixedMemStopC = n
+		}
 	default:
 		return nil
 	}
@@ -732,6 +755,9 @@ func (c *Config) Save() error {
 		{"LLM_MIXED_RAM_WAIVER_FILE", c.MixedRAMWaiverFile != "", strconv.Quote(c.MixedRAMWaiverFile)},
 		{"LLM_MIXED_QUEUE_HOLD_FILE", c.MixedQueueHoldFile != "", strconv.Quote(c.MixedQueueHoldFile)},
 		{"LLM_MIXED_POWER_CAP_W", c.MixedPowerCapW > 0, strconv.Itoa(c.MixedPowerCapW)},
+		{"LLM_MIXED_JUNCTION_STOP_C", c.MixedJunctionStopC > 0, strconv.Itoa(c.MixedJunctionStopC)},
+		{"LLM_MIXED_JUNCTION_CRIT_MARGIN_C", c.MixedJunctionCritMarginC > 0, strconv.Itoa(c.MixedJunctionCritMarginC)},
+		{"LLM_MIXED_MEM_STOP_C", c.MixedMemStopC > 0, strconv.Itoa(c.MixedMemStopC)},
 	} {
 		if kv.set {
 			fmt.Fprintf(&b, "%s=%s\n", kv.key, kv.val)
@@ -861,6 +887,12 @@ func (c *Config) Show() string {
 			val = c.MixedQueueHoldFile
 		case "MIXED_POWER_CAP_W":
 			val = strconv.Itoa(c.MixedPowerCapW)
+		case "MIXED_JUNCTION_STOP_C":
+			val = strconv.Itoa(c.MixedJunctionStopC)
+		case "MIXED_JUNCTION_CRIT_MARGIN_C":
+			val = strconv.Itoa(c.MixedJunctionCritMarginC)
+		case "MIXED_MEM_STOP_C":
+			val = strconv.Itoa(c.MixedMemStopC)
 		}
 		if val == "" {
 			val = "(empty)"

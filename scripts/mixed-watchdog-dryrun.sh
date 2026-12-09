@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Dry run of the mixed-vendor mode's watchdog in a built ggrun binary, against fake amdgpu sysfs trees.
+# No GPU and no network: each case watches a `sleep` stand-in, breaks one fake sensor, and checks the exit code,
+# the stop, the trip file and that a bystander process survives.
+# Usage: scripts/mixed-watchdog-dryrun.sh <ggrun binary>
+# Prints one line per check and a total; exits 0 only if every check passed.
+set -u
+BIN=${1:?usage: $0 <ggrun binary>}
+W=$(mktemp -d)
+BY=
+trap '[ -n "$BY" ] && kill "$BY" 2>/dev/null; rm -rf "$W"' EXIT
+PASS=0
+BAD=0
+ok() { if eval "$2" >/dev/null 2>&1; then PASS=$((PASS + 1)); echo "  ok    $1"; else BAD=$((BAD + 1)); echo "  FAIL  $1"; fi; }
+A=0000:0d:00.0
+B=0000:0e:00.0
+card() { # root pci critJ
+  local h=$1/sys/bus/pci/devices/$2/hwmon/hwmon3
+  mkdir -p "$h"
+  echo 45000 > "$h/temp2_input"; echo 42000 > "$h/temp3_input"
+  echo $(($3 * 1000)) > "$h/temp2_crit"; echo 90000000 > "$h/power1_cap"
+}
+sleep 60 & BY=$!   # bystander: must survive every case
+scenario() { # name action expect-code expect-text
+  local name=$1 action=$2 code=$3 text=$4 R=$W/$1
+  card "$R" $A 110; card "$R" $B 100
+  sleep 60 & local T=$!
+  "$BIN" __mixed-watchdog --pid $T --card $A --card $B --junction-stop 90 --junction-crit-margin 15 --mem-stop 80 \
+    --max-cap-w 100 --sysfs-root "$R" --interval 200ms --grace 1s --log "$R.log" --trip-file "$R.trip" > "$R.out" & local WD=$!
+  for _ in $(seq 50); do grep -q armed "$R.out" 2>/dev/null && break; sleep 0.1; done
+  sleep 0.5; eval "$action"
+  wait $WD; local rc=$?
+  echo "[$name] exit $rc"
+  ok "$name: exit code $code" "[ $rc = $code ]"
+  if [ "$name" = normal ]; then
+    ok "$name: no trip file" "[ ! -e $R.trip ]"
+  else
+    ok "$name: backend stopped" "! kill -0 $T"
+    ok "$name: log names the stop '$text'" "grep -q -F 'STOP: ' $R.log && grep -q -F '$text' $R.log"
+    ok "$name: trip file written" "grep -q -F '$text' $R.trip"
+  fi
+  ok "$name: bystander alive" "kill -0 $BY"
+  kill $T 2>/dev/null; wait $T 2>/dev/null
+}
+echo "== $BIN"
+scenario normal     'kill $T' 0 ""
+scenario hot        'echo 85000 > $R/sys/bus/pci/devices/$B/hwmon/hwmon3/temp2_input' 6 "$B junction 85 C >= stop 85 C"
+scenario memory     'echo 81000 > $R/sys/bus/pci/devices/$A/hwmon/hwmon3/temp3_input' 6 "$A memory 81 C >= stop 80 C"
+scenario missing    'rm -rf $R/sys/bus/pci/devices/$A' 8 "sensors unreadable: $A"
+scenario unreadable 'echo garbage > $R/sys/bus/pci/devices/$A/hwmon/hwmon3/temp3_input' 8 "$A temp3_input unreadable"
+scenario cap        'echo 180000000 > $R/sys/bus/pci/devices/$A/hwmon/hwmon3/power1_cap' 9 "power cap 180 W > 100 W"
+# No limit: the watchdog refuses to run at all (the launch installs none).
+sleep 60 & T=$!
+"$BIN" __mixed-watchdog --pid $T --card $A --sysfs-root "$W/normal" > /dev/null; rc=$?
+ok "no limit: refuses (exit 2)" "[ $rc = 2 ]"
+ok "no limit: backend untouched" "kill -0 $T"
+kill $T 2>/dev/null; wait $T 2>/dev/null
+echo "total: $PASS passed, $BAD failed"
+[ $BAD = 0 ]

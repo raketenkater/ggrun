@@ -50,6 +50,10 @@ Flags ggrun does not know are passed to the backend.
 | `--kv-placement` | yes |
 | `--kv-quality` | yes |
 | `--mixed-cards` | yes |
+| `--mixed-expert-layers` | yes |
+| `--mixed-placement` | yes |
+| `--mixed-split-mode` | yes |
+| `--mixed-tensor-split` | yes |
 | `--mixed-vendor-vulkan` | no (switch) |
 | `--mmap` | no (switch) |
 | `--mmproj` | yes |
@@ -140,6 +144,9 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 | `LLM_MIXED_RAM_WAIVER_FILE` | `GGRUN_MIXED_RAM_WAIVER_FILE` |
 | `LLM_MIXED_QUEUE_HOLD_FILE` | `GGRUN_MIXED_QUEUE_HOLD_FILE` |
 | `LLM_MIXED_POWER_CAP_W` | `GGRUN_MIXED_POWER_CAP_W` |
+| `LLM_MIXED_JUNCTION_STOP_C` | `GGRUN_MIXED_JUNCTION_STOP_C` |
+| `LLM_MIXED_JUNCTION_CRIT_MARGIN_C` | `GGRUN_MIXED_JUNCTION_CRIT_MARGIN_C` |
+| `LLM_MIXED_MEM_STOP_C` | `GGRUN_MIXED_MEM_STOP_C` |
 
 ## Environment variables read by the Go code
 
@@ -183,6 +190,9 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `GGRUN_MEMGUARD_LIBRARY`
 - `GGRUN_MIXED_CARDS`
 - `GGRUN_MIXED_FAN_SERVICE`
+- `GGRUN_MIXED_JUNCTION_CRIT_MARGIN_C`
+- `GGRUN_MIXED_JUNCTION_STOP_C`
+- `GGRUN_MIXED_MEM_STOP_C`
 - `GGRUN_MIXED_POWER_CAP_W`
 - `GGRUN_MIXED_QUEUE_HOLD_FILE`
 - `GGRUN_MIXED_RAM_OFFLINE_FIX`
@@ -233,6 +243,9 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `LLM_MAX_RESTARTS`
 - `LLM_MIXED_CARDS`
 - `LLM_MIXED_FAN_SERVICE`
+- `LLM_MIXED_JUNCTION_CRIT_MARGIN_C`
+- `LLM_MIXED_JUNCTION_STOP_C`
+- `LLM_MIXED_MEM_STOP_C`
 - `LLM_MIXED_POWER_CAP_W`
 - `LLM_MIXED_QUEUE_HOLD_FILE`
 - `LLM_MIXED_RAM_OFFLINE_FIX`
