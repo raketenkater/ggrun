@@ -420,6 +420,12 @@ func StartWithTimeoutToOptions(args []string, port int, timeout time.Duration, t
 		}
 	}
 
+	if PreStartCheck != nil {
+		if err := PreStartCheck(); err != nil {
+			cancel()
+			return nil, fmt.Errorf("start server: %w", err)
+		}
+	}
 	// A shutdown signal from here until the caller's own loop owns it stops
 	// this backend instead of killing ggrun around it.
 	installSignalGuard()
@@ -456,6 +462,14 @@ func StartWithTimeoutToOptions(args []string, port int, timeout time.Duration, t
 		if err := verifyScopeMemoryLimit(scopeUnit, owner, opts.MemoryMaxMB); err != nil {
 			_ = p.Stop()
 			return nil, fmt.Errorf("start server: %w."+scopeOptOutHintText(), err)
+		}
+	}
+	if StartGuard != nil {
+		// Fail closed: a backend its guard does not watch must not run. Stop
+		// ends the whole scope, so a server behind the wrapper ends too.
+		if err := StartGuard(p); err != nil {
+			_ = p.Stop()
+			return nil, fmt.Errorf("start server: %w", err)
 		}
 	}
 	start := time.Now()
@@ -497,6 +511,16 @@ func StartWithTimeoutToOptions(args []string, port int, timeout time.Duration, t
 	}
 	return p, nil
 }
+
+// PreStartCheck and StartGuard are nil unless an opt-in launch mode sets them
+// (the mixed-vendor mode's thermal watchdog, cmd/ggrun). PreStartCheck runs
+// before every backend start and refuses it with an error; StartGuard runs
+// once the process exists and must arm its watcher or fail, which stops the
+// backend.
+var (
+	PreStartCheck func() error
+	StartGuard    func(p *Process) error
+)
 
 // startupOutcome classifies why readiness failed. A process that already ended
 // exited on its own; otherwise the supervisor gave up on a live process.

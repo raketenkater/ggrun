@@ -127,6 +127,10 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 			if mixErr := mixedTensorSplitCheck(req, req.ExtraArgs); mixErr != nil {
 				return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", mixErr), Err: mixErr}
 			}
+			if mixErr := prepareMixedSplit(req, model, caps, mixedNote); mixErr != nil {
+				return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", mixErr), Err: mixErr}
+			}
+			mixedNote(mixedWatchdogPlanNote(mixedSelectedAMDCards(req), mixedThermalLimitsFromConfig(cfg)))
 			// Host checks read the state now: shown, never a dry-run refusal.
 			if in.MixedHost != nil {
 				if hostErr := in.MixedHost(cfg).run(mixedSelectedAMDCards(req)); hostErr != nil {
@@ -198,6 +202,9 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	}
 
 	plan.ServerArgv = buildLaunchServerArgs(req, cfg, be, caps, model, strategy)
+	if mixErr := mixedSplitError(req); mixErr != nil {
+		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", mixErr), Err: mixErr}
+	}
 	if key, value := gpuVisibilityEnv(req, backendDialect(be)); key != "" {
 		plan.EnvPrefix = key + "=" + value
 		plan.EnvUnset = gpuVisibilityUnset(req, key)

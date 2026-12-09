@@ -1456,6 +1456,14 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 		outcome.Err = admissionUnknown(fmt.Errorf("%s memory cannot be proven: %v", admissionRowPrefix(be), errTensorSplitUnadmitted))
 		return outcome
 	}
+	// A dense-fast split that could not be built for this plan is a refused
+	// user constraint (mixed_split.go), never a reason to serve another split.
+	if gated {
+		if err := mixedSplitError(req); err != nil {
+			outcome.Err = admissionUnknown(err)
+			return outcome
+		}
+	}
 	if gated && fitBin == "" {
 		outcome.Err = admissionUnknown(fmt.Errorf("%s memory cannot be proven: this backend build has no %s that loads this model; build that target from the same source tree and place it beside the server, in %s", admissionRowPrefix(be), backends.FitParamsTool, filepath.Dir(be.Path)))
 		return outcome

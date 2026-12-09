@@ -56,6 +56,9 @@ func cmdMemoryProbe(args []string) {
 		}
 	}
 	req, err := parseLaunchArgs(filtered)
+	if err == nil {
+		err = mixedSplitFlagsOnlyInLaunch(req, "memory-probe")
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(2)
