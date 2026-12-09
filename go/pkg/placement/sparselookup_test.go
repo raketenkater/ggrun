@@ -667,3 +667,72 @@ func TestSyntheticTierSizeTopologyMatrix(t *testing.T) {
 		}
 	}
 }
+
+// globalTableProfiles returns a DeepSeek-V4.1 model whose Engram tables are
+// one global input tensor (no per-layer split), as the parser reported it
+// before it knew that form (table inside the host-held token embedding) and
+// as it reports it now (a sparse lookup tier).
+func globalTableProfiles() (before, now *ModelProfile) {
+	const table = int64(135172021600)
+	now = dsv41Profile()
+	now.Path = "/models/DeepSeek-V4.1-global-00001-of-00008.gguf"
+	now.SparseLookupBytes, now.SparseLookupLayerBytes = table, nil
+	now.SizeBytes = now.ExpertBytes + now.NonExpertBytes + table
+	now.TotalSizeMB = int(now.SizeBytes >> 20)
+	before = dsv41Profile()
+	*before = *now
+	before.SparseLookupBytes, before.SparseLookupKind = 0, ""
+	before.NonExpertBytes += table
+	before.TokenEmbdBytes += table
+	return before, now
+}
+
+// Without a loader contract a global table must be planned exactly as before
+// the parser classified it: host-held with the token embedding, never in the
+// GPU backbone. The lazy views drop it from both totals, never below zero.
+func TestGlobalTableLayerViewIsUnchanged(t *testing.T) {
+	before, now := globalTableProfiles()
+	view := sparseLookupModelView(now, SparseLookupLayer)
+	if view.NonExpertBytes != before.NonExpertBytes || view.TokenEmbdBytes != before.TokenEmbdBytes ||
+		fmt.Sprint(view.NonExpertLayerBytes) != fmt.Sprint(before.NonExpertLayerBytes) || view.SizeBytes != before.SizeBytes {
+		t.Fatalf("layer view differs from the pre-tier profile: non-expert %d/%d, token embd %d/%d",
+			view.NonExpertBytes, before.NonExpertBytes, view.TokenEmbdBytes, before.TokenEmbdBytes)
+	}
+	// A per-layer table still goes to its layer, not to the embedding.
+	perLayer := dsv41Profile()
+	if v := sparseLookupModelView(perLayer, SparseLookupLayer); v.TokenEmbdBytes != perLayer.TokenEmbdBytes {
+		t.Fatalf("per-layer tables moved into the token embedding: %d", v.TokenEmbdBytes)
+	}
+	for _, policy := range []SparseLookupPolicy{SparseLookupResident, SparseLookupPaged} {
+		v := sparseLookupModelView(now, policy)
+		if v.TokenEmbdBytes != now.TokenEmbdBytes || v.NonExpertBytes-v.TokenEmbdBytes-v.OutputBytes < 0 {
+			t.Fatalf("%s view: non-expert %d, token embd %d, output %d", policy, v.NonExpertBytes, v.TokenEmbdBytes, v.OutputBytes)
+		}
+	}
+
+	caps := dsv41Host(400000)
+	old, oldErr := Compute(caps, before, dsv41Opts(t, SparseLookupUnknown))
+	got, gotErr := Compute(caps, now, dsv41Opts(t, SparseLookupUnknown))
+	if (oldErr == nil) != (gotErr == nil) {
+		t.Fatalf("plan outcome changed: before %v, now %v", oldErr, gotErr)
+	}
+	if oldErr != nil {
+		t.Fatalf("pre-tier profile did not plan: %v", oldErr)
+	}
+	if got.SparseLookupPolicy != SparseLookupLayer {
+		t.Fatalf("no contract: policy %q", got.SparseLookupPolicy)
+	}
+	type charge struct {
+		Type                StrategyType
+		GPULayers, NCPUMoE  int
+		OT, Split           string
+		MMap                bool
+		HostMB, CtxSize, KV int
+	}
+	pick := func(s *Strategy) charge {
+		return charge{s.Type, s.GPULayers, s.NCPUMoE, s.OTString, fmt.Sprint(s.TensorSplit), s.MMap, s.PlannedHostFootprintMB, s.ContextSize, len(s.KVType)}
+	}
+	if pick(got) != pick(old) {
+		t.Fatalf("no-contract plan changed:\nbefore %+v\nnow    %+v", pick(old), pick(got))
+	}
+}
