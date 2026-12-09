@@ -45,11 +45,13 @@ const (
 )
 
 // sparseLookupLoaderContract is a reviewed lazy-loader implementation. It is
-// matched against the source commit a backend build reports, the model's table
-// kind and the platform the review covered.
+// matched against the source commit a backend build reports (or, for a local
+// contract, the exact files of the build), the model's table kind and the
+// platform the review covered.
 type sparseLookupLoaderContract struct {
 	ID        string
 	Commits   []string // source commits (prefixes) whose loader was reviewed
+	Local     string   // contract file of a local, file-hash-keyed contract; empty for the public list
 	Kinds     []string // sparse lookup table kinds from the parser's adapters
 	Platforms []string // runtime.GOOS values the review covered
 	Flag      string
@@ -118,8 +120,21 @@ func sparseLookupLoaderFor(be *backendInfo, kind, goos string) (*sparseLookupLoa
 			}
 		}
 	}
-	return nil, fmt.Sprintf("%s is advertised but no reviewed lazy-loader contract covers %s tables in %s (commit %q, %s)",
+	// Local contracts are keyed by the build's file hashes instead of the
+	// commit; every other gate above still applies.
+	local, err := localSparseLookupLoadersFor(be)
+	for i := range local {
+		c := &local[i]
+		if c.Flag == flag && containsFold(c.Kinds, kind) && containsFold(c.Platforms, goos) {
+			return c, c.ID + " (local contract " + c.Local + ", " + name + ")"
+		}
+	}
+	reason := fmt.Sprintf("%s is advertised but no reviewed lazy-loader contract covers %s tables in %s (commit %q, %s)",
 		flag, kind, name, commit, goos)
+	if err != nil {
+		reason += "; " + err.Error()
+	}
+	return nil, reason
 }
 
 func containsFold(list []string, v string) bool {
@@ -169,7 +184,8 @@ func backendReviewedLazyLoader(be *backendInfo) bool {
 	if be == nil {
 		return false
 	}
-	for _, c := range reviewedSparseLookupLoaders {
+	local, _ := localSparseLookupLoadersFor(be)
+	for _, c := range append(append([]sparseLookupLoaderContract(nil), reviewedSparseLookupLoaders...), local...) {
 		for _, kind := range c.Kinds {
 			if contract, _ := sparseLookupLoaderFor(be, kind, runtime.GOOS); contract != nil {
 				return true
