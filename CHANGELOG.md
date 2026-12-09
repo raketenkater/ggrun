@@ -10,6 +10,10 @@
   (TUI: Claude Code → Remote client). The TUI announces it once after upgrade;
   `GGRUN_NO_WHATS_NEW=1` hides such notices.
 
+- Experimental AMD selection (`GGRUN_EXPERIMENTAL_AMD=1`): `amd:`/`pci:` selectors
+  work on hosts whose GPUs are all AMD, and identical AMD cards can be selected on
+  a Vulkan build, each with its own memory admission.
+
 ### Changed
 
 - `ggrun download` always runs the downloader built into the binary, so an
