@@ -7348,6 +7348,10 @@ func cmdLaunch(args []string) {
 		}
 	}
 	applyCachedBackendCapabilities(req, cfg.CacheDir, model, be)
+	if err := checkLocalSparseLookupLoaders(be, model); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	if note := refineVulkanDialect(be, listBackendDevices); note != "" {
 		fmt.Fprintf(os.Stderr, "[launch] %s\n", note)
 	}
@@ -8448,6 +8452,10 @@ func cmdKVProbe(args []string) {
 		be = &backendInfo{Path: binPath, Tag: "llama"}
 	}
 	applyCachedBackendCapabilities(req, cfg.CacheDir, model, be)
+	if err := checkLocalSparseLookupLoaders(be, model); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	placementOpts := placementOptionsFromRequest(req, model, be, cfg.CacheDir)
 	strategy, err := placement.Compute(caps, model, placementOpts)
 	if err != nil {
@@ -9565,6 +9573,9 @@ func computeServerArgs(modelPath string, port int) ([]string, error) {
 	}
 	applyBackendFeatureCompatibility(backendReq, model, be)
 	applyCachedBackendCapabilities(backendReq, cfg.CacheDir, model, be)
+	if err := checkLocalSparseLookupLoaders(be, model); err != nil {
+		return nil, err
+	}
 	opts := placement.Options{
 		ContextSize:             resolveCtxFlag(cfg.CtxValue(), model.CTXTrain),
 		KVPlacement:             cfg.KVPlacement,

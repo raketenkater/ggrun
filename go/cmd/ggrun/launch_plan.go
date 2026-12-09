@@ -104,6 +104,9 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		return nil, &planError{Code: 1, Message: "Error: " + backendUnavailableMessage(req)}
 	}
 	applyCachedBackendCapabilities(req, cfg.CacheDir, model, be)
+	if err := checkLocalSparseLookupLoaders(be, model); err != nil {
+		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
+	}
 	if !fromInventory {
 		if dialectNote := refineVulkanDialect(be, in.ListDevices); dialectNote != "" {
 			note(planNote{Stream: planStderr, Text: "[dry-run] " + dialectNote + "\n"})
