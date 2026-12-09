@@ -10,6 +10,7 @@
   (TUI: Claude Code → Remote client). The TUI announces it once after upgrade;
   `GGRUN_NO_WHATS_NEW=1` hides such notices.
 - Chat-template override for Qwen4 models (qwen4exp).
+- Calibration records keep the measured finalist's speeds, turn times, score and argv hash, and the baseline's own cost estimate, also when the baseline wins; existing records stay valid.
 
 - Experimental AMD selection (`GGRUN_EXPERIMENTAL_AMD=1`): `amd:`/`pci:` selectors
   work on hosts whose GPUs are all AMD, and identical AMD cards can be selected on
