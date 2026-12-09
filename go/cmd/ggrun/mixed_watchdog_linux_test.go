@@ -375,11 +375,19 @@ func TestMixedGuardProcess(t *testing.T) {
 		}
 		return false
 	}
+	var stopMu sync.Mutex // stopBackend runs in the guard's goroutine
+	stoppedPIDs := func(stopped *[]int) []int {
+		stopMu.Lock()
+		defer stopMu.Unlock()
+		return append([]int(nil), *stopped...)
+	}
 	newGuard := func(root string, stopped *[]int) *mixedGuard {
 		dir := t.TempDir()
 		return &mixedGuard{cards: []string{wdCardA}, limits: wdLimits, root: root, exe: exe, logDir: dir, armWait: 10 * time.Second,
 			tripFile: filepath.Join(dir, "trip"), stopBackend: func(p *server.Process) {
+				stopMu.Lock()
 				*stopped = append(*stopped, p.Cmd.Process.Pid)
+				stopMu.Unlock()
 				_ = p.Cmd.Process.Kill()
 			}}
 	}
@@ -436,8 +444,8 @@ func TestMixedGuardProcess(t *testing.T) {
 		if !waitGone(target.Process.Pid) {
 			t.Fatal("backend survived its watchdog")
 		}
-		if len(stopped) != 1 || stopped[0] != target.Process.Pid {
-			t.Fatalf("stopped %v, want only %d", stopped, target.Process.Pid)
+		if got := stoppedPIDs(&stopped); len(got) != 1 || got[0] != target.Process.Pid {
+			t.Fatalf("stopped %v, want only %d", got, target.Process.Pid)
 		}
 		if err := g.preStart(); err == nil || !strings.Contains(err.Error(), "no further backend starts") {
 			t.Fatalf("a start after the watchdog died must be refused: %v", err)
