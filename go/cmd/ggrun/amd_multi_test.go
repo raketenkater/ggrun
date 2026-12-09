@@ -656,3 +656,34 @@ func TestAMDAdmissionChargesNearEqualTwinAtFullest(t *testing.T) {
 		t.Fatalf("admitted %s, want %d MiB free", rows.summary(), synthAMDT-2048)
 	}
 }
+
+// Paths the near-equal charge must not reach: a card with no identical twin
+// (another device id, near-equal use), HIP (each twin named by its KFD id,
+// near-equal uses) and a launch with no AMD selection (CUDA's numeric
+// --gpus), which keeps its caps untouched.
+func TestNearEqualTwinChargeLeavesOtherPathsAlone(t *testing.T) {
+	selectorsOn(t)
+	own := detect.PCIDisplay{Address: mi50Address(0), DeviceID: "0x66a1", VRAMUsedMB: 100}
+	other := detect.PCIDisplay{Address: mi50Address(1), DeviceID: "0x738c", VRAMUsedMB: 1500}
+	if got := vulkanPlannedUsedMB(vendorDevice{Display: own, Twins: amdTwins(own, []detect.PCIDisplay{own, other})}); got != 100 {
+		t.Fatalf("distinct card beside a near-equal one planned at %d MiB, want its own 100", got)
+	}
+
+	used := []int{0, 900, 20000}
+	root := fakeMI50Sysfs(t, 3, false, used...)
+	req := &launchRequest{GPUsFlag: "amd:0"}
+	if _, err := resolveGPUSelectors(req, vulkaninfoMI50Caps(3), sysfsDisplays(t, root, nil)); err != nil {
+		t.Fatal(err)
+	}
+	hip := vendorListers{ListUnderEnv: func(string, []string) (string, error) { return mi50HIPListing([]int{0}), nil }, Environ: func() []string { return nil }}
+	caps, _, err := applyVendorSelection(req, &backendInfo{Path: "/x/llama-server", Dialect: "llama"}, vulkaninfoMI50Caps(3), hip)
+	if err != nil || req.vendorSelection.Dialect != "rocm" || caps.GPUs[len(caps.GPUs)-1].VRAMUsedMB != 0 {
+		t.Fatalf("HIP near-equal twin: %v %+v", err, caps)
+	}
+
+	nv := synthTwoNVIDIA()
+	got, note, err := applyVendorSelection(&launchRequest{GPUsFlag: "0,1"}, &backendInfo{Path: "/x/llama-server", Dialect: "cuda"}, nv, vendorListers{})
+	if err != nil || got != nv || note != "" {
+		t.Fatalf("numeric CUDA launch: caps changed (%v, %q)", err, note)
+	}
+}

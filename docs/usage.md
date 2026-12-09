@@ -73,7 +73,8 @@ With `GGRUN_EXPERIMENTAL_AMD=1` on Linux, `--gpus amd:<n>` or `--gpus pci:<addre
 selects AMD cards on a host with GPUs of more than one vendor or with AMD GPUs only.
 Identical cards (same model and memory) on a Vulkan build are paired with the Vulkan
 listing in PCI address order and checked after load; until a listing proves the order,
-each is planned with the memory use of the fullest of them.
+each is planned with the memory use of the fullest of them, and after that with the
+fullest of those within 2 GiB of its own use, which the listing cannot tell apart.
 
 **Power profile on Vulkan.** Under ROCm the amdgpu driver switches a card to its
 COMPUTE power profile while a compute process runs. Under Vulkan nothing does, and a
