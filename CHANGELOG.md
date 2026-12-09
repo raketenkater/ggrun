@@ -18,6 +18,7 @@
 
 ### Changed
 
+- A model start now fails only after its load stops making progress (page cache of the model file, reads, scope page faults, backend output) for the size-scaled startup limit, instead of at a fixed limit; the allocation probe shows the same progress line, symlinked model paths are tracked, and `HEALTH_TIMEOUT` (seconds), when set, is a hard total limit per start.
 - `ggrun download` always runs the downloader built into the binary, so an
   older installed copy can no longer reject its flags. `LLM_SCRIPT_DIR`,
   `LLM_SERVER_HOME` and the app homes no longer select it; set

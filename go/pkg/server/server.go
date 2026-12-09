@@ -153,6 +153,19 @@ type StartOptions struct {
 	// in a hard host-memory scope. This is intentionally not a llama-server flag:
 	// if the backend or CUDA runtime overruns the plan, only that scope is killed.
 	MemoryMaxMB int
+	// NoProgressWindow, when positive, ends a start that has not become ready
+	// only after none of its load signals grew for this long: page cache of
+	// the model shards (cachestat), the family's read_bytes and RssFile, the
+	// backend scope's pgfault/pgsteal, and backend output. The timeout
+	// argument is then a hard total limit, or none when it is not positive.
+	// Off Linux, where those counters do not exist, the window is applied as
+	// a hard total limit instead.
+	NoProgressWindow time.Duration
+	// ProgressOut receives ggrun's own start and progress lines when the
+	// backend's output is discarded (a contained probe); ProgressTag prefixes
+	// them, "[launch]" by default. Backend output itself is not forwarded.
+	ProgressOut io.Writer
+	ProgressTag string
 }
 
 // Backend log retention. A verbose backend writes hundreds of megabytes over a
@@ -221,6 +234,13 @@ func (b *threadSafeBuffer) gapMarker() string {
 	return fmt.Sprintf("\n[ggrun: %d bytes of backend output not kept]\n", b.dropped())
 }
 
+// Written is the number of bytes the backend has written so far.
+func (b *threadSafeBuffer) Written() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.written
+}
+
 // LastWrite is when the backend last produced output; zero when it never did.
 func (b *threadSafeBuffer) LastWrite() time.Time {
 	b.mu.Lock()
@@ -238,7 +258,10 @@ type StartupFailure struct {
 	// health endpoint reported a failure).
 	Outcome string
 	Elapsed time.Duration
+	// Timeout is the hard total limit, zero when the start had none.
 	Timeout time.Duration
+	// NoProgressWindow is the no-progress window, zero when not used.
+	NoProgressWindow time.Duration
 	// LastOutputAge is the time between the backend's last output and the end
 	// of the wait; -1 when it produced no output at all.
 	LastOutputAge time.Duration
@@ -379,6 +402,24 @@ func StartWithTimeoutToOptions(args []string, port int, timeout time.Duration, t
 
 	cmd.Env = OverrideEnv(ChildEnv(os.Environ(), args), outerEnvOverrides)
 
+	limit := newStartLimit(timeout, opts.NoProgressWindow)
+	// Open the shards before the backend starts: the cachestat baseline is the
+	// page cache this load found, not what it has already read.
+	progress := newLoadProgressTrackerWith(0, args, defaultLoadSignalReaders(), scopeUnit, logBuf)
+	defer progress.Close()
+	tag := opts.ProgressTag
+	if tag == "" {
+		tag = "[launch]"
+	}
+	eventsOn, eventsW := logStartupEvents, io.Writer(safeTermErr)
+	if opts.ProgressOut != nil {
+		if tty && sameFileWriter(opts.ProgressOut, os.Stderr) {
+			eventsOn = false // the terminal spinner already shows it
+		} else {
+			eventsOn, eventsW = true, &lockedWriter{mu: termMu, dst: opts.ProgressOut}
+		}
+	}
+
 	// A shutdown signal from here until the caller's own loop owns it stops
 	// this backend instead of killing ggrun around it.
 	installSignalGuard()
@@ -418,26 +459,29 @@ func StartWithTimeoutToOptions(args []string, port int, timeout time.Duration, t
 		}
 	}
 	start := time.Now()
-	logStartupEvent(logStartupEvents, safeTermErr, "[launch] health check: polling http://%s:%d/health then /v1/models (timeout %s)", readinessHost(args), port, timeout)
-	logStartupEvent(logStartupEvents, safeTermErr, "%s", loadingIntro(args, timeout))
+	logStartupEvent(eventsOn, eventsW, "%s health check: polling http://%s:%d/health then /v1/models (%s)", tag, readinessHost(args), port, limit)
+	logStartupEvent(eventsOn, eventsW, "%s", loadingIntroLimit(args, limit, tag))
+	progress.pid = cmd.Process.Pid
+	watch := newStartWatch(limit, start)
 	stopSpin := make(chan struct{})
 	spinDone := make(chan struct{})
 	go func() {
 		defer close(spinDone)
-		spinUntilReady(stopSpin, logBuf, start, timeout, cmd.Process.Pid, args, tty, safeTermErr, logStartupEvents)
+		spinUntilReady(stopSpin, logBuf, start, watch, progress, tty, eventsW, eventsOn, tag)
 	}()
-	err = p.waitReady(timeout)
+	err = p.waitReadyWatch(watch)
 	close(stopSpin)
 	<-spinDone
 	if tty {
 		fmt.Fprint(os.Stderr, "\r\033[K") // clear the spinner line
 	}
 	if err != nil {
-		failure := &StartupFailure{Outcome: startupOutcome(p, err), Elapsed: time.Since(start), Timeout: timeout, LastOutputAge: -1, Err: err}
+		failure := &StartupFailure{Outcome: startupOutcome(p, err), Elapsed: time.Since(start), Timeout: limit.total,
+			NoProgressWindow: limit.window, LastOutputAge: -1, Err: err}
 		if last := logBuf.LastWrite(); !last.IsZero() {
 			failure.LastOutputAge = time.Since(last)
 		}
-		logStartupEvent(logStartupEvents, safeTermErr, "[launch] health check failed after %s: %v", time.Since(start).Round(time.Second), err)
+		logStartupEvent(eventsOn, eventsW, "%s health check failed after %s: %v", tag, time.Since(start).Round(time.Second), err)
 		if tty {
 			fmt.Fprintln(os.Stderr, "[launch] backend failed to start; last output:")
 			fmt.Fprintln(os.Stderr, tailLines(logBuf.String(), 20))
@@ -447,7 +491,7 @@ func StartWithTimeoutToOptions(args []string, port int, timeout time.Duration, t
 		return p, fmt.Errorf("server not ready: %w", failure)
 	}
 	live.Store(true) // backend is up — stream its logs from here on
-	logStartupEvent(logStartupEvents, safeTermErr, "[launch] health check OK after %s", time.Since(start).Round(time.Second))
+	logStartupEvent(eventsOn, eventsW, "%s health check OK after %s", tag, time.Since(start).Round(time.Second))
 	if tty {
 		fmt.Fprintf(os.Stderr, "[launch] model loaded - server ready in %s\n", time.Since(start).Round(time.Second))
 	}
@@ -566,8 +610,126 @@ func ClientHost(host string) string {
 	return host
 }
 
+// startLimit is how a start that never becomes ready ends.
+type startLimit struct {
+	total  time.Duration // hard total limit; zero: none
+	window time.Duration // no-progress window; zero: none
+}
+
+func newStartLimit(timeout, window time.Duration) startLimit {
+	if window <= 0 {
+		return startLimit{total: timeout}
+	}
+	if !loadSignalsSupported {
+		if timeout <= 0 || window < timeout {
+			timeout = window
+		}
+		return startLimit{total: timeout}
+	}
+	return startLimit{total: max(timeout, 0), window: window}
+}
+
+func (l startLimit) String() string {
+	switch {
+	case l.window > 0 && l.total > 0:
+		return fmt.Sprintf("stops after %s without load progress, timeout %s", l.window.Round(time.Second), l.total.Round(time.Second))
+	case l.window > 0:
+		return fmt.Sprintf("stops after %s without load progress", l.window.Round(time.Second))
+	default:
+		return fmt.Sprintf("timeout %s", l.total.Round(time.Second))
+	}
+}
+
+// activityWindowsWithoutBytes bounds how long activity alone keeps a start
+// alive: backend output, scope page faults/reclaim and RssFile count as
+// progress only until the bytes-loaded figure has been flat for this many
+// windows. A backend stuck in a chatty retry loop, or thrashing a model larger
+// than its memory scope, still fails; a start that has read its weights keeps
+// this many windows for upload, repacking and warm-up.
+const activityWindowsWithoutBytes = 3
+
+// startWatch is the readiness limit of one start, fed by the progress
+// sampler.
+type startWatch struct {
+	limit startLimit
+	start time.Time
+	// lastProgress is the last growth of any load signal; lastBytes the last
+	// growth of the bytes-loaded figure. Unix nanoseconds.
+	lastProgress atomic.Int64
+	lastBytes    atomic.Int64
+}
+
+func newStartWatch(limit startLimit, start time.Time) *startWatch {
+	w := &startWatch{limit: limit, start: start}
+	w.lastProgress.Store(start.UnixNano())
+	w.lastBytes.Store(start.UnixNano())
+	return w
+}
+
+// progressed records that a load signal grew at t; bytes says the
+// bytes-loaded figure itself grew.
+func (w *startWatch) progressed(t time.Time, bytes bool) {
+	n := t.UnixNano()
+	if n > w.lastProgress.Load() {
+		w.lastProgress.Store(n)
+	}
+	if bytes && n > w.lastBytes.Load() {
+		w.lastBytes.Store(n)
+	}
+}
+
+func (w *startWatch) idle(now time.Time) time.Duration {
+	return max(0, now.Sub(time.Unix(0, w.lastProgress.Load())))
+}
+
+func (w *startWatch) activityDeadline() time.Time {
+	return time.Unix(0, w.lastBytes.Load()).Add(activityWindowsWithoutBytes * w.limit.window)
+}
+
+// deadline is when the start fails if nothing changes: the hard total, the
+// last progress plus the window, or the activity bound, whichever is first.
+func (w *startWatch) deadline() time.Time {
+	var d time.Time
+	if w.limit.total > 0 {
+		d = w.start.Add(w.limit.total)
+	}
+	if w.limit.window > 0 {
+		stall := time.Unix(0, w.lastProgress.Load()).Add(w.limit.window)
+		if act := w.activityDeadline(); act.Before(stall) {
+			stall = act
+		}
+		if d.IsZero() || stall.Before(d) {
+			d = stall
+		}
+	}
+	if d.IsZero() {
+		d = w.start // no limit at all: the old zero-timeout behaviour
+	}
+	return d
+}
+
+// stalled says why the no-progress window ended the start, "" when it did not.
+func (w *startWatch) stalled(now time.Time) string {
+	if w.limit.window <= 0 {
+		return ""
+	}
+	if w.idle(now) >= w.limit.window {
+		return fmt.Sprintf("no load progress for %s", w.limit.window)
+	}
+	if !now.Before(w.activityDeadline()) {
+		return fmt.Sprintf("no model bytes loaded for %s, only other backend activity", activityWindowsWithoutBytes*w.limit.window)
+	}
+	return ""
+}
+
 func (p *Process) waitReady(timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
+	return p.waitReadyWatch(newStartWatch(startLimit{total: timeout}, time.Now()))
+}
+
+// waitReadyWatch polls readiness until the watch's limit ends the start. With
+// a no-progress window the deadline moves forward every time a load signal
+// grows, so a slow load that is still reading is never cut off.
+func (p *Process) waitReadyWatch(w *startWatch) error {
 	client := &http.Client{}
 	host := p.host
 	if host == "" {
@@ -577,7 +739,7 @@ func (p *Process) waitReady(timeout time.Duration) error {
 		fmt.Sprintf("http://%s:%d/health", host, p.Port),
 		fmt.Sprintf("http://%s:%d/v1/models", host, p.Port),
 	}
-	for time.Now().Before(deadline) {
+	for time.Now().Before(w.deadline()) {
 		// Fail fast when the process dies during startup instead of polling
 		// the health endpoint until the full (model-size-scaled) timeout.
 		select {
@@ -590,7 +752,7 @@ func (p *Process) waitReady(timeout time.Duration) error {
 		default:
 		}
 		for _, url := range urls {
-			remaining := time.Until(deadline)
+			remaining := time.Until(w.deadline())
 			if remaining <= 0 {
 				break
 			}
@@ -636,7 +798,7 @@ func (p *Process) waitReady(timeout time.Duration) error {
 			}
 			cancel()
 		}
-		remaining := time.Until(deadline)
+		remaining := time.Until(w.deadline())
 		if remaining <= 0 {
 			break
 		}
@@ -651,6 +813,9 @@ func (p *Process) waitReady(timeout time.Duration) error {
 			return fmt.Errorf("server process exited during startup")
 		case <-timer.C:
 		}
+	}
+	if why := w.stalled(time.Now()); why != "" {
+		return fmt.Errorf("timeout waiting for server on port %d: %s", p.Port, why)
 	}
 	return fmt.Errorf("timeout waiting for server on port %d", p.Port)
 }
@@ -899,7 +1064,14 @@ var spinnerFrames = []string{"|", "/", "-", "\\"}
 
 const loadProgressLogEvery = 10 * time.Second
 
+// loadSampleEvery is how often the load signals are sampled; tests shorten it.
+var loadSampleEvery = time.Second
+
 func loadingIntro(args []string, timeout time.Duration) string {
+	return loadingIntroLimit(args, startLimit{total: timeout}, "[launch]")
+}
+
+func loadingIntroLimit(args []string, limit startLimit, tag string) string {
 	path := modelPathFromArgs(args)
 	name := filepath.Base(path)
 	if name == "" || name == "." {
@@ -907,21 +1079,22 @@ func loadingIntro(args []string, timeout time.Duration) string {
 	}
 	_, total := modelShardPaths(path)
 	if total > 0 {
-		return fmt.Sprintf("[launch] loading %s (%s); overall start progress below (timeout %s)",
-			name, formatGiB(total), timeout.Round(time.Second))
+		return fmt.Sprintf("%s loading %s (%s); overall start progress below (%s)",
+			tag, name, formatGiB(total), limit)
 	}
-	return fmt.Sprintf("[launch] loading %s; overall start progress below (timeout %s)",
-		name, timeout.Round(time.Second))
+	return fmt.Sprintf("%s loading %s; overall start progress below (%s)", tag, name, limit)
 }
 
 // spinUntilReady reports overall model-start progress until health is ready.
 // A TTY gets a single updating status line; the launch log always gets a
 // newline snapshot about every 10s plus phase changes, so Claude/file launches
 // still show elapsed time and ETA.
-func spinUntilReady(stop <-chan struct{}, log *threadSafeBuffer, start time.Time, timeout time.Duration, pid int, args []string, tty bool, logW io.Writer, logEvents bool) {
-	t := time.NewTicker(time.Second)
+//
+// It is also the only sampler of the load signals: every growth it sees moves
+// the watch's no-progress deadline.
+func spinUntilReady(stop <-chan struct{}, log *threadSafeBuffer, start time.Time, watch *startWatch, progress *loadProgressTracker, tty bool, logW io.Writer, logEvents bool, tag string) {
+	t := time.NewTicker(loadSampleEvery)
 	defer t.Stop()
-	progress := newLoadProgressTracker(pid, args)
 	lastLine := ""
 	lastLog := time.Time{}
 	lastPhase := ""
@@ -931,8 +1104,13 @@ func spinUntilReady(stop <-chan struct{}, log *threadSafeBuffer, start time.Time
 		if log != nil {
 			logTail = log.Tail(64 * 1024)
 		}
-		snap := progress.Snapshot()
-		status := startupStatus(logTail, time.Since(start), timeout, snap)
+		now := time.Now()
+		snap, grew, bytesGrew := progress.Sample(now)
+		if grew {
+			watch.progressed(now, bytesGrew)
+		}
+		view := statusLimit{total: watch.limit.total, window: watch.limit.window, idle: watch.idle(now)}
+		status := startupStatusLimit(logTail, now.Sub(start), view, snap)
 		phase := startupPhase(logTail)
 		if tty {
 			line := fitStatusLine(fmt.Sprintf("%s  %s", spinnerFrames[i%len(spinnerFrames)], status))
@@ -943,9 +1121,9 @@ func spinUntilReady(stop <-chan struct{}, log *threadSafeBuffer, start time.Time
 		}
 		if lastLog.IsZero() || time.Since(lastLog) >= loadProgressLogEvery || phase != lastPhase {
 			if logEvents {
-				logStartupEvent(true, logW, "[launch] loading %s", status)
+				logStartupEvent(true, logW, "%s loading %s", tag, status)
 			} else if !tty {
-				fmt.Fprintf(os.Stderr, "[launch] loading %s\n", status)
+				fmt.Fprintf(os.Stderr, "%s loading %s\n", tag, status)
 			}
 			lastLog = time.Now()
 			lastPhase = phase
@@ -991,11 +1169,29 @@ func terminalColumns() int {
 }
 
 type loadProgress struct {
-	Done  int64
-	Total int64
+	// Done of Total bytes had to be read; Cached bytes were already in page
+	// cache when the start began and are not part of Total.
+	Done   int64
+	Total  int64
+	Cached int64
+	// Rate is the recent byte rate, RateKnown once samples span enough time.
+	Rate      float64
+	RateKnown bool
 }
 
+// statusLimit is what the status line says about how the start can end.
+type statusLimit struct {
+	total, window, idle time.Duration
+}
+
+// loadIdleShown is the silence after which the status line names it.
+const loadIdleShown = 10 * time.Second
+
 func startupStatus(logText string, elapsed, timeout time.Duration, progress loadProgress) string {
+	return startupStatusLimit(logText, elapsed, statusLimit{total: timeout}, progress)
+}
+
+func startupStatusLimit(logText string, elapsed time.Duration, limit statusLimit, progress loadProgress) string {
 	parts := make([]string, 0, 5)
 	pct := 0
 	if progress.Total > 0 && progress.Done > 0 {
@@ -1008,17 +1204,31 @@ func startupStatus(logText string, elapsed, timeout time.Duration, progress load
 	} else if pct >= 95 && phase == "loading model weights" {
 		phase = "finalizing model load (most weights read)"
 	}
+	if progress.Total <= 0 && progress.Cached > 0 {
+		phase += " (weights already in page cache)"
+	}
 	parts = append(parts, phase)
-	if timeout > 0 {
-		parts = append(parts, fmt.Sprintf("elapsed %s (limit %s)", elapsed.Round(time.Second), timeout.Round(time.Second)))
-	} else {
-		parts = append(parts, fmt.Sprintf("elapsed %s", elapsed.Round(time.Second)))
+	elapsedText := elapsed.Round(time.Second).String()
+	switch {
+	case limit.window > 0 && limit.idle >= loadIdleShown:
+		parts = append(parts, fmt.Sprintf("elapsed %s (no load progress for %s of %s)", elapsedText,
+			limit.idle.Round(time.Second), limit.window.Round(time.Second)))
+	case limit.window > 0:
+		parts = append(parts, fmt.Sprintf("elapsed %s (stops after %s without progress)", elapsedText, limit.window.Round(time.Second)))
+	case limit.total > 0:
+		parts = append(parts, fmt.Sprintf("elapsed %s (limit %s)", elapsedText, limit.total.Round(time.Second)))
+	default:
+		parts = append(parts, fmt.Sprintf("elapsed %s", elapsedText))
 	}
 	if eta := loadETA(elapsed, progress); eta > 0 {
 		parts = append(parts, fmt.Sprintf("eta ~%s", eta))
 	}
 	if progress.Total > 0 && progress.Done > 0 {
-		parts = append(parts, fmt.Sprintf("read %s/%s", formatGiB(progress.Done), formatGiB(progress.Total)))
+		read := fmt.Sprintf("read %s/%s", formatLoadBytes(progress.Done), formatLoadBytes(progress.Total))
+		if progress.Cached > 0 {
+			read += fmt.Sprintf(" (+%s cached before start)", formatLoadBytes(progress.Cached))
+		}
+		parts = append(parts, read)
 	}
 	if line := latestBackendLine(logText); line != "" {
 		parts = append(parts, truncateStatus(line, 90))
@@ -1030,11 +1240,15 @@ func loadETA(elapsed time.Duration, p loadProgress) time.Duration {
 	if p.Total <= 0 || p.Done <= 0 || p.Done >= p.Total {
 		return 0
 	}
-	sec := elapsed.Seconds()
-	if sec < 2 {
-		return 0
+	rate := p.Rate
+	if !p.RateKnown {
+		// No recent window yet: the average since the start.
+		sec := elapsed.Seconds()
+		if sec < 2 {
+			return 0
+		}
+		rate = float64(p.Done) / sec
 	}
-	rate := float64(p.Done) / sec
 	if rate < 1024 {
 		return 0
 	}
@@ -1132,48 +1346,144 @@ func tailLines(s string, n int) string {
 }
 
 type loadProgressTracker struct {
-	pid      int
+	pid int
+	// paths maps each shard, resolved through symlinks, to its size.
 	paths    map[string]int64
 	total    int64
 	observed map[string]int64
 	// Backend initialization may reopen or seek the same shard, so the current
 	// fd offsets can move backwards. Never regress the user-visible progress.
 	maxDone int64
+
+	readers loadSignalReaders
+	shards  *shardCache
+	// scopeUnit is the backend's systemd scope, empty when uncontained; its
+	// memory.stat counters are read only from that scope's own cgroup.
+	scopeUnit string
+	cgroup    string
+	log       *threadSafeBuffer
+	hi        loadSignals
+	samples   []progressSample
 }
 
-func newLoadProgressTracker(pid int, args []string) *loadProgressTracker {
-	paths, total := modelShardPaths(modelPathFromArgs(args))
-	return &loadProgressTracker{pid: pid, paths: paths, total: total, observed: map[string]int64{}}
+type progressSample struct {
+	at   time.Time
+	done int64
 }
 
-func (t *loadProgressTracker) Snapshot() loadProgress {
-	if t == nil || t.pid <= 0 || t.total <= 0 {
-		return loadProgress{}
+// loadRateSpan is how far back the recent rate (and the ETA) looks.
+const loadRateSpan = 20 * time.Second
+
+// newLoadProgressTrackerWith opens the model shards for cachestat before the
+// backend starts, so the baseline is the page cache the load found.
+func newLoadProgressTrackerWith(pid int, args []string, readers loadSignalReaders, scopeUnit string, log *threadSafeBuffer) *loadProgressTracker {
+	argvPaths, total := modelShardPaths(modelPathFromArgs(args))
+	paths, open := resolveShardPaths(argvPaths)
+	t := &loadProgressTracker{pid: pid, paths: paths, total: total, observed: map[string]int64{},
+		readers: readers, scopeUnit: scopeUnit, log: log, hi: unknownLoadSignals()}
+	if total > 0 {
+		t.shards = openShardCaches(open, readers.openCachestat)
 	}
-	pids := processFamilyPIDs(t.pid)
-	done := t.fdPositions(pids)
-	if done == 0 {
-		for _, pid := range pids {
-			if v := procRChar(pid); v > done {
-				done = v
+	return t
+}
+
+// Close releases the shard descriptors opened for cachestat.
+func (t *loadProgressTracker) Close() {
+	if t != nil {
+		t.shards.Close()
+	}
+}
+
+// Sample reads every load signal once. It returns the user-visible progress,
+// whether any signal grew since the previous sample, and whether the
+// bytes-loaded figure itself grew.
+//
+// Bytes loaded = max(cachestat growth, family read_bytes), clamped to what
+// had to be read and never moving backwards. Without cachestat the family's
+// RssFile stands in (correct without memory pressure, it stalls at a cgroup
+// limit); without /proc, today's fd-offset/rchar figure.
+func (t *loadProgressTracker) Sample(now time.Time) (loadProgress, bool, bool) {
+	if t == nil {
+		return loadProgress{}, false, false
+	}
+	sig := unknownLoadSignals()
+	var pids []int
+	if t.pid > 0 {
+		pids = processFamilyPIDsIn(t.procRoot(), t.pid)
+		sig.ReadBytes = familySum(t.procRoot(), pids, "io", "read_bytes", 1)
+		sig.RssFile = familySum(t.procRoot(), pids, "status", "RssFile", 1024)
+		if t.cgroup == "" {
+			t.cgroup = scopeCgroupPath(t.procRoot(), pids, t.scopeUnit)
+		}
+		sig.ScopeEvents = scopeMemoryEvents(t.readers.cgroupRoot, t.cgroup)
+	}
+	if t.log != nil {
+		sig.LogBytes = int64(t.log.Written())
+	}
+	sig.Cached, sig.CacheGrowth = t.shards.delta()
+	if t.total > 0 && t.shards == nil && sig.RssFile < 0 && len(pids) > 0 {
+		sig.Legacy = t.fdPositions(pids)
+		if sig.Legacy == 0 {
+			for _, pid := range pids {
+				if v := procRCharIn(t.procRoot(), pid); v > sig.Legacy {
+					sig.Legacy = v
+				}
 			}
 		}
 	}
-	if done > t.total {
-		done = t.total
+	grew := sig.grewFrom(&t.hi)
+	if t.total <= 0 {
+		return loadProgress{}, grew, false
 	}
+
+	need, cached := t.total, int64(0)
+	var done int64
+	switch {
+	case t.shards != nil:
+		// Pages already cached at the start are not read again: count them
+		// apart, so a warm load is not a bar that never closes.
+		cached = min(t.shards.baseCache, t.total)
+		need = t.total - cached
+		done = max(sig.Cached, sig.CacheGrowth, sig.ReadBytes)
+	case sig.RssFile >= 0:
+		done = max(sig.RssFile, sig.ReadBytes)
+	default:
+		done = max(sig.Legacy, 0)
+	}
+	done = min(max(done, 0), need)
+	bytesGrew := done > t.maxDone
 	if done < t.maxDone {
 		done = t.maxDone
 	} else {
 		t.maxDone = done
 	}
-	return loadProgress{Done: done, Total: t.total}
+	p := loadProgress{Done: done, Total: need, Cached: cached}
+	p.Rate, p.RateKnown = t.recentRate(now, done)
+	return p, grew || bytesGrew, bytesGrew
+}
+
+// recentRate is the byte rate over the last loadRateSpan, known once the
+// samples span two seconds. An ETA from the whole elapsed time would stay
+// optimistic after a stall and pessimistic after a slow start.
+func (t *loadProgressTracker) recentRate(now time.Time, done int64) (float64, bool) {
+	t.samples = append(t.samples, progressSample{at: now, done: done})
+	cut := 0
+	for cut < len(t.samples)-2 && now.Sub(t.samples[cut+1].at) >= loadRateSpan {
+		cut++
+	}
+	t.samples = t.samples[cut:]
+	first := t.samples[0]
+	span := now.Sub(first.at).Seconds()
+	if span < 2 {
+		return 0, false
+	}
+	return float64(done-first.done) / span, true
 }
 
 func (t *loadProgressTracker) fdPositions(pids []int) int64 {
 	byPath := map[string]int64{}
 	for _, pid := range pids {
-		dir := fmt.Sprintf("/proc/%d/fd", pid)
+		dir := filepath.Join(t.procRoot(), strconv.Itoa(pid), "fd")
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
@@ -1188,7 +1498,7 @@ func (t *loadProgressTracker) fdPositions(pids []int) int64 {
 			if !ok {
 				continue
 			}
-			pos := fdPosition(pid, fd)
+			pos := fdPositionIn(t.procRoot(), pid, fd)
 			if pos > size {
 				pos = size
 			}
@@ -1200,11 +1510,21 @@ func (t *loadProgressTracker) fdPositions(pids []int) int64 {
 	return t.recordPositions(byPath)
 }
 
-func processFamilyPIDs(root int) []int {
+func (t *loadProgressTracker) procRoot() string {
+	if t.readers.procRoot == "" {
+		return "/proc"
+	}
+	return t.readers.procRoot
+}
+
+func processFamilyPIDsIn(procRoot string, root int) []int {
 	if root <= 0 {
 		return nil
 	}
-	entries, err := os.ReadDir("/proc")
+	if procRoot == "" {
+		procRoot = "/proc"
+	}
+	entries, err := os.ReadDir(procRoot)
 	if err != nil {
 		return []int{root}
 	}
@@ -1217,7 +1537,7 @@ func processFamilyPIDs(root int) []int {
 		if err != nil {
 			continue
 		}
-		ppid := procPPid(pid)
+		ppid := procPPidIn(procRoot, pid)
 		if ppid > 0 {
 			children[ppid] = append(children[ppid], pid)
 		}
@@ -1240,8 +1560,8 @@ func processFamilyPIDs(root int) []int {
 	return out
 }
 
-func procPPid(pid int) int {
-	f, err := os.Open(fmt.Sprintf("/proc/%d/status", pid))
+func procPPidIn(procRoot string, pid int) int {
+	f, err := os.Open(filepath.Join(procRoot, strconv.Itoa(pid), "status"))
 	if err != nil {
 		return 0
 	}
@@ -1287,8 +1607,8 @@ func (t *loadProgressTracker) recordPositions(current map[string]int64) int64 {
 	return done
 }
 
-func fdPosition(pid int, fd string) int64 {
-	f, err := os.Open(fmt.Sprintf("/proc/%d/fdinfo/%s", pid, fd))
+func fdPositionIn(procRoot string, pid int, fd string) int64 {
+	f, err := os.Open(filepath.Join(procRoot, strconv.Itoa(pid), "fdinfo", fd))
 	if err != nil {
 		return 0
 	}
@@ -1308,8 +1628,11 @@ func fdPosition(pid int, fd string) int64 {
 	return 0
 }
 
-func procRChar(pid int) int64 {
-	f, err := os.Open(fmt.Sprintf("/proc/%d/io", pid))
+func procRCharIn(procRoot string, pid int) int64 {
+	if procRoot == "" {
+		procRoot = "/proc"
+	}
+	f, err := os.Open(filepath.Join(procRoot, strconv.Itoa(pid), "io"))
 	if err != nil {
 		return 0
 	}

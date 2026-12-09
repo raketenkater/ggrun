@@ -805,8 +805,10 @@ func runGuardedAllocationPreflight(req *launchRequest, be *backendInfo, cfg *con
 	// reclaimable page cache, so a hard cap at the resident budget OOM-kills a
 	// probe the launch would survive. Routing through the shared builder keeps
 	// probe and launch from ever diverging.
-	probeOpts := backendStartOptions(req, caps, be, envOverrides, args)
-	p, startErr := server.StartWithTimeoutToOptions(args, port, timeout, io.Discard, io.Discard, probeOpts)
+	limit := cfg.Work.loadLimit(timeout)
+	probeTimeout, probeOpts := allocationProbeStartOptions(limit, backendStartOptions(req, caps, be, envOverrides, args), os.Stderr)
+	p, startErr := server.StartWithTimeoutToOptions(args, port, probeTimeout, io.Discard, io.Discard, probeOpts)
+	cfg.Work.endLoad(timeout, time.Since(probeStarted))
 	logData := ""
 	var cgroupPeakBytes uint64
 	var cgroupOOMKills uint64
@@ -821,7 +823,7 @@ func runGuardedAllocationPreflight(req *launchRequest, be *backendInfo, cfg *con
 	}
 	outcome, reason, lastOutputAge := describeStartOutcome(startErr)
 	cfg.Work.record(launchWorkRecord{Kind: "contained-probe", LoadedWeights: true, Model: modelBasename(model), Backend: backendIdentity(be),
-		ArgvHash: argvHash(serverArgs), EvidenceKey: key, ElapsedSec: time.Since(probeStarted).Seconds(), TimeoutSec: timeout.Seconds(),
+		ArgvHash: argvHash(serverArgs), EvidenceKey: key, ElapsedSec: time.Since(probeStarted).Seconds(), TimeoutSec: limit.seconds(), NoProgress: limit.Window > 0,
 		Outcome: outcome, Reason: reason, LastOutputAge: lastOutputAge, CgroupPeakMiB: bytesToMiBCeil(cgroupPeakBytes), OOMKills: cgroupOOMKills})
 	summary := memprobe.Summary{Devices: map[int]memprobe.DeviceMemory{}}
 	if guardLogPath != "" {
@@ -2059,6 +2061,16 @@ type configForPreflight struct {
 	// baseline still holds its memory. Gated rows then cannot use live
 	// readings, and a device left without one makes the outcome inconclusive.
 	BaselineServing bool
+}
+
+// allocationProbeStartOptions gives the contained probe the limit of its
+// admission phase (the no-progress window for an ordinary start) and a
+// progress line of its own: the probe can do the whole cold read of a model,
+// and its backend output is discarded.
+func allocationProbeStartOptions(limit loadLimit, opts server.StartOptions, progress io.Writer) (time.Duration, server.StartOptions) {
+	timeout, opts := limit.startOptions(opts)
+	opts.ProgressOut, opts.ProgressTag = progress, "[launch] allocation probe:"
+	return timeout, opts
 }
 
 // allocationProbeTimeout bounds the contained allocation probe. A --dry-run

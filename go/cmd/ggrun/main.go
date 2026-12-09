@@ -355,6 +355,19 @@ func formatCommand(args []string) string {
 	return strings.Join(quoted, " ")
 }
 
+// configHealthTimeout is the user's HEALTH_TIMEOUT (seconds), zero when unset.
+func configHealthTimeout(cfg *config.Config) time.Duration {
+	if cfg == nil || cfg.HealthTimeout <= 0 {
+		return 0
+	}
+	return time.Duration(cfg.HealthTimeout) * time.Second
+}
+
+// autoStartupTimeout is a model's size-scaled startup ceiling. An ordinary
+// start uses it as its no-progress window: the start fails only when no load
+// signal grew for this long (admissionWork.loadLimit). Optimizer challengers
+// and restorations keep it as a hard total, and the calibration budget prices
+// unobserved loads at it.
 func autoStartupTimeout(model *placement.ModelProfile) time.Duration {
 	if model == nil {
 		return 2 * time.Minute
@@ -376,7 +389,13 @@ const longModelLoadWarningThresholdBytes int64 = 64 * 1024 * 1024 * 1024
 // prompt. Large resident/offloaded checkpoints can spend minutes in a contained
 // allocation probe and may need one corrected retry; say that before the first
 // backend load so an otherwise quiet terminal is not mistaken for a hang.
-func longModelLoadWarning(model *placement.ModelProfile, timeout time.Duration) string {
+func longModelLoadWarning(model *placement.ModelProfile, window time.Duration) string {
+	return longModelLoadWarningLimit(model, window, 0)
+}
+
+// longModelLoadWarningLimit names how a start ends: after window without load
+// progress, or at the user's HEALTH_TIMEOUT when that is set.
+func longModelLoadWarningLimit(model *placement.ModelProfile, window, healthTimeout time.Duration) string {
 	if model == nil {
 		return ""
 	}
@@ -391,9 +410,13 @@ func longModelLoadWarning(model *placement.ModelProfile, timeout time.Duration) 
 	if model.IsMoE {
 		kind = "MoE model"
 	}
+	limit := fmt.Sprintf("stops only after %s without load progress", window)
+	if healthTimeout > 0 {
+		limit = fmt.Sprintf("stops at HEALTH_TIMEOUT %s", healthTimeout)
+	}
 	return fmt.Sprintf(
-		"[launch] Long first load ahead: this %s is %s. Allocation measurement and a bounded recovery may load it more than once; each attempt can take several minutes (startup limit %s). Progress will continue below.",
-		kind, formatModelBytes(sizeBytes), timeout,
+		"[launch] Long first load ahead: this %s is %s. Allocation measurement and a bounded recovery may load it more than once; each attempt can take several minutes and %s. Progress will continue below.",
+		kind, formatModelBytes(sizeBytes), limit,
 	)
 }
 
@@ -4551,9 +4574,9 @@ func hostReclaimCeilingMB(req *launchRequest, caps *detect.Capabilities) int {
 	return ceiling
 }
 
-func startLaunchProcess(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, serverArgs []string, timeout time.Duration) (*server.Process, error) {
+func startLaunchProcess(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, serverArgs []string, limit loadLimit) (*server.Process, error) {
 	ensureAMDComputeProfile(req, os.Stderr) // planned and admitted: the first production start
-	startOpts := backendStartOptions(req, caps, be, hostExpertPinningEnv(be, serverArgs), serverArgs)
+	timeout, startOpts := limit.startOptions(backendStartOptions(req, caps, be, hostExpertPinningEnv(be, serverArgs), serverArgs))
 	if req.ClaudeCode {
 		// In Claude Code mode ggrun hands the terminal to the `claude` client, so
 		// the backend's ongoing per-request logs must go to a file instead of
@@ -5169,6 +5192,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 		cacheDir = cfg.CacheDir
 	}
 	work := newAdmissionWork(phase, timeout, autoStartupTimeout(model), maxLoads, cacheDir, nil)
+	work.healthTimeout = configHealthTimeout(cfg)
 	// A refusal is cheap only when this admission read no weights. The class of
 	// the final error cannot say that: a memory deficit or compatibility verdict
 	// can arrive after a contained probe loaded the whole model.
@@ -5701,12 +5725,14 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 		}
 		resourceBaseline := captureLaunchResourceBaseline(caps)
 		loadStarted := time.Now()
-		p, err := startLaunchProcess(req, cfg, model, be, caps, serverArgs, processTimeout)
+		limit := work.loadLimit(processTimeout)
+		p, err := startLaunchProcess(req, cfg, model, be, caps, serverArgs, limit)
 		loadElapsed := time.Since(loadStarted)
+		work.endLoad(processTimeout, loadElapsed)
 		{
 			outcome, reason, lastOutputAge := describeStartOutcome(err)
 			rec := launchWorkRecord{Kind: "production", LoadedWeights: true, Model: modelBasename(model), Backend: backendIdentity(be),
-				ArgvHash: argvHash(serverArgs), ElapsedSec: loadElapsed.Seconds(), TimeoutSec: processTimeout.Seconds(),
+				ArgvHash: argvHash(serverArgs), ElapsedSec: loadElapsed.Seconds(), TimeoutSec: limit.seconds(), NoProgress: limit.Window > 0,
 				Outcome: outcome, Reason: reason, LastOutputAge: lastOutputAge}
 			if p != nil {
 				if peak, peakErr := p.MemoryPeakBytes(); peakErr == nil {
@@ -7429,7 +7455,7 @@ func cmdLaunch(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	if warning := longModelLoadWarning(model, autoStartupTimeout(model)); warning != "" {
+	if warning := longModelLoadWarningLimit(model, autoStartupTimeout(model), configHealthTimeout(cfg)); warning != "" {
 		fmt.Fprintln(os.Stderr, warning)
 	}
 
