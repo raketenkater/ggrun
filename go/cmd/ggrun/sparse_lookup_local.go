@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"debug/elf"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/raketenkater/ggrun/pkg/backends"
 	"github.com/raketenkater/ggrun/pkg/config"
@@ -25,8 +28,8 @@ import (
 // commit: a commit would also cover every other diff built from it, and the
 // launcher binary alone would not do either, since modern builds are thin
 // launchers over sibling libraries that hold the loader. An entry therefore
-// names the sha256 of the server binary and of each library it loads from its
-// directory (and of the fit tool when it states an oracle accounting). A match
+// names the sha256 of the server binary and of each library in its directory
+// (and of the fit tool when it states an oracle accounting). A match
 // makes the capability file-backed exactly as a public entry would; no file,
 // or no match, leaves today's behaviour.
 const localSparseLookupLoadersFile = "sparse-loaders.json"
@@ -143,7 +146,7 @@ func validateLocalLoaderFiles(files map[string]string) error {
 // listed digest. A missing or unreadable file is a mismatch.
 func localLoaderFilesMatch(dir string, files map[string]string) bool {
 	for name, want := range files {
-		got, err := fileSHA256(filepath.Join(dir, name))
+		got, err := fileSHA256Cached(filepath.Join(dir, name))
 		if err != nil || !strings.EqualFold(got, want) {
 			return false
 		}
@@ -151,7 +154,99 @@ func localLoaderFilesMatch(dir string, files map[string]string) bool {
 	return true
 }
 
-func fileSHA256(path string) (string, error) {
+// isBackendLibrary is a shared library a backend build may load from its own
+// directory (the library hub's rule, plus Windows DLLs).
+func isBackendLibrary(name string) bool {
+	lower := strings.ToLower(name)
+	return strings.HasSuffix(lower, ".so") || strings.Contains(lower, ".so.") ||
+		strings.HasSuffix(lower, ".dylib") || strings.HasSuffix(lower, ".dll")
+}
+
+// localLoaderCoversLibraries reports whether the listed files account for
+// every distinct library file in dir (a symlinked name covers its target). An
+// unlisted library means a different build, so the entry does not match. A
+// directory without libraries is accepted only for a binary that does not
+// load llama/ggml libraries from elsewhere.
+func localLoaderCoversLibraries(dir, binary string, listed ...map[string]string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	covered := map[string]bool{}
+	for _, files := range listed {
+		for name := range files {
+			if real, err := filepath.EvalSymlinks(filepath.Join(dir, name)); err == nil {
+				covered[real] = true
+			}
+		}
+	}
+	libraries := 0
+	for _, e := range entries {
+		if e.IsDir() || !isBackendLibrary(e.Name()) {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return false
+		}
+		if fi, err := os.Stat(real); err != nil || fi.IsDir() {
+			continue
+		}
+		libraries++
+		if !covered[real] {
+			return false
+		}
+	}
+	return libraries > 0 || !binaryNeedsBackendLibraries(binary)
+}
+
+// binaryNeedsBackendLibraries reports whether an ELF binary names a llama or
+// ggml library it would load from outside its directory. Non-ELF files are
+// treated as self-contained.
+func binaryNeedsBackendLibraries(path string) bool {
+	f, err := elf.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	libs, err := f.ImportedLibraries()
+	if err != nil {
+		return true
+	}
+	for _, lib := range libs {
+		if strings.HasPrefix(lib, "libllama") || strings.HasPrefix(lib, "libggml") || strings.HasPrefix(lib, "libmtmd") {
+			return true
+		}
+	}
+	return false
+}
+
+type fileDigest struct {
+	size    int64
+	modTime time.Time
+	sum     string
+}
+
+var (
+	localSparseLookupMu      sync.Mutex
+	localSparseLookupDigests = map[string]fileDigest{}
+	localSparseLookupParsed  = map[string]localSparseLookupParse{}
+	localSparseLookupPrinted = map[string]bool{}
+)
+
+// fileSHA256Cached hashes a file once per (path, size, mtime): placement asks
+// on every replan, and a file replaced in place is hashed again.
+func fileSHA256Cached(path string) (string, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	localSparseLookupMu.Lock()
+	d, ok := localSparseLookupDigests[path]
+	localSparseLookupMu.Unlock()
+	if ok && d.size == fi.Size() && d.modTime.Equal(fi.ModTime()) {
+		return d.sum, nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -161,7 +256,11 @@ func fileSHA256(path string) (string, error) {
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	sum := hex.EncodeToString(h.Sum(nil))
+	localSparseLookupMu.Lock()
+	localSparseLookupDigests[path] = fileDigest{size: fi.Size(), modTime: fi.ModTime(), sum: sum}
+	localSparseLookupMu.Unlock()
+	return sum, nil
 }
 
 // resolvedBackendBinary is the file the backend path runs, with PATH lookup
@@ -181,8 +280,9 @@ func resolvedBackendBinary(path string) (string, error) {
 }
 
 // matchLocalSparseLookupLoaders turns matching entries into contracts. The
-// server files must include the resolved binary itself; the oracle stays
-// unknown unless the fit tool beside it matches too.
+// server files must include the resolved binary itself and, with the fit
+// files, every library in its directory; the oracle stays unknown unless the
+// fit tool beside it matches too.
 func matchLocalSparseLookupLoaders(path string, entries []localSparseLookupLoader, serverPath string) []sparseLookupLoaderContract {
 	resolved, err := resolvedBackendBinary(serverPath)
 	if err != nil {
@@ -191,7 +291,8 @@ func matchLocalSparseLookupLoaders(path string, entries []localSparseLookupLoade
 	dir := filepath.Dir(resolved)
 	var out []sparseLookupLoaderContract
 	for _, e := range entries {
-		if _, ok := e.Server[filepath.Base(resolved)]; !ok || !localLoaderFilesMatch(dir, e.Server) {
+		if _, ok := e.Server[filepath.Base(resolved)]; !ok || !localLoaderFilesMatch(dir, e.Server) ||
+			!localLoaderCoversLibraries(dir, resolved, e.Server, e.Fit) {
 			continue
 		}
 		oracle := sparseLookupOracleUnknown
@@ -208,73 +309,79 @@ func matchLocalSparseLookupLoaders(path string, entries []localSparseLookupLoade
 	return out
 }
 
-type localSparseLookupResult struct {
-	contracts []sparseLookupLoaderContract
-	err       error
+type localSparseLookupParse struct {
+	entries []localSparseLookupLoader
+	err     error
 }
 
-var (
-	localSparseLookupMu      sync.Mutex
-	localSparseLookupMemo    = map[string]localSparseLookupResult{}
-	localSparseLookupPrinted = map[string]bool{}
-)
+// loadLocalSparseLookupLoaders reads the contract file, if any. The parse is
+// cached per file state; it never hashes anything.
+func loadLocalSparseLookupLoaders() (string, []localSparseLookupLoader, error) {
+	path := localSparseLookupLoadersPath()
+	fi, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return path, nil, nil
+	}
+	if err != nil {
+		return path, nil, fmt.Errorf("local sparse-loader contracts %s: %v", path, err)
+	}
+	key := strings.Join([]string{path, fi.ModTime().String(), fmt.Sprint(fi.Size())}, "\x00")
+	localSparseLookupMu.Lock()
+	r, ok := localSparseLookupParsed[key]
+	localSparseLookupMu.Unlock()
+	if ok {
+		return path, r.entries, r.err
+	}
+	if data, err := os.ReadFile(path); err != nil {
+		r.err = fmt.Errorf("local sparse-loader contracts %s: %v", path, err)
+	} else {
+		r.entries, r.err = parseLocalSparseLookupLoaders(path, data)
+	}
+	localSparseLookupMu.Lock()
+	localSparseLookupParsed[key] = r
+	localSparseLookupMu.Unlock()
+	return path, r.entries, r.err
+}
 
 // localSparseLookupLoadersFor returns the local contracts matching this
-// backend build. Without a contract file it reads nothing else and hashes
-// nothing. Results are memoised per backend build and file state, since
-// placement asks on every replan.
+// backend build. Without a contract file it hashes nothing; file digests are
+// re-checked against each file's size and mtime on every call.
 func localSparseLookupLoadersFor(be *backendInfo) ([]sparseLookupLoaderContract, error) {
 	if be == nil {
 		return nil, nil
 	}
-	path := localSparseLookupLoadersPath()
-	fi, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+	path, entries, err := loadLocalSparseLookupLoaders()
+	if err != nil || len(entries) == 0 {
+		return nil, err
 	}
-	if err != nil {
-		return nil, fmt.Errorf("local sparse-loader contracts %s: %v", path, err)
-	}
-	key := strings.Join([]string{path, fi.ModTime().String(), fmt.Sprint(fi.Size()), be.Path, be.Identity}, "\x00")
-	localSparseLookupMu.Lock()
-	defer localSparseLookupMu.Unlock()
-	if r, ok := localSparseLookupMemo[key]; ok {
-		return r.contracts, r.err
-	}
-	var r localSparseLookupResult
-	data, err := os.ReadFile(path)
-	if err != nil {
-		r.err = fmt.Errorf("local sparse-loader contracts %s: %v", path, err)
-	} else if entries, perr := parseLocalSparseLookupLoaders(path, data); perr != nil {
-		r.err = perr
-	} else {
-		r.contracts = matchLocalSparseLookupLoaders(path, entries, be.Path)
-	}
-	localSparseLookupMemo[key] = r
-	return r.contracts, r.err
+	return matchLocalSparseLookupLoaders(path, entries, be.Path), nil
 }
 
-// checkLocalSparseLookupLoaders runs at launch before placement for a model
-// with a lookup tier: a malformed contract file refuses the launch, and a
-// matching contract is named once.
+// checkLocalSparseLookupLoaders runs at launch before placement: a malformed
+// contract file refuses every launch, and a local contract that covers this
+// model's lookup tables on this backend is named once.
 func checkLocalSparseLookupLoaders(be *backendInfo, model *placement.ModelProfile) error {
+	if _, _, err := loadLocalSparseLookupLoaders(); err != nil {
+		return err
+	}
 	if be == nil || model == nil || model.SparseLookupBytes <= 0 {
 		return nil
 	}
-	contracts, err := localSparseLookupLoadersFor(be)
-	if err != nil {
-		return err
+	if placement.NormalizeSparseLookupCapability(string(be.SparseLookupCapability)) == placement.SparseLookupAnonymous {
+		return nil
 	}
-	for _, c := range contracts {
-		key := c.Local + "\x00" + c.ID + "\x00" + be.Path
-		localSparseLookupMu.Lock()
-		printed := localSparseLookupPrinted[key]
-		localSparseLookupPrinted[key] = true
-		localSparseLookupMu.Unlock()
-		if !printed {
-			fmt.Fprintf(os.Stderr, "[sparse] local reviewed loader contract %s from %s matches %s (lookup accounting %s)\n",
-				c.ID, c.Local, be.Path, c.Oracle)
-		}
+	c, _ := sparseLookupLoaderFor(be, model.SparseLookupKind, runtime.GOOS)
+	if c == nil || c.Local == "" {
+		return nil
+	}
+	key := c.Local + "\x00" + c.ID + "\x00" + be.Path
+	localSparseLookupMu.Lock()
+	printed := localSparseLookupPrinted[key]
+	localSparseLookupPrinted[key] = true
+	localSparseLookupMu.Unlock()
+	if !printed {
+		fmt.Fprintf(os.Stderr, "[sparse] local reviewed loader contract %s from %s covers %s (lookup accounting %s)\n",
+			c.ID, c.Local, be.Path, c.Oracle)
 	}
 	return nil
 }

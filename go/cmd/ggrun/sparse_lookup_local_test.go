@@ -223,9 +223,73 @@ func TestLocalLoaderContractMalformedFileIsRefused(t *testing.T) {
 			t.Errorf("%s: malformed file gave %q (%s)", name, got, evidence)
 		}
 	}
-	// A model without a lookup tier is not refused over the file.
-	writeLocalContracts(t, "{contracts:")
-	if err := checkLocalSparseLookupLoaders(b.backend(), &placement.ModelProfile{}); err != nil {
-		t.Fatalf("model without a tier refused: %v", err)
+	// The file is refused for every launch, not only for lookup-tier models.
+	path := writeLocalContracts(t, "{contracts:")
+	if err := checkLocalSparseLookupLoaders(b.backend(), &placement.ModelProfile{}); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("model without a tier: want an error naming %s, got %v", path, err)
+	}
+	if err := checkLocalSparseLookupLoaders(nil, nil); err == nil {
+		t.Fatal("no backend: malformed file accepted")
+	}
+}
+
+// A long-lived process replans: a library replaced after a first match must
+// end the match, and an unlisted library in the directory is another build.
+func TestLocalLoaderContractFollowsTheFilesOnDisk(t *testing.T) {
+	b := newLocalBuild(t)
+	writeLocalContracts(t, localContractsJSON(t, b.entry()))
+	be := b.backend()
+	if got, _, _ := sparseLookupCapabilityFor(be, engramModel()); got != placement.SparseLookupFileBacked {
+		t.Fatalf("first match: %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(b.dir, "libllama.so.1"), []byte("swapped"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := sparseLookupCapabilityFor(be, engramModel()); got != placement.SparseLookupUnknown {
+		t.Fatalf("library swapped after a match still matched: %q", got)
+	}
+	if backendReviewedLazyLoader(be) {
+		t.Fatal("start scope kept the stale match")
+	}
+
+	c := newLocalBuild(t)
+	writeLocalContracts(t, localContractsJSON(t, c.entry()))
+	if err := os.WriteFile(filepath.Join(c.dir, "libggml-extra.so"), []byte("unlisted"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := sparseLookupCapabilityFor(c.backend(), engramModel()); got != placement.SparseLookupUnknown {
+		t.Fatalf("unlisted library in the build directory: %q", got)
+	}
+
+	// Launcher-only entry: the loader library it does not list ends the match.
+	d := newLocalBuild(t)
+	e := d.entry()
+	e["server"] = map[string]string{"llama-server": d.sums["llama-server"]}
+	writeLocalContracts(t, localContractsJSON(t, e))
+	if got, _, _ := sparseLookupCapabilityFor(d.backend(), engramModel()); got != placement.SparseLookupUnknown {
+		t.Fatalf("launcher-only entry matched: %q", got)
+	}
+}
+
+// A listed name that is a symlink (an soname) is checked by its target's
+// content and covers the target file.
+func TestLocalLoaderContractSymlinkedLibrary(t *testing.T) {
+	b := newLocalBuild(t)
+	real := filepath.Join(b.dir, "libllama.so.1")
+	if err := os.Rename(real, real+".2.3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("libllama.so.1.2.3", real); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	writeLocalContracts(t, localContractsJSON(t, b.entry()))
+	if got, _, _ := sparseLookupCapabilityFor(b.backend(), engramModel()); got != placement.SparseLookupFileBacked {
+		t.Fatalf("symlinked library: %q", got)
+	}
+	if err := os.WriteFile(real+".2.3", []byte("other loader"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := sparseLookupCapabilityFor(b.backend(), engramModel()); got != placement.SparseLookupUnknown {
+		t.Fatalf("symlink target changed but still matched: %q", got)
 	}
 }
