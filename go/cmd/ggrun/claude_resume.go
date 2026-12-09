@@ -344,6 +344,14 @@ func claudeResumeClientPort(rec claudesession.Record) int {
 	return rec.Port
 }
 
+// claudeLiveResumeSpec is the session spec for a resume against a live server.
+// The relaunch path replays the recorded argv; this path must honour the same
+// recorded search opt-out.
+func claudeLiveResumeSpec(rec claudesession.Record) *claudeSessionSpec {
+	return &claudeSessionSpec{ID: rec.SessionID, Resume: true, Workflow: rec.Workflow,
+		NoSearch: hasArg(rec.LaunchArgs, "--no-claude-search")}
+}
+
 // claudeResumeAgainstLive reopens a recorded session against a backend that is
 // already serving on the recorded port, instead of relaunching the recorded
 // launch shape only to die at guardPortFree. The server stays owned by whatever
@@ -351,7 +359,7 @@ func claudeResumeClientPort(rec claudesession.Record) int {
 func claudeResumeAgainstLive(cacheDir string, rec claudesession.Record) int {
 	fmt.Printf("[claude-code] A server is already running on the recorded port %d; resuming session %s against it.\n",
 		rec.Port, rec.SessionID)
-	spec := &claudeSessionSpec{ID: rec.SessionID, Resume: true, Workflow: rec.Workflow}
+	spec := claudeLiveResumeSpec(rec)
 	if spec.Workflow == nil {
 		if wf, cached := claudesession.LatestRun(claudeProjectsDir(), rec.WorkDir, rec.SessionID); wf != nil {
 			spec.Workflow, spec.Cached = wf, cached

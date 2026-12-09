@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/raketenkater/ggrun/pkg/claudesession"
 )
 
 func fakeUvx(t *testing.T) {
@@ -112,5 +114,16 @@ func TestProbeSearchEndpointFakedNetwork(t *testing.T) {
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("probe took %s, budget not enforced", d)
+	}
+}
+
+func TestLiveResumeKeepsRecordedSearchOptOut(t *testing.T) {
+	rec := claudesession.Record{SessionID: "s", LaunchArgs: []string{"m.gguf", "--claude-code", "--no-claude-search"}}
+	if !claudeLiveResumeSpec(rec).NoSearch {
+		t.Fatal("a recorded --no-claude-search must survive a resume against a live server")
+	}
+	rec.LaunchArgs = []string{"m.gguf", "--claude-code"}
+	if claudeLiveResumeSpec(rec).NoSearch {
+		t.Fatal("no recorded opt-out must leave search on")
 	}
 }
