@@ -555,3 +555,135 @@ func TestAMDSelectionTwinProofNeedsTwiceTheTolerance(t *testing.T) {
 		t.Fatalf("swapped listing within the tolerance: %v, planned %+v, want the fuller twin's 1100", err, caps)
 	}
 }
+
+// mi50ListedUse sets the use card position k of loader's listing shows
+// (the listing adds its usual 100 MiB to usedMB).
+func mi50ListedUse(loader fakeVulkanLoader, k, usedMB int) {
+	loader.devices[1+k].usedMB = usedMB - 100
+}
+
+// With three or more twins one far-off twin satisfies the proof's distinct
+// uses, so two twins within twice the tolerance of each other can still pass
+// swapped: each ordinal reads within the tolerance of its paired twin. The
+// plan charges each twin at the fullest use among the twins the proof cannot
+// tell from it, so a swap between them is never under-charged; twins it does
+// tell apart (an idle card beside a busy one) keep their own use, and with
+// two twins nothing changes.
+func TestAMDSelectionTwinProofChargesNearEqualTwins(t *testing.T) {
+	selectorsOn(t)
+	for _, tc := range []struct {
+		name   string
+		used   []int // amdgpu use per card, PCI order
+		listed []int // use the listing shows per ordinal; nil = used
+		flag   string
+		want   []int // planned use per selected card
+	}{
+		// Two twins: as before.
+		{"two distinct", []int{300, 20000}, nil, "amd:0", []int{300}},
+		{"two distinct, busy", []int{300, 20000}, nil, "amd:1", []int{20000}},
+		{"two near-equal", []int{900, 20}, nil, "amd:1", []int{900}},
+		// Three twins: cards 0 and 1 swapped in the Vulkan order, each
+		// listing 1024 MiB from its true use (within the tolerance), so the
+		// proof passes; card 0 would be planned at 0 MiB on a card holding 2048.
+		{"three, swap passes the proof", []int{0, 2048, 20000}, []int{1024, 1024, 20000}, "amd:0", []int{2048}},
+		{"three, swap, other twin", []int{0, 2048, 20000}, []int{1024, 1024, 20000}, "amd:1", []int{2048}},
+		{"three, busy twin keeps its own", []int{0, 2048, 20000}, []int{1024, 1024, 20000}, "amd:2", []int{20000}},
+		{"three idle", []int{20, 30, 10}, nil, "amd:0,amd:1,amd:2", []int{30, 30, 30}},
+		{"three, idle beside busy", []int{20, 30, 20000}, nil, "amd:0,amd:1", []int{30, 30}},
+		// Six twins: one busy, five idle: the idle ones stay charged at idle.
+		{"six, one busy", []int{20000, 10, 40, 20, 0, 30}, nil, "amd:1,amd:2,amd:3", []int{40, 40, 40}},
+		{"six idle", []int{10, 40, 20, 0, 30, 5}, nil, "amd:4", []int{40}},
+		// Six twins, two used near-equally (900 MiB apart): both at the
+		// fuller, the idle ones and the busy one at their own.
+		{"six, near-equal pair", []int{20000, 0, 0, 9000, 9900, 0}, nil, "amd:1,amd:3,amd:4", []int{0, 9900, 9900}},
+		// A chain: each twin at the fullest within twice the tolerance of it.
+		{"six, chain", []int{0, 1500, 3000, 20000, 25000, 30000}, nil, "amd:0,amd:1,amd:2", []int{1500, 3000, 3000}},
+	} {
+		n := len(tc.used)
+		root := fakeMI50Sysfs(t, n, false, tc.used...)
+		loader := mi50Loader(n, false, tc.used...)
+		for k, u := range tc.listed {
+			mi50ListedUse(loader, k, u)
+		}
+		var calls []string
+		req, caps, err := resolveMI50Selection(t, root, tc.flag, n, loader, &calls)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if len(caps.GPUs) != len(tc.want) {
+			t.Fatalf("%s: %d GPUs, want %d", tc.name, len(caps.GPUs), len(tc.want))
+		}
+		for k, g := range caps.GPUs {
+			if g.VRAMUsedMB != tc.want[k] {
+				t.Fatalf("%s: %s (%s) planned at %d MiB, want %d", tc.name, req.vendorSelection.Devices[k].Token, g.PCIBusID, g.VRAMUsedMB, tc.want[k])
+			}
+		}
+	}
+}
+
+// End to end through the gated admission: the swapped near-equal twin of the
+// three-twin case is admitted against the fuller twin's use, not against the
+// listing's 1024 MiB figure for the emptier one.
+func TestAMDAdmissionChargesNearEqualTwinAtFullest(t *testing.T) {
+	selectorsOn(t)
+	used := []int{0, 2048, 20000}
+	root := fakeMI50Sysfs(t, 3, false, used...)
+	saved := amdgpuSysfsRoot
+	amdgpuSysfsRoot = root
+	t.Cleanup(func() { amdgpuSysfsRoot = saved })
+	savedListing := admissionListing
+	// Ordinal 0 is card 1 (2048 MiB used), listed 1024 MiB under its use.
+	admissionListing = func(string) (string, error) {
+		return "Available devices:\n  Vulkan0: " + mi50VulkanName + " (32752 MiB, 31728 MiB free)\n", nil
+	}
+	t.Cleanup(func() { admissionListing = savedListing })
+	loader := mi50Loader(3, false, used...)
+	mi50ListedUse(loader, 0, 1024)
+	mi50ListedUse(loader, 1, 1024)
+	var calls []string
+	req, caps, err := resolveMI50Selection(t, root, "amd:0", 3, loader, &calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !req.vendorSelection.Devices[0].TwinOrderProven {
+		t.Fatal("the case needs a passing proof")
+	}
+	rows, err := buildAdmissionRows(&backendInfo{Path: "/x/llama-server-vulkan", Tag: "vulkan", Dialect: "vulkan"}, caps, sysfsDisplays(t, root, nil)(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows.devices) != 1 || !rows.devices[0].FreeOK || rows.devices[0].FreeMB != synthAMDT-2048 {
+		t.Fatalf("admitted %s, want %d MiB free", rows.summary(), synthAMDT-2048)
+	}
+}
+
+// Paths the near-equal charge must not reach: a card with no identical twin
+// (another device id, near-equal use), HIP (each twin named by its KFD id,
+// near-equal uses) and a launch with no AMD selection (CUDA's numeric
+// --gpus), which keeps its caps untouched.
+func TestNearEqualTwinChargeLeavesOtherPathsAlone(t *testing.T) {
+	selectorsOn(t)
+	own := detect.PCIDisplay{Address: mi50Address(0), DeviceID: "0x66a1", VRAMUsedMB: 100}
+	other := detect.PCIDisplay{Address: mi50Address(1), DeviceID: "0x738c", VRAMUsedMB: 1500}
+	if got := vulkanPlannedUsedMB(vendorDevice{Display: own, Twins: amdTwins(own, []detect.PCIDisplay{own, other})}); got != 100 {
+		t.Fatalf("distinct card beside a near-equal one planned at %d MiB, want its own 100", got)
+	}
+
+	used := []int{0, 900, 20000}
+	root := fakeMI50Sysfs(t, 3, false, used...)
+	req := &launchRequest{GPUsFlag: "amd:0"}
+	if _, err := resolveGPUSelectors(req, vulkaninfoMI50Caps(3), sysfsDisplays(t, root, nil)); err != nil {
+		t.Fatal(err)
+	}
+	hip := vendorListers{ListUnderEnv: func(string, []string) (string, error) { return mi50HIPListing([]int{0}), nil }, Environ: func() []string { return nil }}
+	caps, _, err := applyVendorSelection(req, &backendInfo{Path: "/x/llama-server", Dialect: "llama"}, vulkaninfoMI50Caps(3), hip)
+	if err != nil || req.vendorSelection.Dialect != "rocm" || caps.GPUs[len(caps.GPUs)-1].VRAMUsedMB != 0 {
+		t.Fatalf("HIP near-equal twin: %v %+v", err, caps)
+	}
+
+	nv := synthTwoNVIDIA()
+	got, note, err := applyVendorSelection(&launchRequest{GPUsFlag: "0,1"}, &backendInfo{Path: "/x/llama-server", Dialect: "cuda"}, nv, vendorListers{})
+	if err != nil || got != nv || note != "" {
+		t.Fatalf("numeric CUDA launch: caps changed (%v, %q)", err, note)
+	}
+}
