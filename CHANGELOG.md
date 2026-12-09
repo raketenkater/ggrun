@@ -14,6 +14,7 @@
 - Experimental AMD selection (`GGRUN_EXPERIMENTAL_AMD=1`): `amd:`/`pci:` selectors
   work on hosts whose GPUs are all AMD, and identical AMD cards can be selected on
   a Vulkan build, each with its own memory admission.
+- Opt-in mixed-vendor Vulkan mode (`--mixed-vendor-vulkan`, `--mixed-cards`, `MIXED_VENDOR_VULKAN`): one Vulkan server over NVIDIA and AMD cards chosen by PCI address, admitted through the fit tool of the same build.
 
 ### Changed
 
