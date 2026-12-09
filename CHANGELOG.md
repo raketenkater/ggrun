@@ -4,10 +4,16 @@
 
 ### Added
 
+- Claude Code launches check that DuckDuckGo's search host answers before wiring the search MCP and say so when it does not; `--no-claude-search` or `GGRUN_CLAUDE_SEARCH=off` opts out.
 - Remote client mode: serve this machine's model to Claude Code on another
   computer through [ggrun-client](https://github.com/raketenkater/ggrun-client)
   (TUI: Claude Code → Remote client). The TUI announces it once after upgrade;
   `GGRUN_NO_WHATS_NEW=1` hides such notices.
+- Chat-template override for Qwen4 models (qwen4exp).
+
+- Experimental AMD selection (`GGRUN_EXPERIMENTAL_AMD=1`): `amd:`/`pci:` selectors
+  work on hosts whose GPUs are all AMD, and identical AMD cards can be selected on
+  a Vulkan build, each with its own memory admission.
 
 ### Changed
 
@@ -20,6 +26,8 @@
 
 ### Fixed
 
+- Qwen3.8 chat template no longer fails on content parts of an unknown type (for example
+  Claude Code `tool_reference`); they are named as omitted.
 - The installed-Claude-Code contract tests find the Auto review marker in
   Claude Code 2.1.339 and later, which store it as UTF-16LE.
 - Claude Code: an effort level the model's chat template rejects (for example

@@ -22,6 +22,7 @@ type fakeVulkanDevice struct {
 	cpu          bool   // a CPU renderer such as llvmpipe
 	uuid         string // the same card through two drivers shares it
 	priority     int    // ggml's driver preference among one card's drivers: lower wins
+	usedMB       int    // memory in use beyond the listing's usual 100 MiB
 }
 
 // fakeVulkanLoader models both of ggml-vulkan's index spaces: without
@@ -32,6 +33,7 @@ type fakeVulkanDevice struct {
 type fakeVulkanLoader struct {
 	devices     []fakeVulkanDevice
 	driverLines bool // whether ggml_vulkan's "<i> = <name> (<driver>)" lines are printed
+	noBudget    bool // the driver reports no memory budget: free is the whole heap
 }
 
 func (l fakeVulkanLoader) defaultIndices() []int {
@@ -78,7 +80,11 @@ func (l fakeVulkanLoader) output(visible string, set bool) string {
 	}
 	b.WriteString("Available devices:\n")
 	for pos, i := range indices {
-		fmt.Fprintf(&b, "  Vulkan%d: %s (%d MiB, %d MiB free)\n", pos, l.devices[i].name, l.devices[i].totalMB, l.devices[i].totalMB-100)
+		free := l.devices[i].totalMB - 100 - l.devices[i].usedMB
+		if l.noBudget {
+			free = l.devices[i].totalMB
+		}
+		fmt.Fprintf(&b, "  Vulkan%d: %s (%d MiB, %d MiB free)\n", pos, l.devices[i].name, l.devices[i].totalMB, free)
 	}
 	return b.String()
 }

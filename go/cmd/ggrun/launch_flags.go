@@ -59,6 +59,7 @@ var launchFlags = map[string]launchFlag{
 	"-vision":                   {value: false, equalsCase: false},
 	"--claude-code":             {value: false, equalsCase: false},
 	"--install-claude":          {value: false, equalsCase: true},
+	"--no-claude-search":        {value: false, equalsCase: false},
 	"--claude-reviewer":         {value: true, equalsCase: true},
 	"--chat-template":           {value: true, equalsCase: true},
 	"--claude-resume":           {value: true, equalsCase: true},

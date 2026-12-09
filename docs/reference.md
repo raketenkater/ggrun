@@ -53,6 +53,7 @@ Flags ggrun does not know are passed to the backend.
 | `--mmproj` | yes |
 | `--model` | yes |
 | `--no-cached-config` | no (switch) |
+| `--no-claude-search` | no (switch) |
 | `--no-mmap` | no (switch) |
 | `--no-support-online` | no (switch) |
 | `--no-swa-full` | no (switch) |
@@ -154,6 +155,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `GGRUN_CLAUDE_PROGRESS`
 - `GGRUN_CLAUDE_REVIEWER_BIN`
 - `GGRUN_CLAUDE_REVIEWER_MODEL`
+- `GGRUN_CLAUDE_SEARCH`
 - `GGRUN_CTX_SIZE`
 - `GGRUN_DOWNLOADER`
 - `GGRUN_EXPERIMENTAL_AMD`

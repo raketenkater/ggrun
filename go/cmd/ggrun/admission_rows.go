@@ -28,9 +28,10 @@ import (
 //
 // The gate (nonCUDAAdmissionApplies) is GGRUN_EXPERIMENTAL_AMD=1 on Linux, a
 // non-CUDA backend dialect, and an OS inventory with GPUs of more than one
-// vendor. Every host without the opt-in, and every CUDA-family backend, reads
-// nothing new. With the opt-in and a Vulkan backend each gate check reads the
-// sysfs PCI inventory; on a single-vendor host that read is all, and the
+// vendor, or an AMD --gpus selection on a host whose GPUs are all AMD. Every
+// host without the opt-in, and every CUDA-family backend, reads nothing new.
+// With the opt-in and a Vulkan backend each gate check reads the sysfs PCI
+// inventory; on a single-vendor host that read is all, and the
 // launch is today's byte for byte (no listing, no reader).
 
 // admissionRowsScopeVersion is the calibration and verified-config scope of
@@ -51,14 +52,23 @@ func admissionRowPrefix(be *backendInfo) string {
 }
 
 // nonCUDAAdmissionApplies reports whether a launch takes the mapped-row
-// admission. The opt-in and the dialect are checked before the inventory is
+// admission. On a host whose GPUs are all AMD it applies once caps hold a card
+// the inventory names AMD at its PCI address, which only an AMD --gpus
+// selection gives (vulkaninfo reports no address), so a numeric launch there
+// stays today's. The opt-in and the dialect are checked before the inventory is
 // read. Vulkan is the native API of no vendor group, so for it the design's
 // third condition (a device outside the primary group, or a backend API that
 // is not the primary group's) always holds. ROCm is the AMD group's own API,
 // so it applies only with an AMD card beside a GPU of another vendor: caps
-// holds a GPU the inventory names AMD at its PCI address. The answer does not
-// depend on which other GPUs caps holds, so the detection-time and runtime
-// capabilities agree.
+// holds a GPU the inventory names AMD at its PCI address.
+//
+// The answer depends on caps only through the GPUs it holds at a PCI address:
+// on a multi-vendor host any caps agree, but on a single-vendor AMD host the
+// detection-time caps (vulkaninfo, no address) answer false and the caps after
+// an AMD selection answer true. Every caller therefore passes the caps of the
+// launch after applyVendorSelection (cmdLaunch and planLaunch), so the scope
+// key agrees at lookup and save; a caller holding detection-time caps would
+// not (TestAMDOnlyHostSelection pins both answers).
 func nonCUDAAdmissionApplies(be *backendInfo, caps *detect.Capabilities, inventory func() []detect.PCIDisplay) bool {
 	if be == nil || caps == nil || len(caps.GPUs) == 0 || inventory == nil || !detect.ExperimentalAMD() {
 		return false
@@ -68,10 +78,11 @@ func nonCUDAAdmissionApplies(be *backendInfo, caps *detect.Capabilities, invento
 		return false
 	}
 	inv := inventory()
-	if inventoryGPUVendors(inv) < 2 {
+	holdsAMD := capsHoldVendor(caps, inv, "amd")
+	if inventoryGPUVendors(inv) < 2 && !holdsAMD {
 		return false
 	}
-	return prefix != "ROCm" || capsHoldVendor(caps, inv, "amd")
+	return prefix != "ROCm" || holdsAMD
 }
 
 // capsHoldVendor reports whether a GPU of caps is a card of vendor in the

@@ -21,9 +21,9 @@ ggrun freetoken Qwen/Qwen3.6-35B-A3B --gpu 0  # experimental separate engine
 
 # Placement and memory
 ggrun model.gguf --gpus 0,1
-# experimental, Linux, a host with GPUs of two vendors: an AMD card by its PCI
-# address (or amd:<n>, the n-th amdgpu card in PCI address order, iGPUs included),
-# on a Vulkan or HIP (ROCm) build of llama-server
+# experimental, Linux, a host with GPUs of two vendors or only AMD GPUs: AMD cards
+# by PCI address (or amd:<n>, the n-th amdgpu card in PCI address order, iGPUs
+# included), on a Vulkan or HIP (ROCm) build of llama-server
 GGRUN_EXPERIMENTAL_AMD=1 ggrun model.gguf --gpus pci:<address> --server-bin <llama-server>
 ggrun model.gguf --ram-budget 90G
 ggrun model.gguf --vram-headroom 2G   # leave 2 GB of VRAM free for other apps
@@ -70,7 +70,10 @@ without wrapper changes.
 ## AMD cards (experimental)
 
 With `GGRUN_EXPERIMENTAL_AMD=1` on Linux, `--gpus amd:<n>` or `--gpus pci:<address>`
-selects an AMD card on a host with GPUs of more than one vendor.
+selects AMD cards on a host with GPUs of more than one vendor or with AMD GPUs only.
+Identical cards (same model and memory) on a Vulkan build are paired with the Vulkan
+listing in PCI address order and checked after load; until a listing proves the order,
+each is planned with the memory use of the fullest of them.
 
 **Power profile on Vulkan.** Under ROCm the amdgpu driver switches a card to its
 COMPUTE power profile while a compute process runs. Under Vulkan nothing does, and a
@@ -457,6 +460,11 @@ Two deliberate restrictions:
   permission prompt — `--claude-code` does this for you. Prefer another provider? Add it with
   `claude mcp add …` (it runs alongside `ddg-search`), or launch `claude` yourself
   from the printed recipe and drop/replace the `--mcp-config` line.
+  Before wiring it, ggrun makes one reachability check of DuckDuckGo's search
+  host with a 2-second budget and no retries; if the host does not answer, the
+  MCP is not wired and the launch says so (reachable does not guarantee useful
+  results). `--no-claude-search` or `GGRUN_CLAUDE_SEARCH=off` skips the check
+  and wires no search MCP.
 - **Auto works locally and remains fail-closed.** ggrun detects Claude Code's
   exact security-monitor requests and routes them to a pinned local companion.
   The default `auto` profile is Qwen3.5-4B and also handles explicit
