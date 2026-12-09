@@ -1441,8 +1441,14 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 		inventory = hostPCIDisplays()
 		return inventory
 	})
+	// Split mode tensor loads the cards as one Meta() device: the oracle has
+	// no per-card row to map, so the gated path cannot admit it.
+	if gated && tensorSplitRequested(serverArgs, os.Environ()) {
+		outcome.Err = admissionUnknown(fmt.Errorf("%s memory cannot be proven: %v", admissionRowPrefix(be), errTensorSplitUnadmitted))
+		return outcome
+	}
 	if gated && fitBin == "" {
-		outcome.Err = admissionUnknown(fmt.Errorf("%s memory cannot be proven: this backend build has no %s that loads this model; build that target from the same source tree", admissionRowPrefix(be), backends.FitParamsTool))
+		outcome.Err = admissionUnknown(fmt.Errorf("%s memory cannot be proven: this backend build has no %s that loads this model; build that target from the same source tree and place it beside the server, in %s", admissionRowPrefix(be), backends.FitParamsTool, filepath.Dir(be.Path)))
 		return outcome
 	}
 	allocationProbe := false

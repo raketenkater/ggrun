@@ -627,7 +627,7 @@ func firstPositional(args []string) string {
 		if strings.HasPrefix(a, "-") {
 			// Must stay in sync with the value-taking flags in parseLaunchArgs.
 			switch a {
-			case "--gateway-host", "--gateway-port", "--gateway-url", "--gateway-token-file", "--model", "-m", "--port", "-port", "--ctx", "-ctx", "--ctx-size", "-c", "--kv", "-kv", "--kv-placement", "--kv-quality", "--gpus", "--host", "--server-bin", "--mmproj", "--backend", "--rounds", "--ram-budget", "--ram-limit-percent", "--vram-headroom", "--ram-headroom", "--spec", "--parallel", "--claude-profile", "--lib-path", "--threads", "-t", "--cache-ram", "-cram", "--batch-size", "-b", "--ubatch-size", "-ub", "--support-expert", "--claude-penalties", "--inventory":
+			case "--gateway-host", "--gateway-port", "--gateway-url", "--gateway-token-file", "--model", "-m", "--port", "-port", "--ctx", "-ctx", "--ctx-size", "-c", "--kv", "-kv", "--kv-placement", "--kv-quality", "--gpus", "--host", "--server-bin", "--mixed-cards", "--mmproj", "--backend", "--rounds", "--ram-budget", "--ram-limit-percent", "--vram-headroom", "--ram-headroom", "--spec", "--parallel", "--claude-profile", "--lib-path", "--threads", "-t", "--cache-ram", "-cram", "--batch-size", "-b", "--ubatch-size", "-ub", "--support-expert", "--claude-penalties", "--inventory":
 				skip = true
 			}
 			continue
@@ -710,6 +710,13 @@ type launchRequest struct {
 	MMProjPath        string
 	ServerBin         string
 	ServerBinExplicit bool
+	// MixedVendorVulkan is the mixed-vendor Vulkan mode (mixed_mode.go): the
+	// MIXED_VENDOR_VULKAN config key, overridden by --mixed-vendor-vulkan,
+	// --mixed-cards and --no-mixed-vendor-vulkan. MixedCards is the card list
+	// (--mixed-cards or the MIXED_CARDS key).
+	MixedVendorVulkan bool
+	MixedCards        string
+	mixedCardsSet     bool // --mixed-cards was given (not only the config key)
 	AppHome           string
 	Backend           string
 	BackendExplicit   bool
@@ -926,7 +933,10 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 		SupportExpert:        cfg.SupportExpert,
 		SupportOnline:        cfg.SupportOnline,
 		ClaudePenalties:      cfg.ClaudePenalties,
+		MixedVendorVulkan:    cfg.MixedVendorVulkan,
+		MixedCards:           cfg.MixedCards,
 	}
+	noMixed := false
 	if cfg.SWAFull {
 		req.ExtraArgs = append(req.ExtraArgs, "--swa-full")
 	}
@@ -1380,6 +1390,17 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			}
 			req.ServerBin = v
 			req.ServerBinExplicit = true
+		case "--mixed-vendor-vulkan":
+			req.MixedVendorVulkan = true
+		case "--no-mixed-vendor-vulkan":
+			noMixed = true
+		case "--mixed-cards":
+			v, err := next()
+			if err != nil {
+				return nil, err
+			}
+			// Naming the cards asks for the mode.
+			req.MixedCards, req.MixedVendorVulkan, req.mixedCardsSet = v, true, true
 		case "--backend":
 			v, err := next()
 			if err != nil {
@@ -1535,7 +1556,12 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			}
 		}
 	}
-	if err := gpusFlagSyntaxError(req.GPUsFlag); err != nil {
+	if noMixed {
+		// The off switch wins over the config key, the environment and
+		// --mixed-cards, for this one run.
+		req.MixedVendorVulkan, req.MixedCards = false, ""
+	}
+	if err := gpusFlagSyntaxError(req.GPUsFlag, req.MixedVendorVulkan); err != nil {
 		return nil, fmt.Errorf("--gpus: %w", err)
 	}
 	if req.ClaudeProfile != "" && !req.ClaudeCode {
@@ -4588,17 +4614,24 @@ func promptsForUpdates(args []string) bool {
 // than that means something reserved it, and every such question so far has
 // been answered by reconstructing this arithmetic from the -ot string and
 // nvidia-smi after the fact.
-func printVRAMLedger(strategy *placement.Strategy) {
+func printVRAMLedger(strategy *placement.Strategy) { printVRAMLedgerFor(strategy, nil) }
+
+// printVRAMLedgerFor is printVRAMLedger with the backend's device names
+// (planDeviceLabeler); nil keeps CUDA<index>.
+func printVRAMLedgerFor(strategy *placement.Strategy, device func(int) string) {
 	if strategy == nil || len(strategy.VRAMLedger) == 0 {
 		return
+	}
+	if device == nil {
+		device = cudaDeviceLabel
 	}
 	for _, e := range strategy.VRAMLedger {
 		role := "split-owner"
 		if e.ExpertOnly {
 			role = "expert-only"
 		}
-		fmt.Printf("[launch] CUDA%d %-11s free %6d - fixed %6d = room %6d MiB -> %2d expert layers, %5d MiB stranded\n",
-			e.GPU, role, e.FreeMB, e.FixedMB, e.RoomMB, e.ExpertLayers, e.StrandedMB)
+		fmt.Printf("[launch] %s %-11s free %6d - fixed %6d = room %6d MiB -> %2d expert layers, %5d MiB stranded\n",
+			device(e.GPU), role, e.FreeMB, e.FixedMB, e.RoomMB, e.ExpertLayers, e.StrandedMB)
 	}
 }
 
@@ -4614,12 +4647,25 @@ func printLearnedReserves(label, cacheDir string, caps *detect.Capabilities) {
 }
 
 func printOptimizationSummary(label string, strategy *placement.Strategy, detailed bool) {
-	for _, line := range optimizationSummaryLines(label, strategy, detailed) {
+	printOptimizationSummaryFor(label, strategy, detailed, nil)
+}
+
+// printOptimizationSummaryFor prints with the backend's device names
+// (planDeviceLabeler); nil keeps CUDA<index>.
+func printOptimizationSummaryFor(label string, strategy *placement.Strategy, detailed bool, device func(int) string) {
+	for _, line := range optimizationSummaryLinesFor(label, strategy, detailed, device) {
 		fmt.Println(line)
 	}
 }
 
 func optimizationSummaryLines(label string, strategy *placement.Strategy, detailed bool) []string {
+	return optimizationSummaryLinesFor(label, strategy, detailed, nil)
+}
+
+func optimizationSummaryLinesFor(label string, strategy *placement.Strategy, detailed bool, device func(int) string) []string {
+	if device == nil {
+		device = cudaDeviceLabel
+	}
 	if strategy == nil || strategy.Residency == "" || strategy.ResourceLedger == nil {
 		return nil
 	}
@@ -4655,10 +4701,10 @@ func optimizationSummaryLines(label string, strategy *placement.Strategy, detail
 	if !detailed {
 		return lines
 	}
-	for _, device := range ledger.Devices {
-		lines = append(lines, fmt.Sprintf("[%s] CUDA%d %-11s free %6d - model %6d - KV %5d - graph/runtime %5d = slack %6d MiB [%s]",
-			label, device.GPU, device.Role, device.FreeMB, device.ModelMB, device.ContextMB,
-			device.GraphMB+device.RuntimeMB, device.SlackMB, device.Evidence))
+	for _, row := range ledger.Devices {
+		lines = append(lines, fmt.Sprintf("[%s] %s %-11s free %6d - model %6d - KV %5d - graph/runtime %5d = slack %6d MiB [%s]",
+			label, device(row.GPU), row.Role, row.FreeMB, row.ModelMB, row.ContextMB,
+			row.GraphMB+row.RuntimeMB, row.SlackMB, row.Evidence))
 	}
 	// Only weights an exact file-backed loader maps are reclaimable; resident
 	// (--no-mmap) or anonymous experts are part of the required bytes.
@@ -7117,6 +7163,10 @@ func cmdLaunch(args []string) {
 		fmt.Fprintln(os.Stderr, "Usage: ggrun launch <model.gguf>")
 		os.Exit(2)
 	}
+	if err := activateMixedMode(req); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(2)
+	}
 
 	cfg := loadConfigOrExit()
 	remoteService, remoteErr := prepareRemoteClaude(req, cfg)
@@ -7182,6 +7232,12 @@ func cmdLaunch(args []string) {
 	}
 
 	be := resolveLaunchBackend(req, model, caps)
+	// Before any install, build or download offer: the mixed-vendor mode
+	// refuses rather than fetching a backend it would not use.
+	if err := mixedBackendCheck(req, model, be); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	if recipe := reviewedInstallOffer(req, model.ModelArch, be); recipe != nil {
 		if !confirmReviewedBackendInstall(recipe, model.ModelArch, cfg.AssumeYes, os.Stdin, os.Stderr, stdinIsTerminal()) {
 			fmt.Fprintf(os.Stderr, "Error: no proven main-model backend for architecture %q; install the reviewed backend with: ggrun backend install %s\n", model.ModelArch, recipe.Name)
@@ -7229,6 +7285,9 @@ func cmdLaunch(args []string) {
 		}
 	}
 	applyCachedBackendCapabilities(req, cfg.CacheDir, model, be)
+	if note := refineVulkanDialect(be, listBackendDevices); note != "" {
+		fmt.Fprintf(os.Stderr, "[launch] %s\n", note)
+	}
 	if selected, note, err := applyVendorSelection(req, be, caps, launchVendorListers()); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
@@ -7237,10 +7296,18 @@ func cmdLaunch(args []string) {
 		fmt.Fprintf(os.Stderr, "[launch] %s\n", note)
 	}
 	planAMDComputeProfile(req, be, amdPCIDevicesRoot, cfg.CacheDir, os.Stderr)
+	applyMixedPolicy(req, func(line string) { fmt.Fprintf(os.Stderr, "[mixed] %s\n", line) })
+	if err := mixedLaunchChecks(req, be, model, mixedHostChecksFromConfig(cfg)); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	mixedBaseline := mixedUsedBaseline(req)
 	if env := applyGPUVisibility(req, backendDialect(be)); env != "" {
 		fmt.Printf("[launch] GPU restriction: %s\n", env)
 	}
-	applyVulkanDeviceOrder(req, be, caps)
+	if !applyVulkanPCIOrder(req, be, caps, launchMixedListers()) {
+		applyVulkanDeviceOrder(req, be, caps)
+	}
 	if err := guardPortFree(req.Port, "launch"); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
@@ -7424,6 +7491,7 @@ func cmdLaunch(args []string) {
 	launchRecovery := newLaunchMemoryRecovery()
 	// The first start gets room for a probe, a corrected probe and a slow
 	// production load; every nested step shares that one window.
+	printInheritedServerEnv("launch", req, be, serverArgs)
 	p, strategy, serverArgs, err := startLaunchWithCUDAOOMRecoveryState(req, cfg, model, strategy, be, caps, serverArgs, startupAdmissionWindow(model), launchRecovery)
 	if err != nil {
 		claudeAuto.stop()
@@ -7497,11 +7565,14 @@ func cmdLaunch(args []string) {
 		fmt.Printf("[launch] Server running on port %d (PID %d)\n", req.Port, p.Cmd.Process.Pid)
 	} else {
 		strategy = explainServingOptimization(req, cfg, model, be, caps, strategy, false)
-		printOptimizationSummary("optimize", strategy, false)
+		printOptimizationSummaryFor("optimize", strategy, false, planDeviceLabeler(req, be))
 		printLearnedReserves("optimize", cfg.CacheDir, caps)
 		printBackendBuild("optimize", be)
 	}
 	req.CalibrationPending = pendingCalibration != nil
+	if p != nil && p.Cmd != nil && p.Cmd.Process != nil {
+		recordMixedServer(req, cfg.CacheDir, p.Cmd.Process.Pid, mixedBaseline)
+	}
 	// A Claude profile is not verified by llama's OpenAI endpoint alone. Bring
 	// up the actual Anthropic gateway first, including admission and chat-role
 	// delimiter transforms, so lifecycle activation can canary /v1/messages.
@@ -7950,6 +8021,9 @@ func cmdLaunch(args []string) {
 		}
 		resizeScopeToMeasuredFootprint(req, runtimeCaps, newStrategy, newP)
 		p, strategy, serverArgs = newP, newStrategy, newArgs
+		if p != nil && p.Cmd != nil && p.Cmd.Process != nil {
+			recordMixedServer(req, cfg.CacheDir, p.Cmd.Process.Pid, mixedBaseline)
+		}
 		if err := remoteService.activate(req, model, strategy, be, claudeAuto, serverArgs, remoteProgressLog(p)); err != nil {
 			_ = p.Stop()
 			claudeAuto.stop()
@@ -8520,6 +8594,10 @@ func cmdDryRun(args []string) {
 		fmt.Fprintln(os.Stderr, "Usage: ggrun dry-run <model.gguf>")
 		os.Exit(2)
 	}
+	if err := activateMixedMode(req); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(2)
+	}
 
 	// planLaunch prints nothing itself; its notes print here as they happen.
 	var plan *launchPlan
@@ -8539,7 +8617,7 @@ func cmdDryRun(args []string) {
 	strategy, be, serverArgs, envPrefix := plan.Strategy, plan.Backend, plan.ServerArgv, plan.EnvPrefix
 	if plan.Refusal != nil {
 		if !req.EmitServerArgvJSON {
-			printOptimizationSummary("dry-run", strategy, true)
+			printOptimizationSummaryFor("dry-run", strategy, true, planDeviceLabeler(plan.Req, be))
 		}
 		printPlanNote(plan.Refusal.note())
 		os.Exit(plan.Refusal.Code)
@@ -8563,6 +8641,7 @@ func cmdDryRun(args []string) {
 			ResourceLedger       *placement.ResourceLedger       `json:"resource_ledger,omitempty"`
 			OptimizationBoundary *placement.OptimizationBoundary `json:"optimization_boundary,omitempty"`
 			CachedOptimization   *placement.CalibrationDecision  `json:"cached_optimization,omitempty"`
+			InheritedEnvironment []string                        `json:"inherited_environment,omitempty"`
 		}{
 			Schema:               "ggrun-server-plan-v1",
 			ModelPath:            req.ModelPath,
@@ -8580,6 +8659,7 @@ func cmdDryRun(args []string) {
 			ResourceLedger:       strategy.ResourceLedger,
 			OptimizationBoundary: strategy.OptimizationBoundary,
 			CachedOptimization:   req.AppliedCalibration,
+			InheritedEnvironment: plan.InheritedEnv,
 		}
 		if err := json.NewEncoder(os.Stdout).Encode(planJSON); err != nil {
 			fmt.Fprintf(os.Stderr, "Error writing launch plan: %v\n", err)
@@ -8587,12 +8667,15 @@ func cmdDryRun(args []string) {
 		}
 		return
 	}
-	printOptimizationSummary("dry-run", strategy, true)
+	printOptimizationSummaryFor("dry-run", strategy, true, planDeviceLabeler(plan.Req, be))
 	printLearnedReserves("dry-run", plan.Config.CacheDir, plan.Caps)
 	printBackendBuild("dry-run", be)
 	var displayEnv []string
 	if envPrefix != "" {
 		displayEnv = []string{envPrefix}
+	}
+	if len(plan.InheritedEnv) > 0 {
+		fmt.Fprintf(os.Stderr, "[dry-run] inherited environment that reaches the server and the fit tool: %s\n", strings.Join(plan.InheritedEnv, " "))
 	}
 	fmt.Println(displayCommandWithEnv(displayEnv, serverArgs))
 	if s := placement.DraftSummary(strategy.Draft); s != "" {
@@ -9375,6 +9458,9 @@ func computeServerArgs(modelPath string, port int) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
+	if err := mixedDaemonRefusal(cfg); err != nil {
+		return nil, err
+	}
 	// Find the backend FIRST so its tag feeds placement — otherwise the
 	// split-mode/flag selection can't tell ik_llama from mainline and emits
 	// flags the backend rejects (e.g. `--split-mode row`, unsupported by ik).
@@ -9482,6 +9568,15 @@ func cmdDaemon(args []string) {
 	}
 	if *startupTimeoutSecs < 1 {
 		fmt.Fprintln(os.Stderr, "Error: --startup-timeout-secs must be a positive integer")
+		os.Exit(2)
+	}
+	if cfg, err := config.Load(); err == nil {
+		if err := mixedDaemonRefusal(cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(2)
+		}
+	} else if err := mixedDaemonRefusal(nil); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(2)
 	}
 	if *memoryMaxMB < 0 {

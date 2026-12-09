@@ -49,11 +49,14 @@ Flags ggrun does not know are passed to the backend.
 | `--kv` | yes |
 | `--kv-placement` | yes |
 | `--kv-quality` | yes |
+| `--mixed-cards` | yes |
+| `--mixed-vendor-vulkan` | no (switch) |
 | `--mmap` | no (switch) |
 | `--mmproj` | yes |
 | `--model` | yes |
 | `--no-cached-config` | no (switch) |
 | `--no-claude-search` | no (switch) |
+| `--no-mixed-vendor-vulkan` | no (switch) |
 | `--no-mmap` | no (switch) |
 | `--no-support-online` | no (switch) |
 | `--no-swa-full` | no (switch) |
@@ -129,6 +132,14 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 | `LLM_SUPPORT_ONLINE` | `GGRUN_SUPPORT_ONLINE` |
 | `LLM_SUPPORT_MODEL` | `GGRUN_SUPPORT_MODEL` |
 | `LLM_CLAUDE_PENALTIES` | `GGRUN_CLAUDE_PENALTIES` |
+| `LLM_MIXED_VENDOR_VULKAN` | `GGRUN_MIXED_VENDOR_VULKAN` |
+| `LLM_MIXED_CARDS` | `GGRUN_MIXED_CARDS` |
+| `LLM_MIXED_FAN_SERVICE` | `GGRUN_MIXED_FAN_SERVICE` |
+| `LLM_MIXED_REQUIRE_RAM_OFFLINE` | `GGRUN_MIXED_REQUIRE_RAM_OFFLINE` |
+| `LLM_MIXED_RAM_OFFLINE_FIX` | `GGRUN_MIXED_RAM_OFFLINE_FIX` |
+| `LLM_MIXED_RAM_WAIVER_FILE` | `GGRUN_MIXED_RAM_WAIVER_FILE` |
+| `LLM_MIXED_QUEUE_HOLD_FILE` | `GGRUN_MIXED_QUEUE_HOLD_FILE` |
+| `LLM_MIXED_POWER_CAP_W` | `GGRUN_MIXED_POWER_CAP_W` |
 
 ## Environment variables read by the Go code
 
@@ -170,6 +181,14 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `GGRUN_LOG_DIR`
 - `GGRUN_MAX_RESTARTS`
 - `GGRUN_MEMGUARD_LIBRARY`
+- `GGRUN_MIXED_CARDS`
+- `GGRUN_MIXED_FAN_SERVICE`
+- `GGRUN_MIXED_POWER_CAP_W`
+- `GGRUN_MIXED_QUEUE_HOLD_FILE`
+- `GGRUN_MIXED_RAM_OFFLINE_FIX`
+- `GGRUN_MIXED_RAM_WAIVER_FILE`
+- `GGRUN_MIXED_REQUIRE_RAM_OFFLINE`
+- `GGRUN_MIXED_VENDOR_VULKAN`
 - `GGRUN_MODEL_DIR`
 - `GGRUN_NO_WHATS_NEW`
 - `GGRUN_PARALLEL`
@@ -212,6 +231,14 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `LLM_KV_QUALITY`
 - `LLM_LOG_DIR`
 - `LLM_MAX_RESTARTS`
+- `LLM_MIXED_CARDS`
+- `LLM_MIXED_FAN_SERVICE`
+- `LLM_MIXED_POWER_CAP_W`
+- `LLM_MIXED_QUEUE_HOLD_FILE`
+- `LLM_MIXED_RAM_OFFLINE_FIX`
+- `LLM_MIXED_RAM_WAIVER_FILE`
+- `LLM_MIXED_REQUIRE_RAM_OFFLINE`
+- `LLM_MIXED_VENDOR_VULKAN`
 - `LLM_MODEL_DIR`
 - `LLM_PARALLEL`
 - `LLM_PORT`

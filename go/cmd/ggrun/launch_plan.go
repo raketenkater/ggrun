@@ -69,6 +69,9 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	// this machine (or inventory) does not have is rejected here, before the
 	// model is read or anything is planned. Shared, not a planPolicy field.
 	// amd:<n> and pci:<address> name this host's cards (amd_select.go).
+	if fromInventory && req.MixedVendorVulkan {
+		return nil, &planError{Code: 2, Message: "Error: the mixed-vendor Vulkan mode selects this host's cards by PCI address and cannot be used with --inventory"}
+	}
 	if fromInventory && hasVendorSelector(req.GPUsFlag) {
 		return nil, &planError{Code: 2, Message: "Error: --gpus amd:<n> and pci:<address> select this host's cards and cannot be used with --inventory"}
 	}
@@ -94,18 +97,50 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	warnModelCompatibility(model)
 
 	be := in.ResolveBackend(req, model, caps)
+	if mixErr := mixedBackendCheck(req, model, be); mixErr != nil {
+		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", mixErr), Err: mixErr}
+	}
 	if be == nil {
 		return nil, &planError{Code: 1, Message: "Error: " + backendUnavailableMessage(req)}
 	}
 	applyCachedBackendCapabilities(req, cfg.CacheDir, model, be)
+	if !fromInventory {
+		if dialectNote := refineVulkanDialect(be, in.ListDevices); dialectNote != "" {
+			note(planNote{Stream: planStderr, Text: "[dry-run] " + dialectNote + "\n"})
+		}
+	}
 	if req.vendorSelection != nil {
-		listers := vendorListers{ListVulkan: in.ListVulkan, ListVulkanUnder: in.ListVulkanUnder, ListUnderEnv: in.ListUnderEnv, Environ: os.Environ}
+		listers := vendorListers{ListVulkan: in.ListVulkan, ListVulkanUnder: in.ListVulkanUnder, ListUnderEnv: in.ListUnderEnv, Environ: os.Environ, Mixed: in.Mixed}
 		selected, selectNote, selErr := applyVendorSelection(req, be, caps, listers)
 		if selErr != nil {
 			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", selErr), Err: selErr}
 		}
 		caps = selected
 		note(planNote{Stream: planStderr, Text: "[dry-run] " + selectNote + "\n"})
+		if req.MixedVendorVulkan {
+			mixedNote := func(line string) { note(planNote{Stream: planStderr, Text: "[dry-run] [mixed] " + line + "\n"}) }
+			applyMixedPolicy(req, mixedNote)
+			// The launch refuses these; so does its dry run.
+			if mixErr := mixedFitToolCheck(req, be, model); mixErr != nil {
+				return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", mixErr), Err: mixErr}
+			}
+			if mixErr := mixedTensorSplitCheck(req, req.ExtraArgs); mixErr != nil {
+				return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", mixErr), Err: mixErr}
+			}
+			// Host checks read the state now: shown, never a dry-run refusal.
+			if in.MixedHost != nil {
+				if hostErr := in.MixedHost(cfg).run(mixedSelectedAMDCards(req)); hostErr != nil {
+					mixedNote("a launch now would stop at the host checks: " + hostErr.Error())
+				} else if len(mixedSelectedAMDCards(req)) > 0 {
+					mixedNote("host checks pass")
+				}
+			}
+			if in.ProcStartTime != nil {
+				for _, line := range planAroundOwnMixedServer(caps, liveMixedServerRecord(cfg.CacheDir, in.ProcStartTime)) {
+					mixedNote(line)
+				}
+			}
+		}
 		// The launch's read-only power profile prediction, so the dry run looks
 		// up the same calibration and verified-config keys.
 		// Silent: the launch prints the switch note.
@@ -152,7 +187,7 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	strategy = explainServingOptimization(req, cfg, model, be, caps, strategy, in.Policy.FullFrontier)
 
 	if os.Getenv("GGRUN_TRACE_PLACEMENT") != "" {
-		printVRAMLedger(strategy)
+		printVRAMLedgerFor(strategy, planDeviceLabeler(req, be))
 		note(planNote{Stream: planStdout, Text: fmt.Sprintf("[trace] NCPUMoE=%d OT=%s\n", strategy.NCPUMoE, strategy.OTString)})
 	}
 	plan := &launchPlan{Req: req, Config: cfg, Caps: caps, Model: model, Backend: be, Strategy: strategy}
@@ -167,8 +202,17 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		plan.EnvPrefix = key + "=" + value
 		plan.EnvUnset = gpuVisibilityUnset(req, key)
 	}
+	pciOrdered := false
+	if !fromInventory && in.Mixed.VulkanInfo != nil && vulkanPCIOrderApplies(req, be, caps) {
+		if key, value, pciNote, pciErr := vulkanOrderByPCI(req, be, caps, in.Mixed); pciErr == nil {
+			plan.EnvPrefix, pciOrdered = key+"="+value, true
+			note(planNote{Stream: planStderr, Text: "[dry-run] " + pciNote + "\n"})
+		} else {
+			note(planNote{Stream: planStderr, Text: fmt.Sprintf("[dry-run] the --gpus cards could not be found among the Vulkan devices by PCI address (%v); matching them by name and memory\n", pciErr)})
+		}
+	}
 	// An AMD selection's Vulkan order was checked when it was listed.
-	if req.vendorSelection == nil && vulkanDeviceOrderApplies(be, caps) {
+	if !pciOrdered && req.vendorSelection == nil && vulkanDeviceOrderApplies(be, caps) {
 		var listed []listedDevice
 		var vkErr error
 		if fromInventory {
@@ -200,6 +244,14 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		}
 	}
 	plan.Environment, plan.MemoryHighMB, plan.MemoryMaxMB = planBackendProcess(req, caps, be, plan.ServerArgv, plan.EnvPrefix)
+	own := launchOwnEnvKeys(req, be)
+	if key, _, ok := strings.Cut(plan.EnvPrefix, "="); ok {
+		own[key] = true
+	}
+	for key := range plan.Environment {
+		own[key] = true
+	}
+	plan.InheritedEnv = inheritedServerEnv(os.Environ(), plan.ServerArgv, own)
 	// The name a crash log would be filed under. Exposed because it is a
 	// hash: when recovery silently fails to find a previous OOM, the only
 	// way to see why is to compare this between two runs.
@@ -234,6 +286,9 @@ type launchPlan struct {
 	MemoryHighMB int               // planBackendProcess, the plan JSON's "memory_high_mb"
 	MemoryMaxMB  int               // planBackendProcess, the plan JSON's "memory_max_mb"
 	LaunchScope  string            // claudeLaunchLogScope, the plan JSON's "launch_scope"
+	// InheritedEnv are the parent's LLAMA_* / GGML_* variables that reach the
+	// server and the fit tool unchanged (inheritedServerEnv).
+	InheritedEnv []string
 }
 
 // planBackendProcess is the environment and memory scope a launch starts the
@@ -359,6 +414,18 @@ type planInputs struct {
 	// ListUnderEnv is a listing under exactly the given environment: the HIP
 	// listing of an AMD selection (applyVendorSelection).
 	ListUnderEnv func(path string, env []string) (string, error)
+	// Mixed are the mixed-vendor selection's reads (mixed_select.go); also
+	// the PCI selection of numeric --gpus on Vulkan (vulkan_pci_order.go).
+	Mixed mixedListers
+	// ListDevices is the backend's default device listing, for
+	// refineVulkanDialect; nil skips that step.
+	ListDevices func(path string) (string, error)
+	// MixedHost builds the mixed-vendor host checks from the config; the dry
+	// run shows their result. nil skips them.
+	MixedHost func(*config.Config) mixedHostChecks
+	// ProcStartTime tells whether a recorded own server still runs
+	// (planAroundOwnMixedServer); nil skips that step.
+	ProcStartTime func(pid int) string
 	// AMDProfileRoot is the sysfs PCI device root the power profile
 	// prediction reads (amd_profile.go); "" predicts nothing.
 	AMDProfileRoot string
@@ -378,6 +445,10 @@ func dryRunPlanInputs(note func(planNote)) planInputs {
 		HostDisplays:    detect.HostPCIDisplays,
 		ListVulkanUnder: listVulkanOutputUnder,
 		ListUnderEnv:    listDevicesUnderEnv,
+		Mixed:           launchMixedListers(),
+		ListDevices:     listBackendDevices,
+		MixedHost:       mixedHostChecksFromConfig,
+		ProcStartTime:   procStartTime,
 		AMDProfileRoot:  amdPCIDevicesRoot,
 		Note:            note,
 	}

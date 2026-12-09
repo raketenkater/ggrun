@@ -83,6 +83,9 @@ type vendorSelection struct {
 	// replace the detected GPUs (vulkaninfo's, without a PCI address) instead
 	// of being appended after nvidia-smi's.
 	Replace bool
+	// Mixed is the mixed-vendor Vulkan mode's selection (mixed_select.go):
+	// NVIDIA and AMD cards in one launch, each found by its PCI address.
+	Mixed bool
 }
 
 type gpuSelector struct {
@@ -134,10 +137,12 @@ func parseGPUSelectors(raw string) ([]gpuSelector, error) {
 }
 
 // gpusFlagSyntaxError is parseLaunchArgs' --gpus check: today's for numeric
-// indexes; the selector syntax only for launch and dry-run with the opt-in.
-func gpusFlagSyntaxError(raw string) error {
+// indexes; the selector syntax only for launch and dry-run with the opt-in or
+// the mixed-vendor mode of the request being parsed (mixed), whose process
+// switch is set only after parsing.
+func gpusFlagSyntaxError(raw string, mixed bool) error {
 	_, err := parseGPUIndices(raw)
-	if err == nil || !gpuSelectorsAccepted || !detect.ExperimentalAMD() || !hasVendorSelector(raw) {
+	if err == nil || !gpuSelectorsAccepted || !(detect.ExperimentalAMD() || mixed) || !hasVendorSelector(raw) {
 		return err
 	}
 	_, err = parseGPUSelectors(raw)
@@ -185,6 +190,11 @@ func driverOrNone(driver string) string {
 // card, a card whose memory is unknown, and a separate Claude Code reviewer
 // (it seats on the NVIDIA cards by their indexes).
 func resolveGPUSelectors(req *launchRequest, caps *detect.Capabilities, displays func() []detect.PCIDisplay) (string, error) {
+	if req != nil && req.MixedVendorVulkan {
+		// The mixed-vendor Vulkan mode resolves every launch, numeric --gpus
+		// and the default card set included (mixed_select.go).
+		return resolveMixedSelectors(req, caps, displays)
+	}
 	if req == nil || !hasVendorSelector(req.GPUsFlag) {
 		return "", nil
 	}
@@ -203,6 +213,10 @@ func resolveGPUSelectors(req *launchRequest, caps *detect.Capabilities, displays
 	if n := inventoryGPUVendors(inv); n < 2 && !amdOnlyInventory(inv) {
 		return "", fmt.Errorf("--gpus %s: amd:<n> and pci:<address> select a card on a host with GPUs of more than one vendor or with AMD GPUs only; the PCI inventory shows %d vendor(s) (%s); use numeric --gpus", flag, n, inventoryGPUList(inv))
 	}
+	picks, err := pickSelectedCards(flag, selectors, caps, inv)
+	if err != nil {
+		return "", err
+	}
 	byAddress := map[string]detect.PCIDisplay{}
 	var amd []detect.PCIDisplay
 	for _, d := range inv {
@@ -211,69 +225,14 @@ func resolveGPUSelectors(req *launchRequest, caps *detect.Capabilities, displays
 			amd = append(amd, d)
 		}
 	}
-	detectedAt := map[string]int{}
-	if caps != nil {
-		for _, g := range caps.GPUs {
-			if address, ok := detect.CanonicalPCIAddress(g.PCIBusID); ok {
-				detectedAt[address] = g.Index
-			}
-		}
-	}
-	type pick struct {
-		token    string
-		display  detect.PCIDisplay
-		detected int
-	}
-	var picks []pick
-	named := map[string]string{}
 	byVendor := map[string][]string{}
 	var vendorOrder []string
-	for _, s := range selectors {
-		p := pick{token: s.Token, detected: -1}
-		switch {
-		case s.Index >= 0:
-			var g *detect.GPU
-			if caps != nil {
-				for i := range caps.GPUs {
-					if caps.GPUs[i].Index == s.Index {
-						g = &caps.GPUs[i]
-					}
-				}
-			}
-			if g == nil {
-				return "", fmt.Errorf("--gpus %s: no detected GPU with index %d", flag, s.Index)
-			}
-			address, ok := detect.CanonicalPCIAddress(g.PCIBusID)
-			d, found := byAddress[address]
-			if !ok || !found || d.Vendor != "nvidia" {
-				return "", fmt.Errorf("--gpus %s: GPU %d (%s) is not an NVIDIA card of the PCI inventory, so it cannot be combined with amd:<n> or pci:<address>", flag, s.Index, g.Name)
-			}
-			p.display, p.detected = d, s.Index
-		case s.AMD >= 0:
-			if s.AMD >= len(amd) {
-				return "", fmt.Errorf("--gpus %s: amd:%d names no card; this host has %d AMD GPU(s) driven by amdgpu (GPUs: %s)", flag, s.AMD, len(amd), inventoryGPUList(inv))
-			}
-			p.display = amd[s.AMD]
-		default:
-			d, ok := byAddress[s.PCI]
-			if !ok {
-				return "", fmt.Errorf("--gpus %s: no GPU at PCI %s (GPUs: %s)", flag, s.PCI, inventoryGPUList(inv))
-			}
-			p.display = d
-			if i, ok := detectedAt[s.PCI]; ok {
-				p.detected = i
-			}
-		}
-		if other, dup := named[p.display.Address]; dup {
-			return "", fmt.Errorf("--gpus %s: %s and %s name the same card (%s)", flag, other, p.token, p.display.Address)
-		}
-		named[p.display.Address] = p.token
+	for _, p := range picks {
 		v := p.display.Vendor
 		if _, ok := byVendor[v]; !ok {
 			vendorOrder = append(vendorOrder, v)
 		}
 		byVendor[v] = append(byVendor[v], fmt.Sprintf("%s at %s", p.token, p.display.Address))
-		picks = append(picks, p)
 	}
 	if len(vendorOrder) > 1 {
 		var parts []string
@@ -331,24 +290,106 @@ func resolveGPUSelectors(req *launchRequest, caps *detect.Capabilities, displays
 			return "", fmt.Errorf("--gpus %s: the AMD card at %s is driven by %s, not amdgpu", flag, d.Address, driverOrNone(d.Driver))
 		}
 		if d.VRAMTotalMB <= 0 {
-			why := d.MemoryNote
-			if why == "" {
-				why = "amdgpu reports no VRAM total"
-			}
-			next := "check /sys/bus/pci/devices/" + d.Address + "/mem_info_vram_total"
-			if strings.Contains(why, "runtime-") {
-				// Reading the memory files would wake the card, so the inventory
-				// does not; the user decides to wake it.
-				next = "wake it (run any GPU job on it, or as root write \"on\" to /sys/bus/pci/devices/" + d.Address +
-					"/power/control) and check /sys/bus/pci/devices/" + d.Address + "/power/runtime_status reads \"active\""
-			}
-			return "", fmt.Errorf("--gpus %s: the memory of %s at %s is unknown (%s); %s, then retry", flag, d.Name, d.Address, why, next)
+			return "", amdMemoryUnknownError(flag, d)
 		}
 		sel.Devices = append(sel.Devices, vendorDevice{Display: d, Token: p.token, Twins: amdTwins(d, amd), Unread: amdUnread(d, amd)})
 	}
 	sort.Slice(sel.Devices, func(i, j int) bool { return sel.Devices[i].Display.Address < sel.Devices[j].Display.Address })
 	req.vendorSelection = sel
 	return "", nil
+}
+
+// selectedCard is one --gpus token resolved to its inventory card; detected is
+// its nvidia-smi index, or -1.
+type selectedCard struct {
+	token    string
+	display  detect.PCIDisplay
+	detected int
+}
+
+// pickSelectedCards resolves each token of --gpus to one inventory card: a
+// numeric index through detection's PCI address (NVIDIA only), amd:<n> by
+// position among the amdgpu cards, pci:<address> by address. Unknown cards and
+// a card named twice are refused.
+func pickSelectedCards(flag string, selectors []gpuSelector, caps *detect.Capabilities, inv []detect.PCIDisplay) ([]selectedCard, error) {
+	byAddress := map[string]detect.PCIDisplay{}
+	var amd []detect.PCIDisplay
+	for _, d := range inv {
+		byAddress[d.Address] = d
+		if d.Vendor == "amd" && d.Driver == "amdgpu" {
+			amd = append(amd, d)
+		}
+	}
+	detectedAt := map[string]int{}
+	if caps != nil {
+		for _, g := range caps.GPUs {
+			if address, ok := detect.CanonicalPCIAddress(g.PCIBusID); ok {
+				detectedAt[address] = g.Index
+			}
+		}
+	}
+	var picks []selectedCard
+	named := map[string]string{}
+	for _, s := range selectors {
+		p := selectedCard{token: s.Token, detected: -1}
+		switch {
+		case s.Index >= 0:
+			var g *detect.GPU
+			if caps != nil {
+				for i := range caps.GPUs {
+					if caps.GPUs[i].Index == s.Index {
+						g = &caps.GPUs[i]
+					}
+				}
+			}
+			if g == nil {
+				return nil, fmt.Errorf("--gpus %s: no detected GPU with index %d", flag, s.Index)
+			}
+			address, ok := detect.CanonicalPCIAddress(g.PCIBusID)
+			d, found := byAddress[address]
+			if !ok || !found || d.Vendor != "nvidia" {
+				return nil, fmt.Errorf("--gpus %s: GPU %d (%s) is not an NVIDIA card of the PCI inventory, so it cannot be combined with amd:<n> or pci:<address>", flag, s.Index, g.Name)
+			}
+			p.display, p.detected = d, s.Index
+		case s.AMD >= 0:
+			if s.AMD >= len(amd) {
+				return nil, fmt.Errorf("--gpus %s: amd:%d names no card; this host has %d AMD GPU(s) driven by amdgpu (GPUs: %s)", flag, s.AMD, len(amd), inventoryGPUList(inv))
+			}
+			p.display = amd[s.AMD]
+		default:
+			d, ok := byAddress[s.PCI]
+			if !ok {
+				return nil, fmt.Errorf("--gpus %s: no GPU at PCI %s (GPUs: %s)", flag, s.PCI, inventoryGPUList(inv))
+			}
+			p.display = d
+			if i, ok := detectedAt[s.PCI]; ok {
+				p.detected = i
+			}
+		}
+		if other, dup := named[p.display.Address]; dup {
+			return nil, fmt.Errorf("--gpus %s: %s and %s name the same card (%s)", flag, other, p.token, p.display.Address)
+		}
+		named[p.display.Address] = p.token
+		picks = append(picks, p)
+	}
+	return picks, nil
+}
+
+// amdMemoryUnknownError refuses an AMD card whose whole-card memory was not
+// read, with the step that makes it readable.
+func amdMemoryUnknownError(flag string, d detect.PCIDisplay) error {
+	why := d.MemoryNote
+	if why == "" {
+		why = "amdgpu reports no VRAM total"
+	}
+	next := "check /sys/bus/pci/devices/" + d.Address + "/mem_info_vram_total"
+	if strings.Contains(why, "runtime-") {
+		// Reading the memory files would wake the card, so the inventory
+		// does not; the user decides to wake it.
+		next = "wake it (run any GPU job on it, or as root write \"on\" to /sys/bus/pci/devices/" + d.Address +
+			"/power/control) and check /sys/bus/pci/devices/" + d.Address + "/power/runtime_status reads \"active\""
+	}
+	return fmt.Errorf("--gpus %s: the memory of %s at %s is unknown (%s); %s, then retry", flag, d.Name, d.Address, why, next)
 }
 
 // amdOnlyInventory reports whether every GPU a backend could open is an AMD
@@ -434,10 +475,12 @@ type vendorListers struct {
 	ListVulkanFresh func(path, visible string) (string, error)
 	ListUnderEnv    func(path string, env []string) (string, error)
 	Environ         func() []string
+	// Mixed are the reads of a mixed-vendor selection (mixed_select.go).
+	Mixed mixedListers
 }
 
 func launchVendorListers() vendorListers {
-	return vendorListers{ListVulkan: listVulkanDevices, ListVulkanUnder: listVulkanOutputUnder, ListVulkanFresh: listVulkanOutputUnderFresh, ListUnderEnv: listDevicesUnderEnv, Environ: os.Environ}
+	return vendorListers{ListVulkan: listVulkanDevices, ListVulkanUnder: listVulkanOutputUnder, ListVulkanFresh: listVulkanOutputUnderFresh, ListUnderEnv: listDevicesUnderEnv, Environ: os.Environ, Mixed: launchMixedListers()}
 }
 
 // listVulkanOutputUnderFresh is listVulkanOutputUnder without the cache: its
@@ -500,6 +543,9 @@ func applyVendorSelection(req *launchRequest, be *backendInfo, caps *detect.Capa
 		return caps, "", nil
 	}
 	sel := req.vendorSelection
+	if sel.Mixed {
+		return applyMixedSelection(req, be, caps, in.Mixed)
+	}
 	if be == nil || be.IsIK || strings.EqualFold(be.Dialect, "ik_llama") || strings.EqualFold(be.Dialect, "metal") {
 		return nil, "", fmt.Errorf("--gpus %s: an AMD card needs a mainline llama.cpp Vulkan or HIP (ROCm) build; pass its llama-server with --server-bin", sel.Flag)
 	}

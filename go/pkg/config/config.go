@@ -62,6 +62,29 @@ type Config struct {
 	// late (penalties after top-k) or full (llama.cpp default order).
 	ClaudePenalties string `json:"claude_penalties"`
 
+	// Mixed-vendor Vulkan mode (opt-in, off by default): one Vulkan backend
+	// over NVIDIA and AMD cards chosen by PCI address. MixedCards is the card
+	// list (pci:<address> or bb:dd.f, comma separated); empty means every
+	// NVIDIA card and every amdgpu card. The remaining keys are host checks a
+	// mixed launch runs before it starts; each is off while empty or zero.
+	MixedVendorVulkan bool   `json:"mixed_vendor_vulkan,omitempty"`
+	MixedCards        string `json:"mixed_cards,omitempty"`
+	// MixedFanService is a systemd unit that must be active (case fans for
+	// passively cooled cards).
+	MixedFanService string `json:"mixed_fan_service,omitempty"`
+	// MixedRequireRAMOffline refuses while /proc/meminfo HardwareCorrupted is
+	// 0 kB (known-bad pages not offlined since boot). MixedRAMOfflineFix is
+	// the command the refusal names; MixedRAMWaiverFile holds "boot=<id>"
+	// lines that waive the check for that boot.
+	MixedRequireRAMOffline bool   `json:"mixed_require_ram_offline,omitempty"`
+	MixedRAMOfflineFix     string `json:"mixed_ram_offline_fix,omitempty"`
+	MixedRAMWaiverFile     string `json:"mixed_ram_waiver_file,omitempty"`
+	// MixedQueueHoldFile is a file another job queue honours as "keep off the
+	// cards"; a busy-card refusal names it as the fix.
+	MixedQueueHoldFile string `json:"mixed_queue_hold_file,omitempty"`
+	// MixedPowerCapW refuses an AMD card whose hwmon power cap is above it.
+	MixedPowerCapW int `json:"mixed_power_cap_w,omitempty"`
+
 	// sources is populated by Load and intentionally not serialized. Keeping
 	// provenance next to the merged value lets `config show` report the source
 	// of each individual setting rather than guessing from file/env existence.
@@ -77,6 +100,8 @@ var DefaultKeys = []string{
 	"BACKEND", "LLAMA_SERVER", "APP_HOME",
 	"TUNE_ROUNDS", "VISION", "PARALLEL", "HOST", "SPEC",
 	"SUPPORT_EXPERT", "SUPPORT_ONLINE", "SUPPORT_MODEL", "CLAUDE_PENALTIES",
+	"MIXED_VENDOR_VULKAN", "MIXED_CARDS", "MIXED_FAN_SERVICE", "MIXED_REQUIRE_RAM_OFFLINE",
+	"MIXED_RAM_OFFLINE_FIX", "MIXED_RAM_WAIVER_FILE", "MIXED_QUEUE_HOLD_FILE", "MIXED_POWER_CAP_W",
 }
 
 // Defaults returns the built-in defaults.
@@ -287,6 +312,8 @@ var EnvKeys = []string{
 	"LLM_BACKEND", "LLAMA_SERVER", "LLM_APP_HOME", "LLM_TUNE_ROUNDS",
 	"LLM_VISION", "LLM_PARALLEL", "LLM_HOST", "LLM_SPEC",
 	"LLM_SUPPORT_EXPERT", "LLM_SUPPORT_ONLINE", "LLM_SUPPORT_MODEL", "LLM_CLAUDE_PENALTIES",
+	"LLM_MIXED_VENDOR_VULKAN", "LLM_MIXED_CARDS", "LLM_MIXED_FAN_SERVICE", "LLM_MIXED_REQUIRE_RAM_OFFLINE",
+	"LLM_MIXED_RAM_OFFLINE_FIX", "LLM_MIXED_RAM_WAIVER_FILE", "LLM_MIXED_QUEUE_HOLD_FILE", "LLM_MIXED_POWER_CAP_W",
 }
 
 // GGRUNAlias is the GGRUN_ spelling of an EnvKeys name.
@@ -476,6 +503,26 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 			return err
 		}
 		cfg.ClaudePenalties = mode
+	case "MIXED_VENDOR_VULKAN":
+		cfg.MixedVendorVulkan = parseBool(val)
+	case "MIXED_CARDS":
+		cfg.MixedCards = val
+	case "MIXED_FAN_SERVICE":
+		cfg.MixedFanService = val
+	case "MIXED_REQUIRE_RAM_OFFLINE":
+		cfg.MixedRequireRAMOffline = parseBool(val)
+	case "MIXED_RAM_OFFLINE_FIX":
+		cfg.MixedRAMOfflineFix = val
+	case "MIXED_RAM_WAIVER_FILE":
+		cfg.MixedRAMWaiverFile = val
+	case "MIXED_QUEUE_HOLD_FILE":
+		cfg.MixedQueueHoldFile = val
+	case "MIXED_POWER_CAP_W":
+		n, err := parseNonNegativeInt(val)
+		if err != nil {
+			return err
+		}
+		cfg.MixedPowerCapW = n
 	default:
 		return nil
 	}
@@ -670,6 +717,26 @@ func (c *Config) Save() error {
 	fmt.Fprintf(&b, "LLM_SUPPORT_ONLINE=%v\n", c.SupportOnline)
 	fmt.Fprintf(&b, "LLM_SUPPORT_MODEL=%q\n", c.SupportModel)
 	fmt.Fprintf(&b, "LLM_CLAUDE_PENALTIES=%q\n", c.ClaudePenalties)
+	// The mixed-vendor keys are written only when set, so a config file that
+	// never used the mode keeps its shape.
+	for _, kv := range []struct {
+		key string
+		set bool
+		val string
+	}{
+		{"LLM_MIXED_VENDOR_VULKAN", c.MixedVendorVulkan, strconv.FormatBool(c.MixedVendorVulkan)},
+		{"LLM_MIXED_CARDS", c.MixedCards != "", strconv.Quote(c.MixedCards)},
+		{"LLM_MIXED_FAN_SERVICE", c.MixedFanService != "", strconv.Quote(c.MixedFanService)},
+		{"LLM_MIXED_REQUIRE_RAM_OFFLINE", c.MixedRequireRAMOffline, strconv.FormatBool(c.MixedRequireRAMOffline)},
+		{"LLM_MIXED_RAM_OFFLINE_FIX", c.MixedRAMOfflineFix != "", strconv.Quote(c.MixedRAMOfflineFix)},
+		{"LLM_MIXED_RAM_WAIVER_FILE", c.MixedRAMWaiverFile != "", strconv.Quote(c.MixedRAMWaiverFile)},
+		{"LLM_MIXED_QUEUE_HOLD_FILE", c.MixedQueueHoldFile != "", strconv.Quote(c.MixedQueueHoldFile)},
+		{"LLM_MIXED_POWER_CAP_W", c.MixedPowerCapW > 0, strconv.Itoa(c.MixedPowerCapW)},
+	} {
+		if kv.set {
+			fmt.Fprintf(&b, "%s=%s\n", kv.key, kv.val)
+		}
+	}
 	return writeConfigFile(Path(), []byte(b.String()))
 }
 
@@ -778,6 +845,22 @@ func (c *Config) Show() string {
 			val = c.SupportModel
 		case "CLAUDE_PENALTIES":
 			val = c.ClaudePenalties
+		case "MIXED_VENDOR_VULKAN":
+			val = strconv.FormatBool(c.MixedVendorVulkan)
+		case "MIXED_CARDS":
+			val = c.MixedCards
+		case "MIXED_FAN_SERVICE":
+			val = c.MixedFanService
+		case "MIXED_REQUIRE_RAM_OFFLINE":
+			val = strconv.FormatBool(c.MixedRequireRAMOffline)
+		case "MIXED_RAM_OFFLINE_FIX":
+			val = c.MixedRAMOfflineFix
+		case "MIXED_RAM_WAIVER_FILE":
+			val = c.MixedRAMWaiverFile
+		case "MIXED_QUEUE_HOLD_FILE":
+			val = c.MixedQueueHoldFile
+		case "MIXED_POWER_CAP_W":
+			val = strconv.Itoa(c.MixedPowerCapW)
 		}
 		if val == "" {
 			val = "(empty)"
