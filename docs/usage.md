@@ -457,6 +457,11 @@ Two deliberate restrictions:
   permission prompt — `--claude-code` does this for you. Prefer another provider? Add it with
   `claude mcp add …` (it runs alongside `ddg-search`), or launch `claude` yourself
   from the printed recipe and drop/replace the `--mcp-config` line.
+  Before wiring it, ggrun makes one reachability check of DuckDuckGo's search
+  host with a 2-second budget and no retries; if the host does not answer, the
+  MCP is not wired and the launch says so (reachable does not guarantee useful
+  results). `--no-claude-search` or `GGRUN_CLAUDE_SEARCH=off` skips the check
+  and wires no search MCP.
 - **Auto works locally and remains fail-closed.** ggrun detects Claude Code's
   exact security-monitor requests and routes them to a pinned local companion.
   The default `auto` profile is Qwen3.5-4B and also handles explicit

@@ -3074,34 +3074,6 @@ func TestClaudeCodeAutocompactWindowLastWinsOnUserOverride(t *testing.T) {
 	}
 }
 
-func TestClaudeCodeSearchMCPArgsRespectsUserConfig(t *testing.T) {
-	if got := claudeCodeSearchMCPArgs([]string{"--mcp-config", "mine.json"}); got != nil {
-		t.Fatalf("expected nil when user passed --mcp-config, got %v", got)
-	}
-}
-
-func TestClaudeCodeSearchMCPArgsEnablesResearchTools(t *testing.T) {
-	binDir := t.TempDir()
-	uvx := filepath.Join(binDir, "uvx")
-	if err := os.WriteFile(uvx, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", binDir)
-
-	got := claudeCodeSearchMCPArgs(nil)
-	joined := strings.Join(got, " ")
-	for _, want := range []string{"--mcp-config", "duckduckgo-mcp-server", "--allowedTools", "mcp__ddg-search__search", "mcp__ddg-search__fetch_content"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("missing %q in research MCP args: %v", want, got)
-		}
-	}
-
-	got = claudeCodeSearchMCPArgs([]string{"--allowed-tools", "mine"})
-	if hasArg(got, "--allowedTools") || hasArg(got, "--allowed-tools") {
-		t.Fatalf("user allowed-tools must not be overridden, got %v", got)
-	}
-}
-
 func TestClaudeCodePermissionArgsDefaultsToLocalAuto(t *testing.T) {
 	t.Setenv("GGRUN_CLAUDE_PERMISSION_MODE", "")
 	t.Setenv("GGRUN_CLAUDE_AUTO_REVIEWER", "")

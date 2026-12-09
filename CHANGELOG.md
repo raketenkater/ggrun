@@ -4,6 +4,7 @@
 
 ### Added
 
+- Claude Code launches check that DuckDuckGo's search host answers before wiring the search MCP and say so when it does not; `--no-claude-search` or `GGRUN_CLAUDE_SEARCH=off` opts out.
 - Remote client mode: serve this machine's model to Claude Code on another
   computer through [ggrun-client](https://github.com/raketenkater/ggrun-client)
   (TUI: Claude Code → Remote client). The TUI announces it once after upgrade;
