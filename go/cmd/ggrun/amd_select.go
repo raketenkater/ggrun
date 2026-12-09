@@ -18,7 +18,8 @@ import (
 //
 // Detection lists the GPUs nvidia-smi reports. An AMD card beside them is in
 // the OS inventory only (detect.HostPCIDisplays). With GGRUN_EXPERIMENTAL_AMD=1
-// on Linux and an inventory with GPUs of more than one vendor, launch and
+// on Linux and an inventory with GPUs of more than one vendor (or AMD GPUs
+// only, where the selection replaces vulkaninfo's GPUs), launch and
 // dry-run accept inventory selectors. Such a card becomes plannable only when
 // the launch's own backend build lists it under the launch's environment
 // (applyVendorSelection):
