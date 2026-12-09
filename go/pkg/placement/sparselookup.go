@@ -124,13 +124,19 @@ func sparseLookupCandidates(model *ModelProfile, opts Options) ([]SparseLookupPo
 }
 
 // sparseLookupModelView returns the profile placement sizes for a policy.
-// Under "layer" the tables are ordinary per-layer non-expert bytes; under the
+// Under "layer" the tables are ordinary non-expert bytes (per-layer tables in
+// their layer, a global table with the host-held token embedding); under the
 // lazy policies they leave the ordinary weight totals and are accounted
 // explicitly. Only the copy changes.
 func sparseLookupModelView(model *ModelProfile, policy SparseLookupPolicy) *ModelProfile {
 	view := *model
 	if policy == SparseLookupLayer {
 		view.NonExpertBytes += model.SparseLookupBytes
+		if len(model.SparseLookupLayerBytes) == 0 {
+			// A global table (one input tensor, no per-layer split) is held on
+			// the host like the token embedding, not in any layer's backbone.
+			view.TokenEmbdBytes += model.SparseLookupBytes
+		}
 		if len(model.NonExpertLayerBytes) > 0 {
 			layers := append([]int64(nil), model.NonExpertLayerBytes...)
 			for i, b := range model.SparseLookupLayerBytes {

@@ -91,9 +91,17 @@ _LAYER_ARRAYS = {
 # backend can read it lazily is a separate, backend-specific contract.
 #   deepseek41: llama.cpp DeepSeek-V4.1 loader (smalinin/llama.cpp 425badfe)
 #   reads LLM_KV_ENGRAM_LAYER_IDS and creates blk.N.engram_embd per listed layer.
+#   Other DeepSeek-V4.1 loaders keep all Engram tables in one input tensor,
+#   per_layer_token_embd, created when the ple.layers list is present (the
+#   global form: no per-layer split, held on the host like the token embedding).
 SPARSE_LOOKUP_ADAPTERS = {
-    'deepseek41': {'kind': 'engram', 'layer_key': 'engram.layer_ids', 'tensor': 'blk.{layer}.engram_embd.weight'},
+    'deepseek41': {'kind': 'engram', 'layer_key': 'engram.layer_ids', 'tensor': 'blk.{layer}.engram_embd.weight',
+                   'global_key': 'ple.layers', 'global_tensor': 'per_layer_token_embd.weight'},
 }
+
+# Metadata of an embedded draft/MTP block (DeepSeek-V4.1 "dspark") repeats
+# main-model key names such as expert_count; it never describes the main model.
+_DRAFT_KEY_MARKERS = ('.dspark.',)
 
 # Recurrent state that llama.cpp keeps beside the KV cache
 # (llm_arch_is_recurrent / llm_arch_is_hybrid). The backend cannot truncate
@@ -153,6 +161,9 @@ def _read_kv(f, r, kv_count):
         kl = _read_len(f, end, what='key length')
         key = f.read(kl).decode('utf-8', errors='replace')
         vt = struct.unpack('<I', f.read(4))[0]
+        if any(marker in key for marker in _DRAFT_KEY_MARKERS):
+            # Read past the value without matching it to any main-model field.
+            key = ''
         if any(marker in key for marker in _RECURRENT_KEY_MARKERS):
             r['recurrent'] = 1
         if vt == 4:  # uint32
@@ -220,8 +231,9 @@ def _read_kv(f, r, kv_count):
             al = _read_len(f, end, unit=8 if at == 8 else max(1, _KV_FIXED.get(at, 1)), what='array length')
             if key == 'tokenizer.ggml.tokens':
                 r['vocab_size'] = al
-            layer_key = next((v for k, v in _LAYER_ARRAYS.items() if key.endswith(k)), None)
-            lookup_key = any(key.endswith('.' + a['layer_key']) for a in SPARSE_LOOKUP_ADAPTERS.values())
+            layer_key = next((v for k, v in _LAYER_ARRAYS.items() if key and key.endswith(k)), None)
+            lookup_key = key and any(key.endswith('.' + a[k]) for a in SPARSE_LOOKUP_ADAPTERS.values()
+                                     for k in ('layer_key', 'global_key') if a.get(k))
             if lookup_key and at in _INT_FORMATS and 0 < al <= 4096:
                 # Kept by full key: the adapter for general.architecture decides
                 # which prefix the backend reads (see _sparse_lookup_layers).
@@ -335,6 +347,19 @@ def _sparse_lookup_layers(r):
     return adapter, frozenset(v for v in ids if v >= 0)
 
 
+def _sparse_lookup_global(r):
+    """The adapter whose single global table is the tier, or None: its
+    architecture lists the table's layers under global_key and the per-layer
+    form is absent."""
+    adapter = SPARSE_LOOKUP_ADAPTERS.get(r.get('arch'))
+    if not adapter or not adapter.get('global_key') or _sparse_lookup_layers(r)[0]:
+        return None
+    ids = r.get('_lookup_layer_ids', {}).get(f"{r.get('arch')}.{adapter['global_key']}")
+    if not ids or not any(v >= 0 for v in ids):
+        return None
+    return adapter
+
+
 def _account_tensors(r, tensors, header_end, file_size, align, shard=None):
     """Accumulate expert/non-expert byte totals for one shard.
 
@@ -371,10 +396,21 @@ def _account_tensors(r, tensors, header_end, file_size, align, shard=None):
         values[layer] = values.get(layer, 0) + nbytes
 
     adapter, sparse_layers = _sparse_lookup_layers(r)
+    global_adapter = _sparse_lookup_global(r)
     for tname, toff, tbytes in tensors:
         nbytes = spans[tname] if span_ok else tbytes
         layer_match = re.match(r'^blk\.(\d+)\.', tname)
         layer = int(layer_match.group(1)) if layer_match else None
+        if global_adapter and tname == global_adapter['global_tensor']:
+            # The whole tier in one input tensor: no per-layer split, and not in
+            # token_embd_bytes (placement charges it to the host itself).
+            r['non_expert_bytes'] = r.get('non_expert_bytes', 0) + nbytes
+            r['sparse_lookup_bytes'] = r.get('sparse_lookup_bytes', 0) + nbytes
+            r['sparse_lookup_kind'] = global_adapter['kind']
+            if shard and header_end > 0:
+                r.setdefault('sparse_lookup_ranges', []).append(
+                    {'shard': os.path.basename(shard), 'offset': data_start + toff, 'bytes': nbytes})
+            continue
         if layer in sparse_layers and tname == adapter['tensor'].format(layer=layer):
             # Kept in non_expert_bytes for the file-size identity, but never in
             # the per-layer backbone; sparse_lookup_layer_bytes keeps the split

@@ -340,6 +340,81 @@ def test_engram_named_tensor_without_proof_stays_resident():
     print('  ✓ engram_named_tensor_without_proof_stays_resident')
 
 
+GLOBAL_TABLE = 'per_layer_token_embd.weight:256,1024:8'
+TOKEN_EMBD = 'token_embd.weight:256,256:8'
+
+
+def test_engram_global_table_is_a_sparse_lookup_tier():
+    """DeepSeek-V4.1 GGUFs that keep every Engram table in one input tensor
+    (per_layer_token_embd, created by the loader when ple.layers is listed)
+    report it as the tier: one file range, no per-layer split, and outside
+    token_embd_bytes so the lazy views never subtract it twice."""
+    with tempfile.NamedTemporaryFile(suffix='.gguf') as f:
+        build(f.name, arch='deepseek41', layers=2, experts=4, exp_used=2, i32s=['ple.layers=1'],
+              tensor=[GLOBAL_TABLE, TOKEN_EMBD] + ENGRAM_DENSE)
+        r = parse(f.name)
+        size = os.path.getsize(f.name)
+    assert_eq(r.get('sparse_lookup_kind'), 'engram', 'sparse_lookup_kind')
+    assert_eq(r.get('sparse_lookup_bytes'), ENGRAM_TABLE_BYTES, 'sparse_lookup_bytes')
+    ranges = r.get('sparse_lookup_ranges') or []
+    assert_eq(len(ranges), 1, 'one table range')
+    assert_eq((ranges[0]['shard'], ranges[0]['offset'], ranges[0]['bytes']),
+              (os.path.basename(f.name), (size + 31) // 32 * 32, ENGRAM_TABLE_BYTES), 'range')
+    assert 'sparse_lookup_layer_bytes' not in r, 'a global table has no per-layer split'
+    assert 'sparse_lookup_layer_ids' not in r, 'a global table lists no owning layers'
+    assert_eq(r.get('token_embd_bytes'), DENSE_TENSOR_BYTES, 'token_embd_bytes excludes the table')
+    assert_eq(r['non_expert_bytes'], 5 * DENSE_TENSOR_BYTES + ENGRAM_TABLE_BYTES, 'non_expert_bytes identity')
+    assert_eq(r['non_expert_layer_bytes'], [DENSE_TENSOR_BYTES, 3 * DENSE_TENSOR_BYTES], 'per-layer backbone')
+    print('  ✓ engram_global_table_is_a_sparse_lookup_tier')
+
+
+def test_engram_global_table_without_proof_stays_an_embedding():
+    """Negative cases: without the arch's own ple.layers list, with no valid
+    layer in it, on another architecture, or beside the per-layer form (which
+    then decides), per_layer_token_embd stays the host-held embedding it was."""
+    cases = (
+        ('no metadata', 'deepseek41', []),
+        ('other architecture', 'qwen4exp', ['ple.layers=1']),
+        ('empty layer list', 'deepseek41', ['ple.layers=-1']),
+    )
+    for label, arch, lists in cases:
+        with tempfile.NamedTemporaryFile(suffix='.gguf') as f:
+            build(f.name, arch=arch, layers=2, experts=4, exp_used=2, i32s=lists,
+                  tensor=[GLOBAL_TABLE, TOKEN_EMBD] + ENGRAM_DENSE)
+            r = parse(f.name)
+        assert_eq(r.get('sparse_lookup_bytes', 0), 0, label + ': sparse_lookup_bytes')
+        assert_eq(r.get('per_layer_token_embd_bytes'), ENGRAM_TABLE_BYTES, label + ': still an embedding')
+        assert_eq(r.get('token_embd_bytes'), DENSE_TENSOR_BYTES + ENGRAM_TABLE_BYTES, label + ': token_embd_bytes')
+    with tempfile.NamedTemporaryFile(suffix='.gguf') as f:
+        build(f.name, arch='deepseek41', layers=2, experts=4, exp_used=2, engram_layers='1', i32s=['ple.layers=1'],
+              tensor=[ENGRAM_TABLE, GLOBAL_TABLE, TOKEN_EMBD] + ENGRAM_DENSE)
+        r = parse(f.name)
+    assert_eq(r.get('sparse_lookup_layer_bytes'), [0, ENGRAM_TABLE_BYTES], 'per-layer form decides')
+    assert_eq(r.get('sparse_lookup_bytes'), ENGRAM_TABLE_BYTES, 'only the per-layer table is the tier')
+    assert_eq(r.get('token_embd_bytes'), DENSE_TENSOR_BYTES + ENGRAM_TABLE_BYTES, 'global tensor stays an embedding')
+    print('  ✓ engram_global_table_without_proof_stays_an_embedding')
+
+
+def test_draft_block_metadata_never_describes_the_main_model():
+    """DeepSeek-V4.1 embeds a draft block whose dspark.* keys repeat main-model
+    names (expert_count 128 / expert_used_count 3 beside the main 384 / 6).
+    They must not override the main keys, nor stand in for missing ones."""
+    with tempfile.NamedTemporaryFile(suffix='.gguf') as f:
+        build(f.name, arch='deepseek41', layers=40, experts=384, exp_used=6,
+              u32=['dspark.expert_count=128', 'dspark.expert_used_count=3', 'dspark.block_count=5',
+                   'dspark.attention.head_count_kv=8'],
+              tensor=ENGRAM_DENSE)
+        r = parse(f.name)
+    assert_eq((r.get('experts'), r.get('exp_used'), r.get('layers')), (384, 6, 40), 'main-model keys win')
+    assert 'hkv' not in r, 'a draft head count must not become the main one'
+    with tempfile.NamedTemporaryFile(suffix='.gguf') as f:
+        build(f.name, arch='deepseek41', layers=40,
+              u32=['dspark.expert_count=128', 'dspark.expert_used_count=3'], tensor=ENGRAM_DENSE)
+        r = parse(f.name)
+    assert 'experts' not in r and 'exp_used' not in r, 'draft keys must not fill missing main keys'
+    print('  ✓ draft_block_metadata_never_describes_the_main_model')
+
+
 def test_lookup_metadata_on_an_architecture_without_adapter_stays_resident():
     """Negative: another architecture carrying the same metadata key and tensor
     name has no reviewed adapter, so its table stays an ordinary layer tensor."""
@@ -559,6 +634,9 @@ def main():
     test_per_layer_attention_arrays()
     test_engram_tables_are_a_separate_sparse_lookup_tier()
     test_engram_named_tensor_without_proof_stays_resident()
+    test_engram_global_table_is_a_sparse_lookup_tier()
+    test_engram_global_table_without_proof_stays_an_embedding()
+    test_draft_block_metadata_never_describes_the_main_model()
     test_lookup_metadata_on_an_architecture_without_adapter_stays_resident()
     test_synthetic_second_adapter_uses_its_own_metadata()
     test_hostile_lengths_are_refused_without_huge_reads()

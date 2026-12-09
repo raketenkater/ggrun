@@ -33,6 +33,7 @@
 
 ### Fixed
 
+- DeepSeek-V4.1 GGUFs that keep the Engram tables in one `per_layer_token_embd` tensor are recognised as a sparse lookup tier (still host-held, as before, without a reviewed loader), and the draft block's `dspark.*` keys no longer replace the main model's expert counts.
 - Mixed-vendor mode: the memory admission now charges each card the share of the VRAM safety margin the planner held back on it (2 GiB per card by default, or `--vram-headroom`, split by card size) instead of only the generic overhead, and names it as `margin=` in the admission line.
 - Three or more identical AMD cards on Vulkan: a card whose use is within twice the order check's tolerance of another identical card's is planned at the fuller one's use, so a swap the check cannot rule out is never under-charged.
 - The experimental non-CUDA memory admission no longer refuses a launch whose `--device` uses fewer of the selected cards than were selected; cards the argv excludes must show no memory and are not charged.
