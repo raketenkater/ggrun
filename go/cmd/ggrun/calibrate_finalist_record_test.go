@@ -89,6 +89,36 @@ func TestBaselineWonDecisionKeepsFinalistMeasurement(t *testing.T) {
 	if !automaticCalibrationEvidenceValid(d) {
 		t.Fatalf("measured baseline-won comparison was rejected: %+v", d)
 	}
+
+	// Every new key reaches the file and reads back unchanged.
+	d.SchemaVersion = placement.CalibrationSchemaVersion
+	d.ValidationLevel = placement.CalibrationValidationWorkflow
+	d.MeasuredAt = "2026-12-09T00:00:00Z"
+	dir := t.TempDir()
+	path, err := placement.SaveCalibrationDecision(dir, *d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range finalistRecordKeys {
+		if _, ok := fields[key]; !ok {
+			t.Errorf("saved decision lacks %s: %s", key, raw)
+		}
+	}
+	got, err := placement.LoadCalibrationDecision(dir, "scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, d) {
+		t.Fatalf("round trip changed the decision:\n got %+v\nwant %+v", got, d)
+	}
 }
 
 func TestPromotedDecisionKeepsBothSides(t *testing.T) {

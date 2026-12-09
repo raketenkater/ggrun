@@ -151,7 +151,9 @@ type CalibrationDecision struct {
 	// measured one. Informational only: no reuse, eligibility or scoring path
 	// reads them, so like ModelBasename they need no schema bump. Old
 	// decisions without them load and are reused unchanged; zero means the
-	// finalist was not measured or the estimate was unknown.
+	// finalist was not measured or the estimate was unknown. A finalist that
+	// measured but could not be restarted keeps its numbers under outcome
+	// "unmeasured".
 	FinalistArgvHash      string  `json:"finalist_argv_hash,omitempty"`
 	FinalistTPS           float64 `json:"finalist_tps,omitempty"`
 	FinalistPromptTPS     float64 `json:"finalist_prompt_tps,omitempty"`
