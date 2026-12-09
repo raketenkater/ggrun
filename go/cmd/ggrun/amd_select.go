@@ -612,14 +612,18 @@ const twinUseToleranceMB = 1024
 // twins it is the card's own. With twins the ordinal is paired by order, and
 // the post-load check, which runs only after the model has loaded, is what
 // proves it; so the plan charges the fullest twin unless the pairing was
-// proven before load (vulkanTwinOrderProven), when the card's own use holds.
+// proven before load (vulkanTwinOrderProven). A proven pairing still allows
+// a swap between twins whose uses are within twice the tolerance of each
+// other (with three or more twins a third, far-off one makes the uses
+// distinct), so it charges the fullest of the twins within that distance of
+// the card's own use: the card itself alone when it is told apart from all.
 func vulkanPlannedUsedMB(d vendorDevice) int {
-	if len(d.Twins) <= 1 || d.TwinOrderProven {
-		return d.Display.VRAMUsedMB
-	}
-	worst := d.Display.VRAMUsedMB
+	own := d.Display.VRAMUsedMB
+	worst := own
 	for _, t := range d.Twins {
-		worst = max(worst, t.VRAMUsedMB)
+		if !d.TwinOrderProven || (t.VRAMUsedMB-own <= 2*twinUseToleranceMB && own-t.VRAMUsedMB <= 2*twinUseToleranceMB) {
+			worst = max(worst, t.VRAMUsedMB)
+		}
 	}
 	return worst
 }
@@ -641,11 +645,13 @@ func twinGroupKey(twins []detect.PCIDisplay, cands []listedDevice) string {
 // vulkanTwinOrderProven lists all twins (cands, the default-listing devices
 // that match them, in the order they are paired with the twins' PCI
 // addresses) under their raw indexes, uncached, and reports whether each
-// ordinal's budget-derived use is its paired twin's amdgpu use and the uses
-// tell the twins apart. That one listing shows the driver's budget counts
-// every process (a full twin reads full) and that the Vulkan order is the PCI
-// order. Twins of equal use prove nothing, and need nothing: any of them is
-// the ordinal's for capacity, and the fullest is charged.
+// ordinal's budget-derived use is its paired twin's amdgpu use and some uses
+// tell twins apart. That one listing shows the driver's budget counts every
+// process (a full twin reads full) and that the Vulkan order is the PCI order
+// up to swaps between twins within twice the tolerance of each other, which
+// vulkanPlannedUsedMB charges at the fuller. Twins of equal use prove
+// nothing, and need nothing: any of them is the ordinal's for capacity, and
+// the fullest is charged.
 func vulkanTwinOrderProven(twins []detect.PCIDisplay, cands, listed, raw []listedDevice, listUnder func(visible string) (string, error)) bool {
 	if len(twins) < 2 || len(cands) != len(twins) || listUnder == nil {
 		return false
