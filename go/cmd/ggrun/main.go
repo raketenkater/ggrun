@@ -8410,6 +8410,9 @@ func maxInt(a, b int) int {
 // that don't log their KV size.
 func cmdKVProbe(args []string) {
 	req, err := parseLaunchArgs(args)
+	if err == nil {
+		err = mixedSplitFlagsOnlyInLaunch(req, "kv-probe")
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(2)

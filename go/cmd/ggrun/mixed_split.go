@@ -39,6 +39,16 @@ func (f mixedSplitFlags) any() bool {
 	return strings.TrimSpace(f.TensorSplit+f.ExpertLayers+f.SplitMode+f.Placement) != ""
 }
 
+// mixedSplitFlagsOnlyInLaunch refuses the placement flags in a command that
+// builds a server argv without them (a memory or KV probe): it would measure
+// the plan's argv and file that under the override's evidence scope.
+func mixedSplitFlagsOnlyInLaunch(req *launchRequest, command string) error {
+	if req == nil || !req.mixedSplitFlags().any() {
+		return nil
+	}
+	return fmt.Errorf("ggrun %s does not take --mixed-tensor-split, --mixed-expert-layers, --mixed-split-mode or --mixed-placement; they apply to a launch and its dry run", command)
+}
+
 // mixedSplitEvidenceScope is the evidence namespace of a launch that gives a
 // placement flag: memory measured under an override describes that argv, not
 // the planner's placement, so its probe records, placement cache and verified

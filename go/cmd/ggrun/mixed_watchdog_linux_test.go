@@ -541,22 +541,26 @@ func TestWatchdogStopsTheServerBehindAKilledWrapper(t *testing.T) {
 // still a shell for half a second before it execs. After the wrapper is
 // SIGKILLed the watchdog keeps watching that server and stops it on a trip.
 func TestWatchdogFindsTheServerUnderTheRealScopeScript(t *testing.T) {
-	sleepBin, err := exec.LookPath("sleep")
-	if err != nil {
-		t.Skip("no sleep binary")
-	}
-	data, err := os.ReadFile(sleepBin)
+	// The stand-in server is this test binary under another name (TestMain
+	// idles on testIdleServerArg), so /proc/<pid>/exe names the stand-in.
+	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	fake := filepath.Join(t.TempDir(), "fake-llama-server")
-	if err := os.WriteFile(fake, data, 0o755); err != nil {
-		t.Fatal(err)
+	if err := os.Link(self, fake); err != nil {
+		data, rerr := os.ReadFile(self)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if err := os.WriteFile(fake, data, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	root := t.TempDir()
 	card := newFakeCard(t, root, wdCardB, 100)
 	wrapper := exec.Command("/bin/sh", "-c", server.ScopeWatchScript(), "ggrun-scope-watch", strconv.Itoa(os.Getpid()),
-		"/bin/sh", "-c", "sleep 0.5; exec "+fake+" 60")
+		"/bin/sh", "-c", "sleep 0.5; exec "+fake+" "+testIdleServerArg)
 	if err := wrapper.Start(); err != nil {
 		t.Fatal(err)
 	}

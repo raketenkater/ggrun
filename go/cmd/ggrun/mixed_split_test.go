@@ -385,3 +385,17 @@ func TestMixedSplitEvidenceScope(t *testing.T) {
 		t.Fatalf("claude scope %q", got)
 	}
 }
+
+// The probe commands build the plan's argv without the override, so they
+// refuse the flags instead of measuring another argv under the override's
+// evidence scope.
+func TestMixedSplitFlagsOnlyInLaunch(t *testing.T) {
+	if err := mixedSplitFlagsOnlyInLaunch(splitRequest(mixedSplitFlags{}), "memory-probe"); err != nil {
+		t.Fatalf("no flag refused: %v", err)
+	}
+	for _, f := range []mixedSplitFlags{{TensorSplit: "1,0,0"}, {ExpertLayers: "0-1,-,-"}, {SplitMode: "layer"}, {Placement: "dense-fast"}} {
+		if err := mixedSplitFlagsOnlyInLaunch(splitRequest(f), "kv-probe"); err == nil || !strings.Contains(err.Error(), "ggrun kv-probe does not take") {
+			t.Errorf("%+v: %v", f, err)
+		}
+	}
+}
