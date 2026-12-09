@@ -1374,10 +1374,6 @@ type progressSample struct {
 // loadRateSpan is how far back the recent rate (and the ETA) looks.
 const loadRateSpan = 20 * time.Second
 
-func newLoadProgressTracker(pid int, args []string) *loadProgressTracker {
-	return newLoadProgressTrackerWith(pid, args, defaultLoadSignalReaders(), "", nil)
-}
-
 // newLoadProgressTrackerWith opens the model shards for cachestat before the
 // backend starts, so the baseline is the page cache the load found.
 func newLoadProgressTrackerWith(pid int, args []string, readers loadSignalReaders, scopeUnit string, log *threadSafeBuffer) *loadProgressTracker {
@@ -1396,11 +1392,6 @@ func (t *loadProgressTracker) Close() {
 	if t != nil {
 		t.shards.Close()
 	}
-}
-
-func (t *loadProgressTracker) Snapshot() loadProgress {
-	snap, _, _ := t.Sample(time.Now())
-	return snap
 }
 
 // Sample reads every load signal once. It returns the user-visible progress,
@@ -1524,10 +1515,6 @@ func (t *loadProgressTracker) procRoot() string {
 		return "/proc"
 	}
 	return t.readers.procRoot
-}
-
-func processFamilyPIDs(root int) []int {
-	return processFamilyPIDsIn("/proc", root)
 }
 
 func processFamilyPIDsIn(procRoot string, root int) []int {
