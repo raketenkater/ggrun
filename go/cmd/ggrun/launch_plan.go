@@ -95,6 +95,11 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error parsing model: %v", err), Err: err}
 	}
 	warnModelCompatibility(model)
+	if !fromInventory {
+		// The launch's hold credit (cmdLaunch), so the dry run plans what a launch would.
+		req.cacheHoldCreditMB = applyCacheHoldCredit(caps, cfg.CacheDir, req.ModelPath, cfg.ModelDir, procStartTime,
+			func(line string) { in.Note(planNote{Stream: planStderr, Text: line + "\n"}) })
+	}
 
 	be := in.ResolveBackend(req, model, caps)
 	if mixErr := mixedBackendCheck(req, model, be); mixErr != nil {

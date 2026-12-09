@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +10,10 @@ import (
 	"path/filepath"
 	"sort"
 
+	"github.com/raketenkater/ggrun/pkg/detect"
+	modelstore "github.com/raketenkater/ggrun/pkg/models"
 	"github.com/raketenkater/ggrun/pkg/placement"
+	"github.com/raketenkater/ggrun/pkg/server"
 )
 
 // `ggrun cache hold` (opt-in, Linux only) keeps a model's resident byte ranges
@@ -69,6 +73,10 @@ type cacheHoldState struct {
 	Phase   string `json:"phase"` // "locking" or "held"
 	Note    string `json:"note,omitempty"`
 	Since   string `json:"since"`
+	// Files and Sizes are the shard files the helper maps; launch credits the
+	// hold only while the model still resolves to exactly these.
+	Files []string `json:"files"`
+	Sizes []int64  `json:"sizes"`
 }
 
 func cacheHoldStatePath(cacheDir string) string { return filepath.Join(cacheDir, cacheHoldStateName) }
@@ -216,18 +224,25 @@ func cacheSize(b int64) string {
 
 // readCacheHoldState reads the state file; nil without one.
 func readCacheHoldState(path string) (*cacheHoldState, error) {
+	st, _, err := readCacheHoldStateBytes(path)
+	return st, err
+}
+
+// readCacheHoldStateBytes also returns the file's bytes, so a caller can
+// remove exactly the file it judged.
+func readCacheHoldStateBytes(path string) (*cacheHoldState, []byte, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var st cacheHoldState
 	if err := json.Unmarshal(data, &st); err != nil {
-		return nil, fmt.Errorf("unreadable cache hold state %s: %w", path, err)
+		return nil, data, fmt.Errorf("unreadable cache hold state %s: %w", path, err)
 	}
-	return &st, nil
+	return &st, data, nil
 }
 
 // cacheHoldAlive says whether the process the state names still runs: the
@@ -237,12 +252,34 @@ func cacheHoldAlive(st *cacheHoldState, startTime func(int) string) bool {
 	return st != nil && st.PID > 1 && st.Start != "" && startTime(st.PID) == st.Start
 }
 
+// removeCacheHoldStateIf removes path only while it still holds judged: a
+// helper that claimed the file since it was read keeps its state.
+func removeCacheHoldStateIf(path string, judged []byte) error {
+	now, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(now, judged) {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // liveCacheHold returns the running hold, or nil. A state file whose process
 // is gone (or unreadable) is removed, and stale names it for the caller.
 func liveCacheHold(path string, startTime func(int) string) (st *cacheHoldState, stale *cacheHoldState, err error) {
-	st, err = readCacheHoldState(path)
+	st, data, err := readCacheHoldStateBytes(path)
 	if err != nil {
-		if rmErr := os.Remove(path); rmErr != nil {
+		if data == nil {
+			return nil, nil, err
+		}
+		if rmErr := removeCacheHoldStateIf(path, data); rmErr != nil {
 			return nil, nil, err
 		}
 		return nil, &cacheHoldState{Note: err.Error()}, nil
@@ -253,21 +290,102 @@ func liveCacheHold(path string, startTime func(int) string) (st *cacheHoldState,
 	if cacheHoldAlive(st, startTime) {
 		return st, nil, nil
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := removeCacheHoldStateIf(path, data); err != nil {
 		return nil, nil, err
 	}
 	return nil, st, nil
 }
 
-// cacheHoldLaunchNote is ggrun launch's one info line when a running hold
-// covers the model; "" otherwise. It never fails a launch and never removes
-// anything.
-func cacheHoldLaunchNote(cacheDir, modelPath, modelDir string) string {
+// heldCacheHold is the running hold of exactly this model, or nil: the state's
+// process runs, it names the model as launch resolves it, and it holds the
+// same shard files at the same sizes. It never removes anything.
+func heldCacheHold(cacheDir, modelPath, modelDir string, startTime func(int) string) *cacheHoldState {
 	st, err := readCacheHoldState(cacheHoldStatePath(cacheDir))
-	if err != nil || !cacheHoldAlive(st, procStartTime) || st.Model != cacheHoldModelKey(modelPath, modelDir) {
-		return ""
+	if err != nil || !cacheHoldAlive(st, startTime) || st.Locked <= 0 {
+		return nil
 	}
-	return fmt.Sprintf("[cache] hold pid %d keeps %s of this model locked in RAM (%s); see ggrun cache status", st.PID, cacheSize(st.Locked), st.Phase)
+	key := cacheHoldModelKey(modelPath, modelDir)
+	if st.Model != key {
+		return nil
+	}
+	files, _, err := modelstore.ResolveGGUFShardFiles(key)
+	if err != nil || len(files) != len(st.Files) || len(st.Sizes) != len(st.Files) {
+		return nil
+	}
+	for i, f := range files {
+		fi, err := os.Stat(f)
+		if err != nil || f != st.Files[i] || fi.Size() != st.Sizes[i] {
+			return nil
+		}
+	}
+	return st
+}
+
+// applyCacheHoldCredit gives the planner back the host RAM a hold of the
+// launched model takes from MemAvailable. The kernel moves mlocked pages to
+// the unevictable list, so MemAvailable stops counting them, although the
+// server's own mapping shares exactly those pages: without the credit a hold
+// would shrink the plan or refuse it. Only this model's locked bytes are
+// credited, never past MemTotal. It returns the credit in MiB (0 without a
+// matching hold) and prints the launch's one info line.
+func applyCacheHoldCredit(caps *detect.Capabilities, cacheDir, modelPath, modelDir string, startTime func(int) string, note func(string)) int {
+	st := heldCacheHold(cacheDir, modelPath, modelDir, startTime)
+	if st == nil || caps == nil {
+		return 0
+	}
+	credit := int(st.Locked >> 20)
+	if caps.RAM.TotalMB > 0 {
+		credit = max(0, min(credit, caps.RAM.TotalMB-caps.RAM.FreeMB))
+	}
+	caps.RAM.FreeMB += credit
+	line := fmt.Sprintf("[cache] hold pid %d keeps %s of this model locked in RAM; host RAM available to the plan includes those %d MiB (see ggrun cache status)", st.PID, cacheSize(st.Locked), credit)
+	if st.Phase != "held" {
+		line += "; the hold is still locking, so available RAM can keep falling during this launch"
+	}
+	note(line)
+	return credit
+}
+
+// cacheHoldAvailableMB is a MemAvailable reader with a launch's hold credit
+// added, for the re-reads the containment check makes after planning.
+func cacheHoldAvailableMB(read func() int, creditMB int) func() int {
+	if creditMB <= 0 {
+		return read
+	}
+	return func() int {
+		if now := read(); now > 0 {
+			return now + creditMB
+		}
+		return 0
+	}
+}
+
+// cacheHoldLoadModeWarning is printed by every hold: the hold helps only a
+// launch that maps the model.
+const cacheHoldLoadModeWarning = "[cache] warning: the hold shares its pages only with a server that maps the model (ggrun's default load mode). " +
+	"--no-mmap, --load-mode none, mlock or dio copy the weights instead, so they would be held twice; ggrun launch refuses such a start while this hold runs"
+
+// cacheHoldLoadModeCheck runs before every backend start of a launch that
+// credited a hold. The hold's pages are shared only when the server maps the
+// model: a copying (--no-mmap, --load-mode none or mlock) or direct-I/O
+// (--load-mode dio) start would hold the bytes twice, so it is refused.
+// "auto" may or may not map, so it is started with a warning.
+func cacheHoldLoadModeCheck(creditMB int, args []string, warn func(string)) error {
+	if creditMB <= 0 {
+		return nil
+	}
+	mode, err := server.ParseLoadMode(args)
+	if err != nil {
+		return nil // the backend reports an unknown mode itself
+	}
+	mapped, known := mode.Mapped()
+	switch {
+	case known && !mapped:
+		return fmt.Errorf("a ggrun cache hold keeps %d MiB of this model locked, but this start loads it with --load-mode %s, which copies the weights instead of mapping the held pages, so they would be held twice; run ggrun cache release first, or launch with --mmap", creditMB, mode.Spelling())
+	case !known:
+		warn(fmt.Sprintf("[cache] this start uses --load-mode %s, which maps the model only where every device supports it; otherwise the held %d MiB are copied and held twice", mode.Spelling(), creditMB))
+	}
+	return nil
 }
 
 // writeCacheHoldState writes st atomically. With claim it creates the file

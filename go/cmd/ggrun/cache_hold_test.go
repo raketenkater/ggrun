@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/placement"
 )
 
@@ -163,23 +164,124 @@ func TestLiveCacheHoldRemovesStaleState(t *testing.T) {
 	}
 }
 
-func TestCacheHoldLaunchNoteOnlyForTheHeldModel(t *testing.T) {
+// Invariant: a hold of the launched model never lowers the host RAM the plan
+// sees. MemAvailable drops by the locked bytes; the credit gives exactly those
+// back, only for that model's unchanged files, never past MemTotal.
+func TestApplyCacheHoldCreditOnlyForTheHeldModel(t *testing.T) {
 	dir := t.TempDir()
 	model := filepath.Join(dir, "m.gguf")
-	st := cacheHoldState{PID: os.Getpid(), Start: procStartTime(os.Getpid()), Model: model, Locked: 3 << 30, Phase: "held"}
-	if st.Start == "" {
-		t.Skip("no /proc start time on this platform")
+	other := filepath.Join(dir, "other.gguf")
+	for _, p := range []string{model, other} {
+		if err := os.WriteFile(p, make([]byte, 8192), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := writeCacheHoldState(cacheHoldStatePath(dir), &st, false); err != nil {
+	const held = int64(3) << 30
+	starts := map[int]string{4242: "777"}
+	startTime := func(pid int) string { return starts[pid] }
+	writeState := func(st cacheHoldState) {
+		t.Helper()
+		if err := writeCacheHoldState(cacheHoldStatePath(dir), &st, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := cacheHoldState{PID: 4242, Start: "777", Model: model, Locked: held, Phase: "held", Files: []string{model}, Sizes: []int64{8192}}
+	writeState(live)
+
+	const withoutHold = 100000
+	caps := &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 200000, FreeMB: withoutHold - 3072}}
+	var notes []string
+	note := func(s string) { notes = append(notes, s) }
+	if credit := applyCacheHoldCredit(caps, dir, model, "", startTime, note); credit != 3072 || caps.RAM.FreeMB != withoutHold || len(notes) != 1 {
+		t.Fatalf("credit %d free %d notes %q", credit, caps.RAM.FreeMB, notes)
+	}
+
+	noCredit := func(name, path string) {
+		t.Helper()
+		caps := &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 200000, FreeMB: 5000}}
+		if credit := applyCacheHoldCredit(caps, dir, path, "", startTime, note); credit != 0 || caps.RAM.FreeMB != 5000 {
+			t.Fatalf("%s: credit %d free %d", name, credit, caps.RAM.FreeMB)
+		}
+	}
+	noCredit("another model", other)
+	gone := live
+	gone.Start = "778" // the PID now belongs to another process
+	writeState(gone)
+	noCredit("helper gone", model)
+	changed := live
+	changed.Sizes = []int64{4096} // not the file the helper maps
+	writeState(changed)
+	noCredit("file changed", model)
+	noCredit("no state", filepath.Join(t.TempDir(), "m.gguf"))
+
+	writeState(live)
+	caps = &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 2000, FreeMB: 1000}}
+	if credit := applyCacheHoldCredit(caps, dir, model, "", startTime, note); credit != 1000 || caps.RAM.FreeMB != 2000 {
+		t.Fatalf("capped credit %d free %d", credit, caps.RAM.FreeMB)
+	}
+	if _, err := os.Stat(cacheHoldStatePath(dir)); err != nil {
+		t.Fatal("the launch side must never remove the state file")
+	}
+}
+
+// The containment check's re-reads of MemAvailable keep the credit, so a
+// settled reading never undoes it.
+func TestCacheHoldAvailableMBKeepsTheCredit(t *testing.T) {
+	read := func() int { return 900 }
+	if got := cacheHoldAvailableMB(read, 100)(); got != 1000 {
+		t.Fatalf("credited reading %d", got)
+	}
+	if got := cacheHoldAvailableMB(read, 0)(); got != 900 {
+		t.Fatalf("uncredited reading %d", got)
+	}
+	if got := cacheHoldAvailableMB(func() int { return 0 }, 100)(); got != 0 {
+		t.Fatalf("a failed reading must stay 0, got %d", got)
+	}
+}
+
+func TestCacheHoldLoadModeCheck(t *testing.T) {
+	base := []string{"llama-server", "-m", "m.gguf"}
+	with := func(extra ...string) []string { return append(append([]string(nil), base...), extra...) }
+	var warned []string
+	warn := func(s string) { warned = append(warned, s) }
+	for _, args := range [][]string{base, with("--mmap"), with("--load-mode", "mmap"), with("--load-mode=mmap+mlock"), with("--no-mmap", "--mmap")} {
+		if err := cacheHoldLoadModeCheck(1024, args, warn); err != nil {
+			t.Fatalf("%q: %v", args, err)
+		}
+	}
+	if len(warned) != 0 {
+		t.Fatalf("mapped starts warned: %q", warned)
+	}
+	for _, args := range [][]string{with("--no-mmap"), with("--load-mode", "none"), with("--load-mode", "dio"), with("-lm", "mlock"), with("--no-mmap", "--mlock")} {
+		err := cacheHoldLoadModeCheck(1024, args, warn)
+		if err == nil || !strings.Contains(err.Error(), "ggrun cache release") {
+			t.Fatalf("%q: want a refusal, got %v", args, err)
+		}
+		if err := cacheHoldLoadModeCheck(0, args, warn); err != nil {
+			t.Fatalf("%q without a hold: %v", args, err)
+		}
+	}
+	if err := cacheHoldLoadModeCheck(1024, with("--load-mode", "auto"), warn); err != nil || len(warned) != 1 {
+		t.Fatalf("auto: %v, warnings %q", err, warned)
+	}
+}
+
+// A helper that claimed the state file after it was judged stale keeps it.
+func TestRemoveCacheHoldStateIfKeepsANewClaim(t *testing.T) {
+	path := cacheHoldStatePath(t.TempDir())
+	if err := os.WriteFile(path, []byte(`{"pid":2}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if note := cacheHoldLaunchNote(dir, model, ""); !strings.Contains(note, "3.0 GiB") {
-		t.Fatalf("note = %q", note)
+	if err := removeCacheHoldStateIf(path, []byte(`{"pid":1}`)); err != nil {
+		t.Fatal(err)
 	}
-	if note := cacheHoldLaunchNote(dir, filepath.Join(dir, "other.gguf"), ""); note != "" {
-		t.Fatalf("other model note = %q", note)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("a newer state file was removed")
 	}
-	if note := cacheHoldLaunchNote(t.TempDir(), model, ""); note != "" {
-		t.Fatalf("no state note = %q", note)
+	if err := removeCacheHoldStateIf(path, []byte(`{"pid":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("the judged state file was kept")
 	}
 }

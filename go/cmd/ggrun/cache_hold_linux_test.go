@@ -132,6 +132,9 @@ func TestCacheHoldHelperHoldsAndReleases(t *testing.T) {
 	if err := env.hold([]string{model, "--budget-gib", "1"}); err != nil {
 		t.Fatalf("hold: %v\n%s\nlog: %s", err, out, cacheHoldLogTail(filepath.Join(cacheDir, cacheHoldLogName)))
 	}
+	if !strings.Contains(out.String(), "warning: the hold shares its pages only with a server that maps the model") {
+		t.Fatalf("hold printed no load-mode warning:\n%s", out)
+	}
 	st, err := readCacheHoldState(cacheHoldStatePath(cacheDir))
 	if err != nil || st == nil || st.Phase != "held" || st.Locked != st.Planned || st.Model != model {
 		t.Fatalf("state %+v %v\n%s", st, err, out)
@@ -139,6 +142,12 @@ func TestCacheHoldHelperHoldsAndReleases(t *testing.T) {
 	t.Cleanup(func() { _ = stopCacheHold(st, procStartTime, time.Second) })
 	if !cacheHoldAlive(st, procStartTime) {
 		t.Fatalf("helper pid %d not alive", st.PID)
+	}
+	if h := heldCacheHold(cacheDir, model, "", procStartTime); h == nil || h.PID != st.PID {
+		t.Fatalf("launch does not see the hold of its model: %+v", h)
+	}
+	if h := heldCacheHold(cacheDir, other, "", procStartTime); h != nil {
+		t.Fatalf("launch of another model sees the hold: %+v", h)
 	}
 	if err := env.hold([]string{model}); err != nil || !strings.Contains(out.String(), "nothing to do") {
 		t.Fatalf("second hold: %v\n%s", err, out)

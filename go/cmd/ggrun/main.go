@@ -881,7 +881,11 @@ type launchRequest struct {
 	// measured argv under one last-known-good family while keeping genuinely
 	// different user workload/quality policies isolated.
 	ProfilePolicyIdentity string
-	EmitServerArgvJSON    bool // dry-run machine interface for reproducible benchmark harnesses
+	// cacheHoldCreditMB is the host RAM a running `ggrun cache hold` of this
+	// model keeps locked and the launch credits back (applyCacheHoldCredit);
+	// every backend start then must map the model (cacheHoldLoadModeCheck).
+	cacheHoldCreditMB  int
+	EmitServerArgvJSON bool // dry-run machine interface for reproducible benchmark harnesses
 	// InventoryPath names a captured hardware inventory (detect.Capabilities JSON)
 	// to plan against instead of the live machine. Accepted on dry-run only; a
 	// real launch refuses it, because provisional plans are not admission proof.
@@ -5756,6 +5760,10 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 		if err := validateExactAdmissionArgv(exactAdmission, exactCandidateArgs, serverArgs); err != nil {
 			return nil, strategy, serverArgs, err
 		}
+		// A credited cache hold is shared only with a server that maps the model.
+		if err := cacheHoldLoadModeCheck(req.cacheHoldCreditMB, serverArgs, func(line string) { fmt.Fprintln(os.Stderr, line) }); err != nil {
+			return nil, strategy, serverArgs, err
+		}
 		if admittedArgv != "" && admittedArgv == formatCommand(serverArgs) {
 			work.grantAdmittedStart()
 		}
@@ -7257,9 +7265,6 @@ func cmdLaunch(args []string) {
 		os.Exit(1)
 	}
 	warnModelCompatibility(model)
-	if note := cacheHoldLaunchNote(cfg.CacheDir, req.ModelPath, cfg.ModelDir); note != "" {
-		fmt.Fprintln(os.Stderr, note)
-	}
 	// Freeze the user's requested serving policy before backend compatibility,
 	// placement recovery, or the support controller adjusts generated knobs.
 	// Those adjusted argv are candidates within this family, not new families.
@@ -7303,6 +7308,8 @@ func cmdLaunch(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+	req.cacheHoldCreditMB = applyCacheHoldCredit(caps, cfg.CacheDir, req.ModelPath, cfg.ModelDir, procStartTime,
+		func(line string) { fmt.Fprintln(os.Stderr, line) })
 
 	be := resolveLaunchBackend(req, model, caps)
 	// Before any install, build or download offer: the mixed-vendor mode

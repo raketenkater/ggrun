@@ -304,8 +304,12 @@ budget is the smallest of the model's bytes, the memlock limit minus 1 GiB,
 MemTotal minus 32 GiB and `--budget-gib`; what does not fit is reported. A
 memlock limit too small to lock anything is refused: raise the memlock limit
 for your user first. The server's own mapping shares the locked pages, so
-launches need no extra flag and ggrun launch prints one line when a hold covers
-its model. One hold at a time: holding the same model again does nothing, and
+launches need no extra flag. Locked pages leave the kernel's MemAvailable, so
+a launch (and a dry run) of the held model adds its locked bytes back to the
+host RAM it plans with and prints one line saying so. That holds only while the
+server maps the model: a start that would copy it (`--no-mmap`, `--load-mode
+none`, `mlock` or `dio`) is refused until the hold is released, and `hold`
+warns about this. One hold at a time: holding the same model again does nothing, and
 another model needs `ggrun cache release` first. Locked memory is not
 available to other programs until it is released.
 

@@ -198,6 +198,7 @@ func (e cacheHoldEnv) hold(args []string) error {
 		fmt.Fprintf(e.out, "; sparse lookup tables (%s) stay unlocked", cacheSize(plan.Sparse))
 	}
 	fmt.Fprintf(e.out, "; budget %s (%s)\n", cacheSize(plan.Budget), why)
+	fmt.Fprintln(e.out, cacheHoldLoadModeWarning)
 	return e.startHelper(plan, statePath)
 }
 
@@ -420,7 +421,8 @@ func cacheHoldHelperMain(args []string, in io.Reader, lock func(path string, off
 
 	pid := os.Getpid()
 	st := cacheHoldState{PID: pid, Start: procStartTime(pid), Model: plan.Model, Planned: plan.Planned,
-		Budget: plan.Budget, Sparse: plan.Sparse, Phase: "locking", Since: time.Now().Format(time.RFC3339)}
+		Budget: plan.Budget, Sparse: plan.Sparse, Phase: "locking", Since: time.Now().Format(time.RFC3339),
+		Files: plan.Files, Sizes: plan.Sizes}
 	if st.Start == "" {
 		fmt.Fprintln(os.Stderr, "cannot read own start time from /proc")
 		return cacheHoldExitFailed

@@ -60,7 +60,11 @@ func validateHostMemoryContainmentSettled(req *launchRequest, caps *detect.Capab
 }
 
 func validateHostMemoryContainmentWaiting(req *launchRequest, caps *detect.Capabilities, strategy *placement.Strategy) error {
-	return validateHostMemoryContainmentSettled(req, caps, strategy, defaultHostMemorySettle, currentAvailableRAMMB, time.Sleep)
+	available := currentAvailableRAMMB
+	if req != nil {
+		available = cacheHoldAvailableMB(available, req.cacheHoldCreditMB)
+	}
+	return validateHostMemoryContainmentSettled(req, caps, strategy, defaultHostMemorySettle, available, time.Sleep)
 }
 
 // waitForShutdownRelease holds ggrun's exit until the stopped backend's RAM and

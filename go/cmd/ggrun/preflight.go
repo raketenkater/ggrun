@@ -791,6 +791,11 @@ func runGuardedAllocationPreflight(req *launchRequest, be *backendInfo, cfg *con
 		// uses CUDA host registration even with GGML_CUDA_NO_PINNED requested.
 		envOverrides = memprobe.GuardEnvironment(guardLibrary, guardLogPath, gpuLimitsMB, 0, os.Getenv("LD_PRELOAD"))
 	}
+	if req != nil {
+		if err := cacheHoldLoadModeCheck(req.cacheHoldCreditMB, args, func(line string) { fmt.Fprintln(os.Stderr, line) }); err != nil {
+			return memoryPlanEvidence{}, err
+		}
+	}
 	// The probe reads the weights, so it spends one of the admission's loads and
 	// may not outlive the admission's deadline.
 	timeout, budgetErr := cfg.Work.beginLoad(cfg.Work.probeTimeout(model))
