@@ -538,3 +538,30 @@ func TestFailedQuantProfileIsNotCached(t *testing.T) {
 		t.Fatalf("failed shard was stored: %s", data)
 	}
 }
+
+// Every tensor's range starts at the data section and the ranges tile it.
+func TestReadTensorRangesTilesTheDataSection(t *testing.T) {
+	path := filepath.Join("testdata", syntheticFixture)
+	ranges, err := ReadTensorRanges(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ranges) != 21 {
+		t.Fatalf("%d ranges", len(ranges))
+	}
+	for i := 1; i < len(ranges); i++ {
+		if ranges[i].Offset != ranges[i-1].Offset+ranges[i-1].Bytes {
+			t.Fatalf("range %d %+v does not follow %+v", i, ranges[i], ranges[i-1])
+		}
+	}
+	if last := ranges[len(ranges)-1]; last.Offset+last.Bytes != st.Size() {
+		t.Fatalf("last range %+v ends before the %d-byte file", last, st.Size())
+	}
+	if _, err := ReadTensorRanges(filepath.Join(t.TempDir(), "missing.gguf")); err == nil {
+		t.Fatal("a missing file must fail")
+	}
+}

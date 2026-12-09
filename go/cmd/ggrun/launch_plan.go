@@ -95,6 +95,10 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error parsing model: %v", err), Err: err}
 	}
 	warnModelCompatibility(model)
+	if !fromInventory {
+		// The launch's hold credit (cmdLaunch), so the dry run plans what a launch would.
+		req.cacheHold = applyCacheHoldCredit(caps, cfg.CacheDir, req.ModelPath, cfg.ModelDir, procStartTime)
+	}
 
 	be := in.ResolveBackend(req, model, caps)
 	if mixErr := mixedBackendCheck(req, model, be); mixErr != nil {
@@ -179,6 +183,12 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 			msg = placementErrorMessage(err)
 		}
 		return nil, &planError{Code: 1, Message: "Error computing placement: " + msg, Err: err}
+	}
+	// The launch's hold credit trim (cmdLaunch), on the same first plan.
+	strategy, err = trimCacheHoldCredit(req.cacheHold, caps, model, strategy, func() (*placement.Strategy, error) { return computeStrategy(req) },
+		func(line string) { note(planNote{Stream: planStderr, Text: line + "\n"}) })
+	if err != nil {
+		return nil, &planError{Code: 1, Message: "Error computing placement: " + placementErrorMessage(err), Err: err}
 	}
 	// The launch's own step (cmdLaunch runs ensureResumeContext on its first
 	// plan): with --claude-resume, re-plan so the resumed session fits. Shared,

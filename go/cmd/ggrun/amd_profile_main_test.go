@@ -21,5 +21,6 @@ func TestMain(m *testing.M) {
 	}
 	runAMDProfileGuard(os.Args[1:])
 	runMixedWatchdog(os.Args[1:])
+	runCacheHoldHelper(os.Args[1:])
 	os.Exit(m.Run())
 }

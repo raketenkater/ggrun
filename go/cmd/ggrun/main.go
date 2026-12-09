@@ -64,6 +64,7 @@ func main() {
 	args := os.Args[1:]
 	runAMDProfileGuard(args)
 	runMixedWatchdog(args)
+	runCacheHoldHelper(args)
 	if dispatchCompat(args) {
 		return
 	}
@@ -121,6 +122,8 @@ func main() {
 		cmdKVProbe(args[1:])
 	case "probe-reset":
 		cmdProbeReset(args[1:])
+	case "cache":
+		cmdCache(args[1:])
 	case "download":
 		cmdDownload(args[1:])
 	case "tune":
@@ -202,6 +205,9 @@ Diagnostics (advanced):
                        (e.g. after an unrelated OOM); measured compute/KV probes are kept
   kv-probe <model>     Measure exact KV cache size for compressed-attention models; only needed
                        if launches undersize context
+  cache hold <model> [--budget-gib N] | release [<model>] | status
+                       Linux test aid: keep a model's weights locked in RAM between launches
+                       (sparse lookup tables stay unlocked; needs a raised memlock limit)
   spec-test <model>    Verify speculative-decoding (MTP) ceilings 1-4 against a target-only
                        baseline; only relevant with --spec mtp
 
@@ -275,7 +281,7 @@ Launch flags:
 
 func knownCommand(cmd string) bool {
 	switch cmd {
-	case "help", "--help", "-h", "version", "--version", "-v", "detect", "launch", "benchmark", "freetoken", "daemon", "status", "claude-status", "claude-workflow-hook", "gateway-token", "dry-run", "probe", "probe-reset", "memory-probe", "kv-probe", "download", "tune", "spec-test", "recommend", "support", "advisor", "models", "gui", "tui", "config", "backend", "backends", "claude", "update", "--update":
+	case "help", "--help", "-h", "version", "--version", "-v", "detect", "launch", "benchmark", "freetoken", "daemon", "status", "claude-status", "claude-workflow-hook", "gateway-token", "dry-run", "probe", "probe-reset", "cache", "memory-probe", "kv-probe", "download", "tune", "spec-test", "recommend", "support", "advisor", "models", "gui", "tui", "config", "backend", "backends", "claude", "update", "--update":
 		return true
 	default:
 		return false
@@ -875,7 +881,11 @@ type launchRequest struct {
 	// measured argv under one last-known-good family while keeping genuinely
 	// different user workload/quality policies isolated.
 	ProfilePolicyIdentity string
-	EmitServerArgvJSON    bool // dry-run machine interface for reproducible benchmark harnesses
+	// cacheHold links the launch to a running `ggrun cache hold` of its model:
+	// its locked RAM is credited back (applyCacheHoldCredit) and every backend
+	// start must map the model (cacheHoldLoadModeCheck). nil without a hold.
+	cacheHold          *cacheHoldRef
+	EmitServerArgvJSON bool // dry-run machine interface for reproducible benchmark harnesses
 	// InventoryPath names a captured hardware inventory (detect.Capabilities JSON)
 	// to plan against instead of the live machine. Accepted on dry-run only; a
 	// real launch refuses it, because provisional plans are not admission proof.
@@ -5750,6 +5760,10 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 		if err := validateExactAdmissionArgv(exactAdmission, exactCandidateArgs, serverArgs); err != nil {
 			return nil, strategy, serverArgs, err
 		}
+		// A credited cache hold is shared only with a server that maps the model.
+		if err := cacheHoldLoadModeCheck(req.cacheHold, serverArgs, func(line string) { fmt.Fprintln(os.Stderr, line) }); err != nil {
+			return nil, strategy, serverArgs, err
+		}
 		if admittedArgv != "" && admittedArgv == formatCommand(serverArgs) {
 			work.grantAdmittedStart()
 		}
@@ -7294,6 +7308,7 @@ func cmdLaunch(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+	req.cacheHold = applyCacheHoldCredit(caps, cfg.CacheDir, req.ModelPath, cfg.ModelDir, procStartTime)
 
 	be := resolveLaunchBackend(req, model, caps)
 	// Before any install, build or download offer: the mixed-vendor mode
@@ -7446,6 +7461,14 @@ func cmdLaunch(args []string) {
 				os.Exit(1)
 			}
 		}
+	}
+	// A cache hold's credit was all of its locked bytes; cut it to this plan's
+	// host-resident weights before anything else reads caps.
+	strategy, err = trimCacheHoldCredit(req.cacheHold, caps, model, strategy, func() (*placement.Strategy, error) { return computeStrategy(req) },
+		func(line string) { fmt.Fprintln(os.Stderr, line) })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, placementFailureReport("Error computing placement", req, err))
+		os.Exit(1)
 	}
 	// Proactive reviewer-drop gate: a dense model that fits fully on GPU with
 	// comfortable spare VRAM does not need a separate Auto reviewer — review
