@@ -715,19 +715,44 @@ func TestOracleDeviceSelection(t *testing.T) {
 		{"last wins across spellings", []string{"--device", "Vulkan0,Vulkan1", "-dev", "Vulkan1"}, nil, oracleDevices{names: []string{"Vulkan1"}}},
 		{"none", []string{"--device", "none"}, nil, oracleDevices{}},
 		{"none in a list is a name", []string{"--device", "none,Vulkan0"}, nil, oracleDevices{names: []string{"none", "Vulkan0"}}},
-		{"trailing flag without value", []string{"-m", "m.gguf", "--device"}, nil, all},
 		{"environment", []string{"-m", "m.gguf"}, []string{"PATH=/bin", "LLAMA_ARG_DEVICE=Vulkan1"}, oracleDevices{names: []string{"Vulkan1"}}},
 		{"argv over environment", []string{"--device", "Vulkan0"}, []string{"LLAMA_ARG_DEVICE=Vulkan1"}, oracleDevices{names: []string{"Vulkan0"}}},
 	} {
-		if got := oracleDeviceSelection(c.argv, c.environ); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		if got, err := oracleDeviceSelection(c.argv, c.environ); err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %+v %v, want %+v", c.name, got, err, c.want)
+		}
+	}
+	// A malformed selection refuses; it never means every device.
+	for _, c := range []struct {
+		name    string
+		argv    []string
+		environ []string
+		want    string
+	}{
+		{"trailing --device", []string{"-m", "m.gguf", "--device"}, nil, "--device without a device list"},
+		{"trailing -dev", []string{"-m", "m.gguf", "-dev"}, nil, "-dev without a device list"},
+		{"flag followed by a flag", []string{"--device", "-m", "m.gguf"}, nil, "--device without a device list"},
+		{"malformed later occurrence", []string{"--device", "Vulkan0", "-dev"}, nil, "-dev without a device list"},
+		{"empty list", []string{"--device", ""}, nil, "empty device name"},
+		{"empty entry", []string{"--device", "Vulkan0,,Vulkan1"}, nil, "empty device name"},
+		{"trailing comma", []string{"-dev", "Vulkan0,"}, nil, "empty device name"},
+		{"empty environment list", nil, []string{"LLAMA_ARG_DEVICE="}, "LLAMA_ARG_DEVICE"},
+	} {
+		if got, err := oracleDeviceSelection(c.argv, c.environ); err == nil || !strings.Contains(err.Error(), c.want) || got.all {
+			t.Errorf("%s: %+v %v, want an error with %q", c.name, got, err, c.want)
 		}
 	}
 	// The selection is read from the argv the oracle receives: an inline
 	// --device=X of the server argv reaches it split, other flags dropped.
 	args := fitPreflightArgs("/x/llama-fit-params", []string{"/x/llama-server", "-m", "m.gguf", "--device=Vulkan1", "--port", "8080"})
-	if got := oracleDeviceSelection(args, nil); !reflect.DeepEqual(got, oracleDevices{names: []string{"Vulkan1"}}) {
-		t.Fatalf("oracle argv %q selects %+v", args, got)
+	if got, err := oracleDeviceSelection(args, nil); err != nil || !reflect.DeepEqual(got, oracleDevices{names: []string{"Vulkan1"}}) {
+		t.Fatalf("oracle argv %q selects %+v %v", args, got, err)
+	}
+	// A server argv whose --device swallows no value reaches the oracle as a
+	// bare flag, which refuses.
+	args = fitPreflightArgs("/x/llama-fit-params", []string{"/x/llama-server", "--device", "--port", "8080", "-m", "m.gguf"})
+	if _, err := oracleDeviceSelection(args, nil); err == nil {
+		t.Fatalf("oracle argv %q: a --device without a value was accepted", args)
 	}
 	if !(oracleDevices{names: []string{"vulkan0"}}).selects("Vulkan0") {
 		t.Fatal("device names match case-insensitively, as ggml_backend_dev_by_name does")
@@ -768,6 +793,8 @@ func TestAdmissionRowsFollowTheOracleDeviceSelection(t *testing.T) {
 		"named device outside the map":        {[]preflightDevice{v0}, oracleDevices{names: []string{"Vulkan0", "Vulkan3"}}, `selects device "Vulkan3"`},
 		"foreign nonzero row":                 {[]preflightDevice{v0, {Name: "CUDA0", ModelMB: 1}}, only0, "device map does not contain"},
 		"none, memory on a card":              {[]preflightDevice{{Name: "Vulkan0", ModelMB: 1}, host}, oracleDevices{}, "which its argv does not select"},
+		"none, no Host row":                   {nil, oracleDevices{}, "0 Host rows under --device none"},
+		"none, two Host rows":                 {[]preflightDevice{host, host}, oracleDevices{}, "2 Host rows under --device none"},
 	} {
 		if err := rows.checkSelectedRows(c.devs, c.sel); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err %v, want %q", name, err, c.want)
@@ -850,7 +877,7 @@ func mib(n int) string { return strconv.FormatInt(int64(n)*testMiB, 10) }
 // twoAMDPreflight runs preflightPlacement on two AMD cards beside an NVIDIA
 // card with a fit tool that logs its argv and prints oracle when the argv
 // selects Vulkan1 alone as companionOracle, else oracle.
-func twoAMDPreflight(t *testing.T, listing, oracle, companionOracle string, caps *detect.Capabilities, strategy *placement.Strategy, extra ...string) (preflightOutcome, string) {
+func twoAMDPreflight(t *testing.T, optIn bool, listing, oracle, companionOracle string, caps *detect.Capabilities, strategy *placement.Strategy, extra ...string) (preflightOutcome, string) {
 	t.Helper()
 	be := gatedPreflightFixture(t, listing, oracle)
 	log := filepath.Join(t.TempDir(), "fit-argv.log")
@@ -860,8 +887,8 @@ func twoAMDPreflight(t *testing.T, listing, oracle, companionOracle string, caps
 		t.Fatal(err)
 	}
 	inv := append(synthInventory(true), detect.PCIDisplay{Address: synthAMD2, Vendor: "amd", Driver: "amdgpu"})
-	gatedHostFixture(t, inv, true)
-	model := &placement.ModelProfile{Path: filepath.Join(t.TempDir(), "m.gguf"), NumLayers: 41}
+	gatedHostFixture(t, inv, optIn)
+	model := &placement.ModelProfile{Path: "/models/m.gguf", NumLayers: 41}
 	args := append([]string{be.Path, "-m", model.Path, "-ngl", "999"}, extra...)
 	out := preflightPlacement(&launchRequest{}, be, &configForPreflight{CacheDir: t.TempDir()}, caps, model, strategy, args)
 	data, _ := os.ReadFile(log)
@@ -884,7 +911,7 @@ func TestGatedPreflightAdmitsAnUnusedSelectedCard(t *testing.T) {
 	})
 	listing := strings.ReplaceAll(twins, "\n", `\n`)
 
-	out, argv := twoAMDPreflight(t, listing, measured, measured, twinCaps, plainPlan(), "--device", "Vulkan0")
+	out, argv := twoAMDPreflight(t, true, listing, measured, measured, twinCaps, plainPlan(), "--device", "Vulkan0")
 	if out.Err != nil || out.DoesNotFit || out.Device != -1 {
 		t.Fatalf("one card used of two selected: %+v", out)
 	}
@@ -892,15 +919,54 @@ func TestGatedPreflightAdmitsAnUnusedSelectedCard(t *testing.T) {
 		t.Fatalf("the oracle did not receive the launch's --device: %q", argv)
 	}
 	// The same rows from an argv without --device (every device) refuse.
-	out, _ = twoAMDPreflight(t, listing, measured, measured, twinCaps, plainPlan())
+	out, _ = twoAMDPreflight(t, true, listing, measured, measured, twinCaps, plainPlan())
 	if out.Err == nil || !strings.Contains(out.Err.Error(), "printed 0 rows for Vulkan1") {
 		t.Fatalf("no --device, one row: %+v", out)
 	}
 	// Memory on the card the argv excludes refuses.
-	out, _ = twoAMDPreflight(t, listing, measured+`Vulkan1 100 0 0\n`, measured, twinCaps, plainPlan(), "--device", "Vulkan0")
+	out, _ = twoAMDPreflight(t, true, listing, measured+`Vulkan1 100 0 0\n`, measured, twinCaps, plainPlan(), "--device", "Vulkan0")
 	var unknown *admissionUnknownError
 	if out.Err == nil || !strings.Contains(out.Err.Error(), "which its argv does not select") || !errors.As(out.Err, &unknown) {
 		t.Fatalf("memory on the excluded card: %+v", out)
+	}
+
+	// Excluding a twin does not tell the twins apart: Vulkan0 is still
+	// charged the smaller free figure of the two.
+	fakeAMDGPUSysfsCards(t, map[string][3]string{
+		synthAMD:  {mib(synthAMDT), mib(10), "active"},
+		synthAMD2: {mib(synthAMDT), mib(20000), "active"},
+	})
+	out, _ = twoAMDPreflight(t, true, listing, measured, measured, twinCaps, plainPlan(), "--device", "Vulkan0")
+	if want := 20470 + 2785 + 1634 + placement.UnmeasuredCUDAOverheadMB - (synthAMDT - 20000); out.Err != nil || !out.DoesNotFit || out.Device != 0 || out.DeficitMB != want {
+		t.Fatalf("excluded twin with less free memory: %+v, want a %d MiB deficit on GPU 0", out, want)
+	}
+	fakeAMDGPUSysfsCards(t, map[string][3]string{
+		synthAMD:  {mib(synthAMDT), mib(10), "active"},
+		synthAMD2: {mib(synthAMDT), mib(10), "active"},
+	})
+	// A malformed device list on the server argv refuses before any charge.
+	for _, bad := range [][]string{{"--device", ""}, {"--device", "Vulkan0,,Vulkan1"}, {"--device"}, {"-dev", "--port", "8080"}} {
+		out, _ = twoAMDPreflight(t, true, listing, measured, measured, twinCaps, plainPlan(), bad...)
+		if out.Err == nil || !errors.As(out.Err, &unknown) || out.DoesNotFit {
+			t.Errorf("malformed %q: %+v", bad, out)
+		}
+	}
+	// --device none: the whole model is on the host. The oracle must print
+	// its Host row; the outcome is then today's (opt-in off) outcome for the
+	// same rows: preflightPlacement compares no Host row with host memory on
+	// any path, it records it as allocation evidence.
+	hostOnly := `Host 21000 2785 1634\n`
+	gatedNone, argv := twoAMDPreflight(t, true, listing, hostOnly, hostOnly, twinCaps, plainPlan(), "--device", "none")
+	todayNone, _ := twoAMDPreflight(t, false, listing, hostOnly, hostOnly, twinCaps, plainPlan(), "--device", "none")
+	if gatedNone.Err != nil || !reflect.DeepEqual(gatedNone, todayNone) || !strings.Contains(argv, "--device none") {
+		t.Fatalf("--device none differs from today:\n%+v\n%+v (argv %q)", gatedNone, todayNone, argv)
+	}
+	if len(gatedNone.Evidence.Devices) != 1 || gatedNone.Evidence.Devices[0].Name != "Host" || gatedNone.Evidence.Devices[0].ModelMB != 21000 {
+		t.Fatalf("--device none evidence: %+v", gatedNone.Evidence)
+	}
+	out, _ = twoAMDPreflight(t, true, listing, `Vulkan1 0 0 0\n`, `Vulkan1 0 0 0\n`, twinCaps, plainPlan(), "--device", "none")
+	if out.Err == nil || !strings.Contains(out.Err.Error(), "0 Host rows under --device none") {
+		t.Fatalf("--device none without a Host row: %+v", out)
 	}
 
 	// Distinguishable cards: the excluded one is nearly full, then of
@@ -914,7 +980,7 @@ func TestGatedPreflightAdmitsAnUnusedSelectedCard(t *testing.T) {
 			synthAMD:  {mib(synthAMDT), mib(10), "active"},
 			synthAMD2: {mib(16384), mib(16000), status},
 		})
-		out, _ = twoAMDPreflight(t, mixedListing, measured+`Vulkan1 0 0 0\n`, measured, mixed, plainPlan(), "--device", "Vulkan0")
+		out, _ = twoAMDPreflight(t, true, mixedListing, measured+`Vulkan1 0 0 0\n`, measured, mixed, plainPlan(), "--device", "Vulkan0")
 		if out.Err != nil || out.DoesNotFit {
 			t.Errorf("excluded card %s with 384 MiB free: %+v", status, out)
 		}
@@ -925,7 +991,7 @@ func TestGatedPreflightAdmitsAnUnusedSelectedCard(t *testing.T) {
 		synthAMD:  {mib(synthAMDT), mib(20000), "active"},
 		synthAMD2: {mib(16384), mib(10), "active"},
 	})
-	out, _ = twoAMDPreflight(t, mixedListing, measured, measured, mixed, plainPlan(), "--device", "Vulkan0")
+	out, _ = twoAMDPreflight(t, true, mixedListing, measured, measured, mixed, plainPlan(), "--device", "Vulkan0")
 	want := 20470 + 2785 + 1634 + placement.UnmeasuredCUDAOverheadMB - (synthAMDT - 20000)
 	if out.Err != nil || !out.DoesNotFit || out.Device != 0 || out.DeficitMB != want {
 		t.Fatalf("short Vulkan0 beside an empty Vulkan1: %+v, want a %d MiB deficit on GPU 0", out, want)
@@ -940,13 +1006,13 @@ func TestGatedPreflightAdmitsAnUnusedSelectedCard(t *testing.T) {
 	draft := plainPlan()
 	draft.BackendTag = "vulkan"
 	draft.Draft = &placement.DraftConfig{Type: placement.DraftModel, Path: filepath.Join(t.TempDir(), "d.gguf"), DraftGPU: 1}
-	out, argv = twoAMDPreflight(t, mixedListing, measured, `Vulkan1 900 100 50\n`, mixed, draft, "--device", "Vulkan0")
+	out, argv = twoAMDPreflight(t, true, mixedListing, measured, `Vulkan1 900 100 50\n`, mixed, draft, "--device", "Vulkan0")
 	want = 900 + 100 + 50 + placement.UnmeasuredCUDAOverheadMB - (16384 - 16000)
 	if out.Err != nil || !out.DoesNotFit || out.Device != 1 || out.DeficitMB != want || !strings.Contains(argv, "--device Vulkan1") {
 		t.Fatalf("companion on the excluded card: %+v (argv %q), want a %d MiB deficit on GPU 1", out, argv, want)
 	}
 	// A companion run that misses its own card's row refuses.
-	out, _ = twoAMDPreflight(t, mixedListing, measured, `Host 100 0 0\n`, mixed, draft, "--device", "Vulkan0")
+	out, _ = twoAMDPreflight(t, true, mixedListing, measured, `Host 100 0 0\n`, mixed, draft, "--device", "Vulkan0")
 	if out.Err == nil || !strings.Contains(out.Err.Error(), "printed 0 rows for Vulkan1") {
 		t.Fatalf("companion without its row: %+v", out)
 	}

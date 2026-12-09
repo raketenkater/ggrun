@@ -231,27 +231,38 @@ type oracleDevices struct {
 
 // oracleDeviceSelection reads the selection from the argv the oracle
 // receives (fitPreflightArgs: --device=X already split) and the environment
-// it inherits.
-func oracleDeviceSelection(argv, environ []string) oracleDevices {
-	value, set := "", false
+// it inherits. A malformed selection is an error, never "every device": a
+// flag without a value (last, or followed by another flag) or an empty name.
+func oracleDeviceSelection(argv, environ []string) (oracleDevices, error) {
+	value, source, set := "", "LLAMA_ARG_DEVICE", false
 	for _, kv := range environ {
 		if key, val, ok := strings.Cut(kv, "="); ok && key == "LLAMA_ARG_DEVICE" {
 			value, set = val, true
 		}
 	}
-	for i := 0; i+1 < len(argv); i++ {
-		if argv[i] == "-dev" || argv[i] == "--device" {
-			value, set = argv[i+1], true
-			i++
+	for i := 0; i < len(argv); i++ {
+		if argv[i] != "-dev" && argv[i] != "--device" {
+			continue
 		}
+		if i+1 >= len(argv) || strings.HasPrefix(argv[i+1], "-") {
+			return oracleDevices{}, fmt.Errorf("the memory oracle argv has %s without a device list; refusing", argv[i])
+		}
+		value, source, set = argv[i+1], argv[i], true
+		i++
 	}
 	switch {
 	case !set:
-		return oracleDevices{all: true}
+		return oracleDevices{all: true}, nil
 	case value == "none":
-		return oracleDevices{}
+		return oracleDevices{}, nil
 	}
-	return oracleDevices{names: strings.Split(value, ",")}
+	names := strings.Split(value, ",")
+	for _, name := range names {
+		if name == "" {
+			return oracleDevices{}, fmt.Errorf("the memory oracle's device list %s %q has an empty device name; refusing", source, value)
+		}
+	}
+	return oracleDevices{names: names}, nil
 }
 
 func (s oracleDevices) selects(row string) bool {
@@ -347,8 +358,9 @@ func (r *admissionRows) checkRows(devs []preflightDevice) error {
 // the argv selects (0/0/0 is fine, absence is not: a missing row would
 // compare nothing and admit, as "fits ()" did); no nonzero row, and at most
 // one row, for a mapped device it excludes (the oracle prints none for it);
-// every device it names in the map; and no nonzero row that names no device
-// of the map (an empty one is an idle device and is ignored).
+// exactly one Host row under --device none; every device it names in the
+// map; and no nonzero row that names no device of the map (an empty one is
+// an idle device and is ignored).
 func (r *admissionRows) checkSelectedRows(devs []preflightDevice, sel oracleDevices) error {
 	if r == nil {
 		return nil
@@ -367,6 +379,19 @@ func (r *admissionRows) checkSelectedRows(devs []preflightDevice, sel oracleDevi
 			}
 		} else if n > 1 || nonzero {
 			return fmt.Errorf("the memory oracle printed memory on %s (GPU %d), which its argv does not select (map: %s; oracle argv: %s); refusing", m.Row, m.View, r.describe(), sel)
+		}
+	}
+	if !sel.all && len(sel.names) == 0 {
+		// --device none: the whole model is on the host, so the Host row is
+		// the run's only proof and must be there, once.
+		n := 0
+		for _, d := range devs {
+			if d.Name == "Host" {
+				n++
+			}
+		}
+		if n != 1 {
+			return fmt.Errorf("the memory oracle printed %d Host rows under --device none, want exactly one; refusing", n)
 		}
 	}
 	for _, name := range sel.names {

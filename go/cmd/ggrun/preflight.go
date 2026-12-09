@@ -1575,11 +1575,24 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 			// selects (a server --device, the companion's --device), so each
 			// run is checked against its argv before the merged rows are
 			// charged; a device no run selects is not charged.
-			sels := []oracleDevices{oracleDeviceSelection(fitPreflightArgs(fitBin, serverArgs), os.Environ())}
-			rowsErr = rows.checkSelectedRows(targetDevs, sels[0])
-			if rowsErr == nil && draftArgs != nil {
-				sels = append(sels, oracleDeviceSelection(fitPreflightArgs(fitBin, draftArgs), os.Environ()))
-				rowsErr = rows.checkSelectedRows(draftDevs, sels[1])
+			type oracleRun struct {
+				args []string
+				devs []preflightDevice
+			}
+			runs := []oracleRun{{serverArgs, targetDevs}}
+			if draftArgs != nil {
+				runs = append(runs, oracleRun{draftArgs, draftDevs})
+			}
+			var sels []oracleDevices
+			for _, run := range runs {
+				sel, selErr := oracleDeviceSelection(fitPreflightArgs(fitBin, run.args), os.Environ())
+				if rowsErr = selErr; rowsErr == nil {
+					rowsErr = rows.checkSelectedRows(run.devs, sel)
+				}
+				if rowsErr != nil {
+					break
+				}
+				sels = append(sels, sel)
 			}
 			rows.useSelected(sels...)
 		}
