@@ -643,6 +643,7 @@ func calibrationScope(req *launchRequest, model *placement.ModelProfile, be *bac
 	opts := placementOptionsFromRequest(req, model, be, "")
 	key := placement.NewCalibrationScopeKey(model, caps, opts, strategy)
 	key.AdmissionRows = admissionRowsScope(be, caps)
+	key.PowerProfile = amdPowerProfileScope(req)
 	return key
 }
 

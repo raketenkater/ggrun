@@ -942,6 +942,11 @@ func (r *claudeAutoRuntime) startRouter(cfg *config.Config, mainHost string, mai
 	// throughput rather than request wall-clock. Five seconds is well below any
 	// human-visible status refresh and negligible load on the backend.
 	router.StartBackendPolling(5 * time.Second)
+	// Read which effort levels each chat template accepts, so Claude Code's
+	// xhigh (or a user's choice) reaches a template without it as the nearest
+	// level it has instead of failing every request with HTTP 400. It keeps
+	// asking while the model loads, however long the load takes.
+	router.LoadEffortSupport()
 	// Recording is evidence, not a dependency: a metrics failure must not stop
 	// the user's launch.
 	metricsPath := claudeRouterMetricsPath(cfg, router.Port())

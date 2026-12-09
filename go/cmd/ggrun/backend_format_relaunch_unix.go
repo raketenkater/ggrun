@@ -17,6 +17,7 @@ func relaunchAfterBackendUpdate() error {
 	}
 	env := append(os.Environ(), backendFormatRetryEnv+"=1")
 	fmt.Fprintln(os.Stderr, "[launch] backend updated; relaunching")
+	releaseAMDComputeProfile()
 	return syscall.Exec(exe, os.Args, env)
 }
 
@@ -33,5 +34,6 @@ func relaunchLaunch(launchArgs []string, marker string) error {
 		return fmt.Errorf("no recorded launch arguments")
 	}
 	argv := append([]string{exe, "launch"}, launchArgs...)
+	releaseAMDComputeProfile()
 	return syscall.Exec(exe, argv, append(os.Environ(), marker+"=1"))
 }
