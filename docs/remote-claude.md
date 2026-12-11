@@ -72,9 +72,9 @@ the cheap model tier uses `local-fast`, with the server owning fallback to the
 main model. Session resume refuses a different model/backend identity or reduced
 context. Server restart can lose prompt caches and require prefill again.
 
-Normal CLI tools work on the client computer. Search MCP prerequisites such as
-`uvx` belong there as well. Existing Claude settings are preserved. A saved
-setting that overrides the gateway connection is diagnosed before a turn; use a
+Normal CLI tools, and any search MCP the client wires, run on the client
+computer. Existing Claude settings are preserved. A saved setting that
+overrides the gateway connection is diagnosed before a turn; use a
 compatible Claude configuration rather than editing server settings. An explicit
 custom `--settings` remains authoritative and must include the Workflow timeout
 hook for deterministic long-workflow handling.

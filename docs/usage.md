@@ -485,17 +485,30 @@ Two deliberate restrictions:
 ### Permissions and Auto mode
 
 - **Web research:** the built-in WebSearch runs on Anthropic's servers and is hidden
-  on a non-first-party endpoint, so ggrun disables it and auto-wires a no-key
-  DuckDuckGo MCP when `uvx` is installed. Its `search` and `fetch_content` tools
-  are pre-authorized so agents can locate and read current sources without a
-  permission prompt — `--claude-code` does this for you. Prefer another provider? Add it with
-  `claude mcp add …` (it runs alongside `ddg-search`), or launch `claude` yourself
-  from the printed recipe and drop/replace the `--mcp-config` line.
-  Before wiring it, ggrun makes one reachability check of DuckDuckGo's search
-  host with a 2-second budget and no retries; if the host does not answer, the
-  MCP is not wired and the launch says so (reachable does not guarantee useful
-  results). `--no-claude-search` or `GGRUN_CLAUDE_SEARCH=off` skips the check
-  and wires no search MCP.
+  on a non-first-party endpoint, so ggrun disables it and wires its own key-free
+  search MCP (`ggrun-search`, served by the ggrun binary itself; nothing to
+  install, no API key). Its `search` and `fetch_content` tools are pre-authorized
+  so agents can locate and read current sources without a permission prompt.
+  `search` asks a SearXNG instance first (`SEARCH_SEARXNG_URL`; when unset, the
+  query goes to SearXNG's stock local address `http://127.0.0.1:8888`, and counts
+  only if that answers with SearXNG results; `SEARCH_BACKEND=ddg` or `apis` skips
+  it), then DuckDuckGo's HTML
+  and lite pages, and falls back to keyless APIs (Stack Overflow, Wikipedia,
+  GitHub) when general search is blocked; a `source` argument asks one of
+  `stackoverflow`, `wikipedia`, `github`, `npm`, `crates`, `pkg.go.dev`,
+  `hackernews` or `arxiv` directly. Requests carry an honest `ggrun/<version>`
+  User-Agent; a source that answers with a block page, captcha or rate limit is
+  skipped and the answer says why. `fetch_content` returns a page's readable
+  text, size-capped, and refuses local and private network addresses; it
+  connects directly and ignores `HTTP(S)_PROXY`, because through a proxy that
+  check could not see the destination.
+  `SEARCH_BACKEND` (`auto`, `searxng`, `ddg`, `apis`, `off`) narrows the chain.
+  Before wiring it, ggrun sends one real query through that chain and wires the
+  MCP only if a source returns real results; the launch line says which source
+  answered. `--no-claude-search` or `GGRUN_CLAUDE_SEARCH=off` skips the check and
+  wires no search MCP. Prefer another provider? Add it with `claude mcp add …`,
+  or launch `claude` yourself from the printed recipe and drop/replace the
+  `--mcp-config` line.
 - **Auto works locally and remains fail-closed.** ggrun detects Claude Code's
   exact security-monitor requests and routes them to a pinned local companion.
   The default `auto` profile is Qwen3.5-4B and also handles explicit

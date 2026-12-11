@@ -1,0 +1,25 @@
+{
+ "query": "golang context cancellation",
+ "results": [
+  {
+   "url": "https://go.dev/doc/database/cancel-operations",
+   "title": "Canceling in-progress operations - The Go Programming Language",
+   "content": "A Context is a standard Go data value that can report whether the overall operation it represents has been canceled and is no longer needed. By passing a ...",
+   "engine": "google cse"
+  },
+  {
+   "url": "https://golangbot.com/context-timeout-cancellation/",
+   "title": "Golang Context - Cancellation, Timeout and Propagation - golangbot",
+   "content": "The context has a done channel which is used to notify context cancellation. The context's done channel which will be closed when the cancelFunc ...",
+   "engine": "google cse"
+  },
+  {
+   "url": "https://www.reddit.com/r/golang/comments/1q0deea/practical_patterns_for_managing_context/",
+   "title": "Practical patterns for managing context cancellation in Go services",
+   "content": "Context usage and cancellation. Creating the root context as close to the request boundary as possible, passing it explicitly to all I/O-bound ...",
+   "engine": "google cse"
+  }
+ ],
+ "answers": [],
+ "unresponsive_engines": []
+}

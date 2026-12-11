@@ -1,0 +1,22 @@
+{
+ "crates": [
+  {
+   "id": "dial9",
+   "name": "dial9",
+   "description": "Low-overhead async runtime telemetry: event recording, Tokio integration, CPU/memory profiling, and a trace viewer CLI",
+   "max_stable_version": "0.5.10"
+  },
+  {
+   "id": "magnetar-runtime-tokio",
+   "name": "magnetar-runtime-tokio",
+   "description": "Tokio runtime engine for magnetar — TCP + tokio-rustls TLS. No channels.",
+   "max_stable_version": "2.4.0"
+  },
+  {
+   "id": "executor-core",
+   "name": "executor-core",
+   "description": "A zero-cost task executor abstraction layer for Rust async runtimes",
+   "max_stable_version": "0.7.3"
+  }
+ ]
+}

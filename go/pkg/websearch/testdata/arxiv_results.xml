@@ -1,0 +1,53 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/rsQtRp/LLLxaDDUyB40CBfYFeMk</id>
+  <title>arXiv Query: search_query=all:vulkan OR all:compute&amp;id_list=&amp;start=0&amp;max_results=5</title>
+  <updated>2026-12-11T13:03:28Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=all:vulkan+OR+all:compute&amp;start=0&amp;max_results=5&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>5</opensearch:itemsPerPage>
+  <opensearch:totalResults>468906</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2605.00219v1</id>
+    <title>VkSplat: High-Performance 3DGS Training in Vulkan Compute</title>
+    <updated>2026-04-30T20:48:14Z</updated>
+    <link href="https://arxiv.org/abs/2605.00219v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2605.00219v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>We present VkSplat, a high-performance, cross-vendor 3D Gaussian Splatting (3DGS) training pipeline implemented fully in Vulkan compute, addressing performance and compatibility limitation of existing training pipelines. With various optimizations, we achieve $3.3\times$ speed and $33\%$ VRAM reduction over CUDA+PyTorch baseline, maintaining quality, and demonstrating compatibility across GPU vendors. To the best of our knowledge, this is the first fully-Vulkan-based 3DGS training pipeline that achieves state-of-the-art performance. Code: \href{https://github.com/harry7557558/vksplat}{https://github.com/harry7557558/vksplat}</summary>
+    <category term="cs.CV" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-04-30T20:48:14Z</published>
+    <arxiv:comment>Submitted to Eurographics 2026 - Short Papers</arxiv:comment>
+    <arxiv:primary_category term="cs.CV"/>
+    <author>
+      <name>Jingxiang Chen</name>
+    </author>
+    <author>
+      <name>Mohamed Ibrahim</name>
+    </author>
+    <author>
+      <name>Yang Liu</name>
+    </author>
+    <arxiv:doi>10.2312/egs.20261024</arxiv:doi>
+    <link rel="related" href="https://doi.org/10.2312/egs.20261024" title="doi"/>
+  </entry>
+<entry>
+    <id>http://arxiv.org/abs/2512.02349v2</id>
+    <title>ACM COMPUTE 2025 Best Practices Track Proceedings</title>
+    <updated>2026-02-08T06:53:21Z</updated>
+    <link href="https://arxiv.org/abs/2512.02349v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2512.02349v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>COMPUTE is an annual Indian conference supported by ACM India and iSIGCSE. The focus of COMPUTE is to improve the quality of computing education in the country by providing a platform for academicians and researchers to interact and share best practices in teaching, learning, and education in general.
+  The Best Practices Track of COMPUTE 2025 invited Computer Science Educators across the country to submit an experience report for the best practices under multiple categories: 1) Novel classroom activities, 2) Imaginative assignments that promote creativity and problem-solving, 3) Diverse pedagogical approaches (e.g., flipped classrooms, peer teaching, project-based learning), 4) Designing AI-resistant or AI-integrated assessment questions, and 5) Teaching CS to students from other disciplines (e.g., business, humanities, engineering).
+  These proceedings contain papers selected from these submissions for presentation at the conference, as well as a report (written by the editors) from the two best practices sessions where these were presented.</summary>
+    <category term="cs.CY" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-12-02T02:35:10Z</published>
+    <arxiv:comment>Best Practices Track Proceedings of ACM COMPUTE 2025 (isigcse.acm.org/compute/2025/)</arxiv:comment>
+    <arxiv:primary_category term="cs.CY"/>
+    <author>
+      <name>Ritwik Murali</name>
+    </author>
+    <author>
+      <name>Mrityunjay Kumar</name>
+    </author>
+  </entry>
+</feed>

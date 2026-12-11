@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/raketenkater/ggrun/pkg/backends"
+	"github.com/raketenkater/ggrun/pkg/websearch"
 )
 
 // Config holds ggrun settings with precedence:
@@ -61,6 +62,12 @@ type Config struct {
 	// ClaudePenalties is the Claude Code mode repetition-penalty policy: off,
 	// late (penalties after top-k) or full (llama.cpp default order).
 	ClaudePenalties string `json:"claude_penalties"`
+	// SearchBackend chooses the built-in web search of Claude Code mode:
+	// auto (SearXNG, then DuckDuckGo, then keyless APIs), searxng, ddg, apis
+	// or off. SearchSearXNGURL is the SearXNG instance to ask; empty tries
+	// SearXNG's stock local address.
+	SearchBackend    string `json:"search_backend,omitempty"`
+	SearchSearXNGURL string `json:"search_searxng_url,omitempty"`
 
 	// Mixed-vendor Vulkan mode (opt-in, off by default): one Vulkan backend
 	// over NVIDIA and AMD cards chosen by PCI address. MixedCards is the card
@@ -108,6 +115,7 @@ var DefaultKeys = []string{
 	"BACKEND", "LLAMA_SERVER", "APP_HOME",
 	"TUNE_ROUNDS", "VISION", "PARALLEL", "HOST", "SPEC",
 	"SUPPORT_EXPERT", "SUPPORT_ONLINE", "SUPPORT_MODEL", "CLAUDE_PENALTIES",
+	"SEARCH_BACKEND", "SEARCH_SEARXNG_URL",
 	"MIXED_VENDOR_VULKAN", "MIXED_CARDS", "MIXED_FAN_SERVICE", "MIXED_REQUIRE_RAM_OFFLINE",
 	"MIXED_RAM_OFFLINE_FIX", "MIXED_RAM_WAIVER_FILE", "MIXED_QUEUE_HOLD_FILE", "MIXED_POWER_CAP_W",
 	"MIXED_JUNCTION_STOP_C", "MIXED_JUNCTION_CRIT_MARGIN_C", "MIXED_MEM_STOP_C",
@@ -152,6 +160,7 @@ func Defaults() *Config {
 		SupportOnline:        false,
 		SupportModel:         "",
 		ClaudePenalties:      DefaultClaudePenalties,
+		SearchBackend:        websearch.BackendAuto,
 		sources:              defaultSources(),
 	}
 }
@@ -321,6 +330,7 @@ var EnvKeys = []string{
 	"LLM_BACKEND", "LLAMA_SERVER", "LLM_APP_HOME", "LLM_TUNE_ROUNDS",
 	"LLM_VISION", "LLM_PARALLEL", "LLM_HOST", "LLM_SPEC",
 	"LLM_SUPPORT_EXPERT", "LLM_SUPPORT_ONLINE", "LLM_SUPPORT_MODEL", "LLM_CLAUDE_PENALTIES",
+	"LLM_SEARCH_BACKEND", "LLM_SEARCH_SEARXNG_URL",
 	"LLM_MIXED_VENDOR_VULKAN", "LLM_MIXED_CARDS", "LLM_MIXED_FAN_SERVICE", "LLM_MIXED_REQUIRE_RAM_OFFLINE",
 	"LLM_MIXED_RAM_OFFLINE_FIX", "LLM_MIXED_RAM_WAIVER_FILE", "LLM_MIXED_QUEUE_HOLD_FILE", "LLM_MIXED_POWER_CAP_W",
 	"LLM_MIXED_JUNCTION_STOP_C", "LLM_MIXED_JUNCTION_CRIT_MARGIN_C", "LLM_MIXED_MEM_STOP_C",
@@ -513,6 +523,18 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 			return err
 		}
 		cfg.ClaudePenalties = mode
+	case "SEARCH_BACKEND":
+		mode, err := websearch.NormalizeBackend(val)
+		if err != nil {
+			return err
+		}
+		cfg.SearchBackend = mode
+	case "SEARCH_SEARXNG_URL":
+		u, err := websearch.NormalizeSearXNGURL(val)
+		if err != nil {
+			return err
+		}
+		cfg.SearchSearXNGURL = u
 	case "MIXED_VENDOR_VULKAN":
 		cfg.MixedVendorVulkan = parseBool(val)
 	case "MIXED_CARDS":
@@ -740,6 +762,12 @@ func (c *Config) Save() error {
 	fmt.Fprintf(&b, "LLM_SUPPORT_ONLINE=%v\n", c.SupportOnline)
 	fmt.Fprintf(&b, "LLM_SUPPORT_MODEL=%q\n", c.SupportModel)
 	fmt.Fprintf(&b, "LLM_CLAUDE_PENALTIES=%q\n", c.ClaudePenalties)
+	if c.SearchBackend != "" && c.SearchBackend != websearch.BackendAuto {
+		fmt.Fprintf(&b, "LLM_SEARCH_BACKEND=%q\n", c.SearchBackend)
+	}
+	if c.SearchSearXNGURL != "" {
+		fmt.Fprintf(&b, "LLM_SEARCH_SEARXNG_URL=%q\n", c.SearchSearXNGURL)
+	}
 	// The mixed-vendor keys are written only when set, so a config file that
 	// never used the mode keeps its shape.
 	for _, kv := range []struct {
@@ -871,6 +899,10 @@ func (c *Config) Show() string {
 			val = c.SupportModel
 		case "CLAUDE_PENALTIES":
 			val = c.ClaudePenalties
+		case "SEARCH_BACKEND":
+			val = c.SearchBackend
+		case "SEARCH_SEARXNG_URL":
+			val = c.SearchSearXNGURL
 		case "MIXED_VENDOR_VULKAN":
 			val = strconv.FormatBool(c.MixedVendorVulkan)
 		case "MIXED_CARDS":
