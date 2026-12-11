@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"runtime"
 	"strings"
@@ -93,4 +94,36 @@ func powerShellArg(a string) string {
 		return powerShellLiteral(a)
 	}
 	return a
+}
+
+// replannedPlacementLine is the placement a re-planned argv loads, read from
+// the argv itself so it always matches the command printed after it (a
+// --mixed-* override included). Values the argv does not set are left out.
+func replannedPlacementLine(args []string) string {
+	values := effectiveMemoryArgValues(args)
+	var parts []string
+	add := func(label, key string) {
+		if v := values[key]; v != "" {
+			parts = append(parts, label+" "+v)
+		}
+	}
+	add("ctx", "ctx")
+	add("batch", "batch")
+	add("ubatch", "ubatch")
+	add("parallel", "parallel")
+	if k, v := values["cache-k"], values["cache-v"]; k != "" || v != "" {
+		parts = append(parts, "KV "+k+"/"+v)
+	}
+	if values["--no-kv-offload"] != "" {
+		parts = append(parts, "KV on the host")
+	}
+	add("n-cpu-moe", "n-cpu-moe")
+	add("tensor-split", "tensor-split")
+	add("split-mode", "split-mode")
+	add("main-gpu", "main-gpu")
+	add("device", "device")
+	if ot := values["override-tensor"]; ot != "" {
+		parts = append(parts, fmt.Sprintf("%d tensor override rule(s)", len(strings.Split(ot, ","))))
+	}
+	return "[launch] re-planned before the load; final placement: " + strings.Join(parts, ", ")
 }

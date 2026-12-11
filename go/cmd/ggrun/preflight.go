@@ -1439,6 +1439,28 @@ func preflightWorstDeficitRows(rows *admissionRows, devs []preflightDevice, gpus
 	return worstDev, worstDeficit, strings.Join(summary, ", ")
 }
 
+// gatedAdmissionArgvRefusal is what the gated (non-CUDA) admission refuses
+// from the argv alone, before its memory oracle runs; nil when the oracle
+// would run. fitBin is findFitParamsBin's answer for the backend and model.
+// preflightPlacement and the dry run (planLaunch) share it, so a dry run
+// exits non-zero for exactly these refusals.
+func gatedAdmissionArgvRefusal(req *launchRequest, be *backendInfo, fitBin string, serverArgs, environ []string) error {
+	// Split mode tensor loads the cards as one Meta() device: the oracle has
+	// no per-card row to map, so the gated path cannot admit it.
+	if tensorSplitRequested(serverArgs, environ) {
+		return fmt.Errorf("%s memory cannot be proven: %v", admissionRowPrefix(be), errTensorSplitUnadmitted)
+	}
+	// A dense-fast split that could not be built for this plan is a refused
+	// user constraint (mixed_split.go), never a reason to serve another split.
+	if err := mixedSplitError(req); err != nil {
+		return err
+	}
+	if fitBin == "" {
+		return fmt.Errorf("%s memory cannot be proven: this backend build has no %s that loads this model; build that target from the same source tree and place it beside the server, in %s", admissionRowPrefix(be), backends.FitParamsTool, filepath.Dir(be.Path))
+	}
+	return nil
+}
+
 // preflightPlacement runs the selected backend's memory gate for one launch attempt. It
 // returns a normalized outcome with the evidence level that supports it. A rejected
 // companion is distinct from a memory deficit: the caller disables speculation
@@ -1464,23 +1486,11 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 		inventory = hostPCIDisplays()
 		return inventory
 	})
-	// Split mode tensor loads the cards as one Meta() device: the oracle has
-	// no per-card row to map, so the gated path cannot admit it.
-	if gated && tensorSplitRequested(serverArgs, os.Environ()) {
-		outcome.Err = admissionUnknown(fmt.Errorf("%s memory cannot be proven: %v", admissionRowPrefix(be), errTensorSplitUnadmitted))
-		return outcome
-	}
-	// A dense-fast split that could not be built for this plan is a refused
-	// user constraint (mixed_split.go), never a reason to serve another split.
 	if gated {
-		if err := mixedSplitError(req); err != nil {
+		if err := gatedAdmissionArgvRefusal(req, be, fitBin, serverArgs, os.Environ()); err != nil {
 			outcome.Err = admissionUnknown(err)
 			return outcome
 		}
-	}
-	if gated && fitBin == "" {
-		outcome.Err = admissionUnknown(fmt.Errorf("%s memory cannot be proven: this backend build has no %s that loads this model; build that target from the same source tree and place it beside the server, in %s", admissionRowPrefix(be), backends.FitParamsTool, filepath.Dir(be.Path)))
-		return outcome
 	}
 	allocationProbe := false
 	var targetDevs []preflightDevice

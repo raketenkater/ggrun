@@ -218,6 +218,18 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	if mixErr := mixedSplitError(req); mixErr != nil {
 		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", mixErr), Err: mixErr}
 	}
+	// The launch's gated admission refuses some argvs before its memory
+	// oracle runs (preflightPlacement); the dry run refuses the same ones.
+	// It reads this host's PCI inventory, so never for an inventory plan.
+	if !fromInventory && nonCUDAAdmissionApplies(be, caps, in.HostDisplays) {
+		fitTool := in.FitTool
+		if fitTool == nil {
+			fitTool = findFitParamsBin
+		}
+		if gateErr := gatedAdmissionArgvRefusal(req, be, fitTool(be.Path, model.ModelArch), plan.ServerArgv, os.Environ()); gateErr != nil {
+			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: a launch would refuse this plan before loading: memory preflight failed closed: %v", gateErr), Err: gateErr}
+		}
+	}
 	if key, value := gpuVisibilityEnv(req, backendDialect(be)); key != "" {
 		plan.EnvPrefix = key + "=" + value
 		plan.EnvUnset = gpuVisibilityUnset(req, key)
@@ -470,6 +482,7 @@ func dryRunPlanInputs(note func(planNote)) planInputs {
 		ResolveBackend:  resolveLaunchBackend,
 		ListVulkan:      listVulkanDevices,
 		HostDisplays:    detect.HostPCIDisplays,
+		FitTool:         findFitParamsBin,
 		ListVulkanUnder: listVulkanOutputUnder,
 		ListUnderEnv:    listDevicesUnderEnv,
 		Mixed:           launchMixedListers(),
