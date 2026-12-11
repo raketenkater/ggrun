@@ -178,11 +178,21 @@ func modelKVLayerLayout(model *ModelProfile) (kvLayerLayout, bool) {
 // blocks and gated delta-net recurrent state everywhere else.
 var deltaNetHybridArchs = map[string]bool{"qwen3next": true, "qwen35": true, "qwen35moe": true}
 
+// deltaNetRecurrentArchs have the same recurrent blocks and state as
+// deltaNetHybridArchs, so recurrentStateMiBPerSlot reads their state from the
+// same layout; their attention cache is not priced from it. qwen4exp marks a
+// block recurrent when (il+1) % full_attention_interval != 0 below n_layer,
+// unless the GGUF states attention.recurrent_layers, which ggrun does not
+// parse (src/models/qwen4exp.cpp), and sizes it as Mamba-style conv plus
+// d_state x d_inner (llama_hparams::n_embd_r/n_embd_s); its PLE convolution
+// history is a separate buffer this does not cover.
+var deltaNetRecurrentArchs = map[string]bool{"qwen3next": true, "qwen35": true, "qwen35moe": true, "qwen4exp": true}
+
 // recurrentStateMiBPerSlot is one slot's recurrent state, which is what a
 // context checkpoint of a delta-net hybrid saves: 149.63 MiB for Qwen3.8-27B,
 // where ik_llama measured 149.66 MiB per checkpoint. 0 when unknown.
 func recurrentStateMiBPerSlot(model *ModelProfile) float64 {
-	layout, ok := deltaNetHybridLayout(model)
+	layout, ok := deltaNetLayout(model, deltaNetRecurrentArchs)
 	if !ok {
 		return 0
 	}
@@ -194,7 +204,11 @@ func recurrentStateMiBPerSlot(model *ModelProfile) float64 {
 }
 
 func deltaNetHybridLayout(model *ModelProfile) (kvLayerLayout, bool) {
-	if model == nil || !deltaNetHybridArchs[strings.ToLower(model.ModelArch)] || !hasSSMLayout(model) ||
+	return deltaNetLayout(model, deltaNetHybridArchs)
+}
+
+func deltaNetLayout(model *ModelProfile, archs map[string]bool) (kvLayerLayout, bool) {
+	if model == nil || !archs[strings.ToLower(model.ModelArch)] || !hasSSMLayout(model) ||
 		len(model.HeadCountKVByLayer) > 0 || len(model.SWAPattern) > 0 || model.SlidingWindow > 0 ||
 		model.KVLoraRank > 0 || model.KVLoops > 1 {
 		return kvLayerLayout{}, false
@@ -208,6 +222,11 @@ func deltaNetHybridLayout(model *ModelProfile) (kvLayerLayout, bool) {
 		return kvLayerLayout{}, false
 	}
 	headV := int64(dInner / dtRank)
+	if !deltaNetHybridArchs[strings.ToLower(model.ModelArch)] && headV != int64(dState) {
+		// The backend sizes their state as d_state x d_inner; headV^2 x
+		// dt_rank is that only when the value head width is d_state.
+		return kvLayerLayout{}, false
+	}
 	stateF32 := int64(dConv-1)*int64(2*dState*nGroup+dInner) + headV*headV*int64(dtRank)
 	trunk := n
 	if nextn := model.NextNPredictLayers; nextn > 0 && nextn < n {

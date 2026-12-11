@@ -215,6 +215,7 @@ def _read_kv(f, r, kv_count):
                 r['full_interval'] = val
             if key.endswith('.context_length'): r['ctx_train'] = val
             if key.endswith('.nextn_predict_layers'): r['nextn_predict_layers'] = val
+            if key.endswith('.hyper_connection.count'): r['hc_mult'] = val
             if key == 'general.alignment': r['_align'] = val
         elif vt == 8:  # string
             sl = _read_len(f, end, what='string length')

@@ -85,6 +85,7 @@ type Info struct {
 	ValueLengthMLA            int     `json:"vl_mla"`                       // MLA value length
 	HasShexp                  int     `json:"has_shexp"`                    // shared experts present
 	NextNPredictLayers        int     `json:"nextn_predict_layers"`         // MTP/NextN prediction layers
+	HyperConnectionCount      int     `json:"hc_mult"`                      // hyper_connection.count; 0 when absent
 	IsMoE                     bool    `json:"is_moe"`
 
 	// SparseLookupBytes is the arch-proven lookup-table tier (schema 3+). It is
