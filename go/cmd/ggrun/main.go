@@ -10170,6 +10170,7 @@ func infoToProfile(info *gguf.Info, path string) *placement.ModelProfile {
 		CTXTrain:                  info.ContextLength,
 		ModelArch:                 info.Architecture,
 		NextNPredictLayers:        info.NextNPredictLayers,
+		HyperConnectionCount:      info.HyperConnectionCount,
 		SSMConvKernel:             info.SSMConvKernel,
 		SSMStateSize:              info.SSMStateSize,
 		SSMGroupCount:             info.SSMGroupCount,

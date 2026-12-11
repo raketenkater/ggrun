@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -205,24 +206,107 @@ func TestMTPHeadOnlyKeysOnTensorTable(t *testing.T) {
 	}
 }
 
-// The head-only charge reuses the embedded-MTP terms: NextN KV at the draft
-// cache type over the target's context, h_nextn over the plan's batch, the
-// rollback snapshots of the target's recurrent state.
+// qwen4expPairTarget is shaped like a released hybrid target whose MTP head
+// ships as a separate file: 48 blocks, a delta-net block everywhere but every
+// fourth, four hyper-connections, no NextN block of its own.
+func qwen4expPairTarget() *ModelProfile {
+	return &ModelProfile{
+		ModelArch: "qwen4exp", NumLayers: 48, HasSSM: 1, RecurrentState: 1, FullAttnInterval: 4,
+		SSMConvKernel: 4, SSMStateSize: 128, SSMGroupCount: 16, SSMInnerSize: 6144, SSMTimeStepRank: 48,
+		HeadCountKV: 2, KeyLength: 256, ValueLength: 256, EmbeddingLength: 2560, HyperConnectionCount: 4,
+	}
+}
+
+// The head-only charge for a pair shaped like the real one: no term is
+// unknown, and each equals its hand computation.
 func TestHeadOnlyMTPDraftReservationTerms(t *testing.T) {
-	s := &Strategy{ContextSize: 32768, BatchSize: 8192, Parallel: 1, Draft: &DraftConfig{
-		Type: DraftMTP, KVTypeDraft: "q4_0", DraftMax: 2, CTXSizeDraft: 4096,
-		HeadOnlyMTP: &MTPHead{WeightsBytes: 3*1024*1024 + 1, NextNPredictLayers: 1, HeadCountKV: 2, KeyLength: 256, ValueLength: 256, EmbeddingLength: 2560},
+	s := &Strategy{ContextSize: 262144, BatchSize: 2048, UBatchSize: 2048, Parallel: 1, Draft: &DraftConfig{
+		Type: DraftMTP, KVTypeDraft: "q4_0", DraftMax: 2, CTXSizeDraft: 262144,
+		HeadOnlyMTP: &MTPHead{WeightsBytes: 4124946432, NextNPredictLayers: 1, HeadCountKV: 2, KeyLength: 256, ValueLength: 256, EmbeddingLength: 2560},
 	}}
-	got, err := HeadOnlyMTPDraftReservation(&ModelProfile{ModelArch: "llama", NumLayers: 48}, s)
+	got, err := HeadOnlyMTPDraftReservation(qwen4expPairTarget(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// q4_0 is 18 bytes per 32 elements: 1 layer x 32768 x 2 x 512 x 0.5625 B = 18 MiB.
-	want := HeadOnlyMTPDraft{WeightsMB: 4, ContextMB: 18, HNextnMB: 81}
+	want := HeadOnlyMTPDraft{
+		WeightsMB: 3934, // ceil(4124946432 B): every tensor of the file
+		ContextMB: 144,  // 1 block x 262144 cells x 2 x 2 x 256 elements x 18/32 B (q4_0)
+		HNextnMB:  81,   // ceil(4 B x (4 x 2560) x (2048 + 1)) = ceil(80.04 MiB)
+		// replay, n_pend 3, 36 recurrent blocks: conv 10240 + k 2048 + v 6144 +
+		// gate/beta 96 + PLE bound 4 x 2560 = 28768 f32 per column:
+		// ceil(36 x 28768 x 3 x 4 B) = ceil(11.85 MiB)
+		RSSnapshotMB: 12,
+	}
 	if got != want {
 		t.Fatalf("terms: got %+v want %+v", got, want)
 	}
-	if _, err := HeadOnlyMTPDraftReservation(&ModelProfile{ModelArch: "x", RecurrentState: 1}, s); err == nil {
+	if _, err := HeadOnlyMTPDraftReservation(&ModelProfile{ModelArch: "x", RecurrentState: 1, EmbeddingLength: 64}, s); err == nil {
 		t.Fatal("recurrent state that cannot be sized must refuse, never charge zero")
+	}
+	// Without the hyper-connection count (an older parse) the PLE term and
+	// the output width are unknown: refuse rather than charge n_embd.
+	plain := qwen4expPairTarget()
+	plain.HyperConnectionCount = 0
+	if _, err := HeadOnlyMTPDraftReservation(plain, s); err == nil {
+		t.Fatal("a qwen4exp target without its hyper-connection count must refuse")
+	}
+	// Another architecture with hyper-connections still widens the hand-off.
+	other := &ModelProfile{ModelArch: "llama", EmbeddingLength: 2560, HyperConnectionCount: 4}
+	if got, err := HeadOnlyMTPDraftReservation(other, s); err != nil || got.HNextnMB != 81 || got.RSSnapshotMB != 0 {
+		t.Fatalf("attention-only target: %+v %v", got, err)
+	}
+}
+
+// The recurrent state read for qwen4exp is the backend's own buffer, and the
+// rollback term covers what two rs_seq add to it. Two logs of this shape on
+// one backend (src/llama-memory-recurrent.cpp), same plan with MTP off and on:
+//
+//	0 rs_seq:        R 4.22 MiB, S 108.00 MiB, P 0.35 MiB (112.57 MiB)
+//	2 rs_seq replay: R 8.44 MiB, S 111.41 MiB, P 0.47 MiB (120.32 MiB)
+//
+// R and S are reproduced exactly from GGUF keys; P is the PLE history of the
+// PLE blocks, whose list is not read: it is bounded by charging every
+// recurrent block.
+func TestQwen4expRecurrentStateMatchesBackendBuffers(t *testing.T) {
+	m := qwen4expPairTarget()
+	mib := func(b int64) float64 { return math.Round(float64(b)/(1<<20)*100) / 100 }
+	const recr, dConv, dState, nGroup, dInner, dtRank, nPend = 36, 4, 128, 16, 6144, 48, 3
+	r := int64(recr * (dConv - 1) * (dInner + 2*nGroup*dState) * 4)
+	sState := int64(recr * dState * dInner * 4)
+	if got := recurrentStateBytesPerSlot(m); got != r+sState {
+		t.Fatalf("per-slot state %d B, want R %d + S %d", got, r, sState)
+	}
+	if mib(r) != 4.22 || mib(sState) != 108.00 {
+		t.Fatalf("R %.2f S %.2f MiB, the backend reported 4.22 and 108.00", mib(r), mib(sState))
+	}
+	rReplay := int64(recr*(dInner+2*nGroup*dState)*(dConv-1+nPend)) * 4
+	sReplay := int64(recr*(dState*dInner+nGroup*dState*nPend+dInner*nPend+dtRank*2*nPend)) * 4
+	if mib(rReplay) != 8.44 || mib(sReplay) != 111.41 {
+		t.Fatalf("replay R %.2f S %.2f MiB do not reproduce the 2-rs_seq buffer", mib(rReplay), mib(sReplay))
+	}
+	s := &Strategy{ContextSize: 262144, BatchSize: 2048, Parallel: 1, Draft: &DraftConfig{Type: DraftMTP, DraftMax: 2}}
+	charged, err := rsSnapshotMB(m, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pleGrowth = (47 - 35 + 1) * (1 << 20) / 100 // 0.47 - 0.35 MiB, plus 0.01 for rounding
+	growth := rReplay + sReplay - r - sState + pleGrowth
+	if int64(charged)<<20 < growth || charged != 12 {
+		t.Fatalf("charged %d MiB for a logged growth of %.2f MiB", charged, mib(growth))
+	}
+	// Other recurrent architectures keep the full-row charge.
+	q35 := *m
+	q35.ModelArch = "qwen35"
+	if got, err := rsSnapshotMB(&q35, s); err != nil || got != bytesToMiBCeil(2*(r+sState)) {
+		t.Fatalf("qwen35 full rows: %d %v", got, err)
+	}
+	// qwen4exp's attention cache is not priced from this layout.
+	if _, ok := deltaNetHybridLayout(m); ok {
+		t.Fatal("the KV layout must not take qwen4exp")
+	}
+	bad := *m
+	bad.SSMTimeStepRank = 32 // value head width 192 != d_state
+	if recurrentStateBytesPerSlot(&bad) != 0 {
+		t.Fatal("a qwen4exp state the formula does not match must stay unknown")
 	}
 }

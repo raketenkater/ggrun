@@ -409,6 +409,10 @@ type ModelProfile struct {
 	KVLoops              int  `json:"kv_loops,omitempty"`
 	LeadingDenseInferred bool `json:"leading_dense_inferred,omitempty"`
 	NextNPredictLayers   int  `json:"nextn_predict_layers,omitempty"`
+	// HyperConnectionCount is <arch>.hyper_connection.count (0 when absent).
+	// Some architectures with hyper-connections widen the hidden state they
+	// hand to an MTP head to count x n_embd (llama.cpp n_embd_out).
+	HyperConnectionCount int `json:"hyper_connection_count,omitempty"`
 
 	// FullContextWindowedKV is a serving-backend fact, set at backend
 	// selection: the backend gives sliding-window layers a full-context cache.

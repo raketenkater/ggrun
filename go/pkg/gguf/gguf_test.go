@@ -958,3 +958,26 @@ func TestSamplingDefaultsRejectsBadFiles(t *testing.T) {
 		}
 	}
 }
+
+// hyper_connection.count is read as is (it widens an MTP hand-off); the
+// low-rank key next to it is not taken for it, and a model without the key
+// reports 0.
+func TestParseReadsHyperConnectionCount(t *testing.T) {
+	dir := t.TempDir()
+	with, without := filepath.Join(dir, "hc.gguf"), filepath.Join(dir, "plain.gguf")
+	writeGGUFMetadataFixture(t, with, []fixtureKV{
+		kvString("general.architecture", "qwen4exp"),
+		kvU32("qwen4exp.hyper_connection.low_rank", 320),
+		kvU32("qwen4exp.hyper_connection.count", 4),
+	})
+	writeGGUFMetadataFixture(t, without, []fixtureKV{kvString("general.architecture", "qwen35")})
+	for path, want := range map[string]int{with: 4, without: 0} {
+		info, err := Parse(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.HyperConnectionCount != want {
+			t.Errorf("%s: hyper-connection count %d, want %d", filepath.Base(path), info.HyperConnectionCount, want)
+		}
+	}
+}

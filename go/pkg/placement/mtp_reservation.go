@@ -1,6 +1,9 @@
 package placement
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // EmbeddedMTPExtra is the device memory an embedded MTP head adds to the
 // target beyond its own KV context and graph, which the backend's no-alloc
@@ -16,15 +19,15 @@ type EmbeddedMTPExtra struct {
 	// NextNWeightsMB is the tensor bytes of the last NextNPredictLayers
 	// blocks.
 	NextNWeightsMB int
-	// RSSnapshotMB is n_rs_seq extra recurrent-state rows per slot: llama.cpp
-	// sizes the recurrent memory as mem_size * (1 + n_rs_seq), n_rs_seq being
-	// the draft n_max (common_params_speculative::need_n_rs_seq). The backend
-	// clamps it to 0 for architectures without rollback, but which those are
-	// depends on the build, so every model with recurrent state is charged:
-	// an over-reserve on a build that clamps, never an under-reserve.
+	// RSSnapshotMB is the recurrent rollback memory (rsSnapshotMB): n_rs_seq
+	// extra recurrent-state rows per slot, n_rs_seq being the draft n_max
+	// (common_params_speculative::need_n_rs_seq). The backend clamps it to 0
+	// for architectures without rollback, but which those are depends on the
+	// build, so every model with recurrent state is charged: an over-reserve
+	// on a build that clamps, never an under-reserve.
 	RSSnapshotMB int
-	// HNextnMB is the f32 n_embd x (n_batch + n_seq_max) hand-off tensor the
-	// MTP context keeps on the output device (src/llama-context.cpp).
+	// HNextnMB is the f32 n_embd_out x (n_batch + n_seq_max) hand-off tensor
+	// the target context keeps on its output device (hNextnMB).
 	HNextnMB int
 }
 
@@ -62,20 +65,13 @@ func EmbeddedMTPExtraReservation(model *ModelProfile, s *Strategy) (EmbeddedMTPE
 	}
 	out.NextNWeightsMB = bytesToMiBCeil(weights)
 
-	slots := max(1, s.Parallel)
-	if hasSSMLayout(model) || model.RecurrentState != 0 {
-		perSlot := recurrentStateBytesPerSlot(model)
-		if perSlot <= 0 {
-			return out, fmt.Errorf("the recurrent state of %s cannot be sized from GGUF metadata", model.ModelArch)
-		}
-		nRS := s.Draft.DraftMax
-		if nRS <= 0 {
-			nRS = mainlineDraftNMax
-		}
-		out.RSSnapshotMB = bytesToMiBCeil(perSlot * int64(nRS) * int64(slots))
+	rs, err := rsSnapshotMB(model, s)
+	if err != nil {
+		return out, err
 	}
+	out.RSSnapshotMB = rs
 
-	hNextn, err := hNextnMB(model.EmbeddingLength, s)
+	hNextn, err := hNextnMB(model, s)
 	if err != nil {
 		return out, err
 	}
@@ -83,14 +79,19 @@ func EmbeddedMTPExtraReservation(model *ModelProfile, s *Strategy) (EmbeddedMTPE
 	return out, nil
 }
 
-// hNextnMB is the f32 n_embd x (n_batch + n_seq_max) hand-off tensor an MTP
-// context keeps on its model's output device (src/llama-context.cpp,
-// h_nextn_dev_alloc). llama.cpp sizes it by n_embd_out, which is n_embd
-// unless the GGUF sets a separate output width; ggrun reads only n_embd.
-func hNextnMB(embd int, s *Strategy) (int, error) {
-	if embd <= 0 {
+// hNextnMB is the f32 n_embd_out x (n_batch + n_seq_max) hand-off tensor
+// that the target context allocates on its own output device when it hands
+// its hidden state to an MTP context (src/llama-context.cpp,
+// set_embeddings_nextn -> h_nextn_dev_alloc). n_embd_out is n_embd unless the
+// architecture widens it; the ones with hyper-connections that do set it to
+// hyper_connection.count x n_embd (src/models/qwen4exp.cpp, deepseek4.cpp),
+// so the width is charged as max(1, count) x n_embd: never narrower than the
+// backend's, wider for an architecture that keeps n_embd.
+func hNextnMB(model *ModelProfile, s *Strategy) (int, error) {
+	if model == nil || model.EmbeddingLength <= 0 {
 		return 0, fmt.Errorf("the GGUF reports no embedding length")
 	}
+	embd := model.EmbeddingLength * max(1, model.HyperConnectionCount)
 	slots := max(1, s.Parallel)
 	batch := s.BatchSize
 	if batch <= 0 {
@@ -118,13 +119,13 @@ type HeadOnlyMTPDraft struct {
 	// (src/llama-model.cpp, create_memory for LLAMA_CONTEXT_TYPE_MTP). It is
 	// EmbeddedMTPContextMB of the head.
 	ContextMB int
-	// HNextnMB is the h_nextn hand-off tensor, on the draft model's output
-	// device, which is the draft device.
+	// HNextnMB is the target's h_nextn hand-off tensor (hNextnMB), charged
+	// on each target device: which of them is the output device is not
+	// proven here.
 	HNextnMB int
-	// RSSnapshotMB is charged on each target device: the target context gets
-	// n_rs_seq = draft n_max extra recurrent-state rows per slot for any
-	// draft-mtp launch (common/common.cpp, cparams.n_rs_seq =
-	// need_n_rs_seq()); 0 for a target without recurrent state.
+	// RSSnapshotMB is the target's recurrent rollback memory for any
+	// draft-mtp launch (rsSnapshotMB), charged on each target device; 0 for
+	// a target without recurrent state.
 	RSSnapshotMB int
 }
 
@@ -157,30 +158,72 @@ func HeadOnlyMTPDraftReservation(target *ModelProfile, s *Strategy) (HeadOnlyMTP
 		return out, fmt.Errorf("the NextN KV cannot be derived from the companion's GGUF metadata")
 	}
 
-	hNextn, err := hNextnMB(head.EmbeddingLength, s)
+	hNextn, err := hNextnMB(target, s)
 	if err != nil {
 		return out, err
 	}
 	out.HNextnMB = hNextn
 
-	if hasSSMLayout(target) || target.RecurrentState != 0 {
-		perSlot := recurrentStateBytesPerSlot(target)
-		if perSlot <= 0 {
-			return out, fmt.Errorf("the recurrent state of %s cannot be sized from GGUF metadata", target.ModelArch)
-		}
-		nRS := s.Draft.DraftMax
-		if nRS <= 0 {
-			nRS = mainlineDraftNMax
-		}
-		out.RSSnapshotMB = bytesToMiBCeil(perSlot * int64(nRS) * int64(max(1, s.Parallel)))
+	rs, err := rsSnapshotMB(target, s)
+	if err != nil {
+		return out, err
 	}
+	out.RSSnapshotMB = rs
 	return out, nil
+}
+
+// rsSnapshotMB is what a draft-mtp launch adds to the target's recurrent
+// memory: n_rs_seq = draft n_max (common/common.cpp need_n_rs_seq), per slot.
+// It is 0 without recurrent state and an error when the state cannot be
+// sized.
+//
+// llama.cpp (src/llama-memory-recurrent.cpp) keeps either 1 + n_rs_seq full
+// state rows, or, in replay mode (llama-context.cpp: n_rs_seq > 0 on a
+// delta-net or KDA architecture), one row whose conv history is widened by
+// n_pend = n_rs_seq + 1 columns, plus the k, v, gate and beta of n_pend
+// pending tokens (spk, spv, spgb). Replay is sized only for qwen4exp, from its
+// default n_embd_r/n_embd_s branch; every other architecture keeps the full
+// rows, an over-reserve where it replays. Its PLE convolution history (in
+// PLE blocks, which the loader keeps to recurrent blocks) also widens by
+// n_pend columns of hyper_connection.count x n_embd; which blocks are PLE
+// blocks is not read, so every recurrent block is charged for it.
+func rsSnapshotMB(model *ModelProfile, s *Strategy) (int, error) {
+	if !hasSSMLayout(model) && model.RecurrentState == 0 {
+		return 0, nil
+	}
+	nRS := s.Draft.DraftMax
+	if nRS <= 0 {
+		nRS = mainlineDraftNMax
+	}
+	slots := int64(max(1, s.Parallel))
+	if strings.EqualFold(model.ModelArch, "qwen4exp") {
+		recurrent := 0
+		if layout, ok := deltaNetLayout(model, deltaNetRecurrentArchs); ok {
+			for _, layer := range layout.Layers {
+				if layer.RecurrentF32 > 0 {
+					recurrent++
+				}
+			}
+		}
+		if recurrent == 0 || model.HyperConnectionCount < 2 || model.EmbeddingLength <= 0 {
+			return 0, fmt.Errorf("the recurrent state of %s cannot be sized from GGUF metadata", model.ModelArch)
+		}
+		convCh := int64(model.SSMInnerSize + 2*model.SSMGroupCount*model.SSMStateSize)
+		pending := int64(model.SSMStateSize*model.SSMGroupCount+model.SSMInnerSize+2*model.SSMTimeStepRank) +
+			int64(model.HyperConnectionCount*model.EmbeddingLength)
+		return bytesToMiBCeil(4 * int64(recurrent) * (convCh + pending) * int64(nRS+1) * slots), nil
+	}
+	perSlot := recurrentStateBytesPerSlot(model)
+	if perSlot <= 0 {
+		return 0, fmt.Errorf("the recurrent state of %s cannot be sized from GGUF metadata", model.ModelArch)
+	}
+	return bytesToMiBCeil(perSlot * int64(nRS) * slots), nil
 }
 
 // recurrentStateBytesPerSlot is recurrentStateMiBPerSlot in bytes; 0 when
 // unknown.
 func recurrentStateBytesPerSlot(model *ModelProfile) int64 {
-	layout, ok := deltaNetHybridLayout(model)
+	layout, ok := deltaNetLayout(model, deltaNetRecurrentArchs)
 	if !ok {
 		return 0
 	}

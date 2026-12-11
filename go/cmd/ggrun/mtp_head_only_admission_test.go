@@ -30,9 +30,9 @@ func headOnlyPlan(sidecar string) *placement.Strategy {
 }
 
 // The head-only charge is derived from GGUF terms only: weights, NextN KV at
-// the draft cache type and the target context, the larger of the target's
-// compute rows and 1 GiB, h_nextn on the draft device, and the recurrent
-// snapshots on each target device that holds memory.
+// the draft cache type and the target context, and the larger of the
+// target's compute rows and 1 GiB on the draft device; the recurrent
+// snapshots and the h_nextn hand-off on each target device that holds memory.
 func TestHeadOnlyMTPReservationRows(t *testing.T) {
 	model := headOnlyTarget(t)
 	strategy := headOnlyPlan("/m/head.gguf")
@@ -48,9 +48,9 @@ func TestHeadOnlyMTPReservationRows(t *testing.T) {
 	}
 	// rs ceil(2 x 149.625), h_nextn ceil(4 x 5120 x 8193 B)
 	want := []preflightDevice{
-		{Name: "Vulkan0", ModelMB: 4000, ContextMB: kv, ComputeMB: 1500, UnaccountedMB: 161},
-		{Name: "Vulkan0", UnaccountedMB: 300},
-		{Name: "Vulkan1", UnaccountedMB: 300},
+		{Name: "Vulkan0", ModelMB: 4000, ContextMB: kv, ComputeMB: 1500},
+		{Name: "Vulkan0", UnaccountedMB: 300 + 161},
+		{Name: "Vulkan1", UnaccountedMB: 300 + 161},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("head-only MTP charge:\n got  %#v\n want %#v", got, want)
