@@ -59,7 +59,9 @@ var nonPublicPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"),
 	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("64:ff9b::/96"), // NAT64 can reach private IPv4
+	netip.MustParsePrefix("64:ff9b::/96"),   // NAT64 can reach private IPv4
+	netip.MustParsePrefix("64:ff9b:1::/48"), // local-use NAT64
+	netip.MustParsePrefix("2002::/16"),      // 6to4 embeds an IPv4 address
 	netip.MustParsePrefix("2001:db8::/32"),
 }
 
@@ -96,7 +98,9 @@ func newFetcher(userAgent string, guard func(address string) error) *Fetcher {
 		Control: func(_, address string, _ syscall.RawConn) error { return guard(address) },
 	}
 	tr := &http.Transport{
-		Proxy:                 nil, // a proxy would hide the real destination from the guard
+		// No proxy: through a proxy the guard would only see the proxy's
+		// address, not the destination. Fetch says so when one is configured.
+		Proxy:                 nil,
 		DialContext:           dialer.DialContext,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 15 * time.Second,
@@ -164,7 +168,10 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string, start, maxChars int)
 		}
 		var uerr *url.Error
 		if errors.As(err, &uerr) {
-			return Page{}, uerr.Err
+			err = uerr.Err
+		}
+		if p, _ := http.ProxyFromEnvironment(req); p != nil {
+			err = fmt.Errorf("%w (fetch_content connects directly and ignores the configured proxy %s)", err, p.Host)
 		}
 		return Page{}, err
 	}

@@ -489,15 +489,19 @@ Two deliberate restrictions:
   search MCP (`ggrun-search`, served by the ggrun binary itself; nothing to
   install, no API key). Its `search` and `fetch_content` tools are pre-authorized
   so agents can locate and read current sources without a permission prompt.
-  `search` asks a SearXNG instance first (`SEARCH_SEARXNG_URL`, or SearXNG's stock
-  local address `http://127.0.0.1:8888` when one answers), then DuckDuckGo's HTML
+  `search` asks a SearXNG instance first (`SEARCH_SEARXNG_URL`; when unset, the
+  query goes to SearXNG's stock local address `http://127.0.0.1:8888`, and counts
+  only if that answers with SearXNG results; `SEARCH_BACKEND=ddg` or `apis` skips
+  it), then DuckDuckGo's HTML
   and lite pages, and falls back to keyless APIs (Stack Overflow, Wikipedia,
   GitHub) when general search is blocked; a `source` argument asks one of
   `stackoverflow`, `wikipedia`, `github`, `npm`, `crates`, `pkg.go.dev`,
   `hackernews` or `arxiv` directly. Requests carry an honest `ggrun/<version>`
   User-Agent; a source that answers with a block page, captcha or rate limit is
   skipped and the answer says why. `fetch_content` returns a page's readable
-  text, size-capped, and refuses local and private network addresses.
+  text, size-capped, and refuses local and private network addresses; it
+  connects directly and ignores `HTTP(S)_PROXY`, because through a proxy that
+  check could not see the destination.
   `SEARCH_BACKEND` (`auto`, `searxng`, `ddg`, `apis`, `off`) narrows the chain.
   Before wiring it, ggrun sends one real query through that chain and wires the
   MCP only if a source returns real results; the launch line says which source

@@ -275,7 +275,7 @@ func (e *Engine) generalChain() []string {
 }
 
 // askFallback asks the fallback API sources in parallel and merges their
-// results in the fixed source order, a share of the limit each.
+// results.
 func (e *Engine) askFallback(ctx context.Context, query string, limit int, outs []Outcome) ([]Result, []Outcome) {
 	per := (limit + len(fallbackSources) - 1) / len(fallbackSources)
 	if per < 3 {
@@ -292,12 +292,19 @@ func (e *Engine) askFallback(ctx context.Context, query string, limit int, outs 
 		}(i, name)
 	}
 	wg.Wait()
+	// Round-robin, so every source that answered is represented.
 	var merged []Result
-	for i := range fallbackSources {
-		merged = append(merged, results[i]...)
-	}
-	if len(merged) > limit {
-		merged = merged[:limit]
+	for k := 0; len(merged) < limit; k++ {
+		added := false
+		for i := range results {
+			if k < len(results[i]) && len(merged) < limit {
+				merged = append(merged, results[i][k])
+				added = true
+			}
+		}
+		if !added {
+			break
+		}
 	}
 	return merged, append(outs, outcomes...)
 }
@@ -369,6 +376,13 @@ func (e *Engine) ask(ctx context.Context, src *sourceDef, query string, limit in
 		return nil, out
 	}
 	res = cleanResults(res, src.name, limit)
+	if len(res) == 0 && src.html {
+		if blocked, reason := blockPage(body); blocked {
+			out.Status, out.Reason = "blocked", reason
+			e.markBlocked(src.name, reason)
+			return nil, out
+		}
+	}
 	if len(res) == 0 {
 		out.Status, out.Reason = "empty", "no results"
 		if note != "" {
@@ -436,7 +450,7 @@ func (e *Engine) waitArXiv(ctx context.Context) error {
 }
 
 // blockMarkers are phrases of block, captcha and challenge pages. They are
-// checked only on answers that were expected to be result pages.
+// checked only on HTML answers that yielded no results.
 var blockMarkers = []struct{ marker, reason string }{
 	{"<title>captcha", "captcha page"},
 	{"g-recaptcha", "captcha page"},
@@ -480,19 +494,25 @@ func classify(src *sourceDef, resp *http.Response, body []byte) (string, string)
 	if host := resp.Request.URL.Hostname(); strings.HasPrefix(host, "consent.") {
 		return "blocked", "consent wall (" + host + ")"
 	}
-	if src.html {
-		head := body
-		if len(head) > 256<<10 {
-			head = head[:256<<10]
-		}
-		low := strings.ToLower(string(head))
-		for _, m := range blockMarkers {
-			if strings.Contains(low, m.marker) {
-				return "blocked", m.reason
-			}
+	return "", ""
+}
+
+// blockPage reports whether an HTML answer that yielded no results is a
+// block, captcha or challenge page. It is asked only when parsing found no
+// results, so a real result page that mentions such a phrase (a query about
+// bot detection) is never mistaken for a block.
+func blockPage(body []byte) (bool, string) {
+	head := body
+	if len(head) > 256<<10 {
+		head = head[:256<<10]
+	}
+	low := strings.ToLower(string(head))
+	for _, m := range blockMarkers {
+		if strings.Contains(low, m.marker) {
+			return true, m.reason
 		}
 	}
-	return "", ""
+	return false, ""
 }
 
 // cleanResults drops hits without an http(s) URL or title, removes duplicate

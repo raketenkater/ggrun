@@ -282,6 +282,9 @@ func TestAllGeneralEnginesDownFallsBackToAPIs(t *testing.T) {
 	if got != SrcStackExchange+","+SrcWikipedia {
 		t.Fatalf("answered %q", got)
 	}
+	if resp.Results[0].Source != SrcStackExchange || resp.Results[1].Source != SrcWikipedia {
+		t.Fatalf("fallback results must interleave the sources: %+v", resp.Results[:2])
+	}
 	text := FormatResponse("q", resp)
 	for _, want := range []string{"keyless API sources", "searxng: empty", "duckduckgo-html: blocked", "duckduckgo-lite: blocked (captcha page)", "github: blocked (rate limited (HTTP 429))"} {
 		if !strings.Contains(text, want) {
@@ -399,5 +402,15 @@ func TestConfigValues(t *testing.T) {
 	}
 	if ua := New(Options{Version: "v0.9.1"}).UserAgent(); !strings.HasPrefix(ua, "ggrun/0.9.1") {
 		t.Fatalf("UA %q", ua)
+	}
+}
+
+func TestResultPageMentioningBlockPhrasesIsNotBlocked(t *testing.T) {
+	page := strings.Replace(string(fixture(t, "ddg_html_results.html")), "Canceling database operations after a timeout",
+		"Why sites see automated queries and unusual traffic: verifying your request", 1)
+	e := testEngine(t, BackendDDG, map[string]string{SrcDDGHTML: serve(t, 200, []byte(page), nil).URL})
+	resp := search(t, e, "")
+	if o := outcome(resp, SrcDDGHTML); o.Status != "ok" || len(resp.Results) != 3 {
+		t.Fatalf("a real result page must count as results: %+v", o)
 	}
 }
