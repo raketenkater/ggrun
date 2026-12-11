@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/raketenkater/ggrun/pkg/detect"
@@ -344,11 +345,18 @@ func configureValidatedSpecializedModel(cfg *DraftConfig, target *ModelProfile, 
 			RopeDim:            draftInfo.NRot,
 			EmbeddingLength:    draftInfo.EmbeddingLength,
 		}
-		fmt.Fprintf(os.Stderr, "[spec] MTP companion %s holds only its %d NextN block(s) and no trunk block: accepted on GGUF metadata without the backend load probe, which cannot load a head-only file; admission charges it from GGUF: weights, NextN KV and graph and h_nextn on the draft device, recurrent rollback snapshots on the target devices\n",
-			filepath.Base(candidate), draftInfo.NextNPredictLayers)
+		if _, said := headOnlyMTPReported.LoadOrStore(candidate, true); !said {
+			fmt.Fprintf(os.Stderr, "[spec] MTP companion %s holds only its %d NextN block(s) and no trunk block: accepted on GGUF metadata without the backend load probe, which cannot load a head-only file; admission charges it from GGUF: weights, NextN KV and graph and h_nextn on the draft device, recurrent rollback snapshots on the target devices\n",
+				filepath.Base(candidate), draftInfo.NextNPredictLayers)
+		}
 	}
 	return true
 }
+
+// headOnlyMTPReported keeps the head-only acceptance line to one per
+// companion and process: placement recomputes the draft for every candidate
+// plan.
+var headOnlyMTPReported sync.Map
 
 // validateSpecCandidateLoad is the load check for a companion that
 // validateSpecCandidate accepted. For an explicit MTP request a head-only
