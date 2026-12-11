@@ -95,6 +95,14 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error parsing model: %v", err), Err: err}
 	}
 	warnModelCompatibility(model)
+	// The launch's staging decision, planned only: a dry run copies nothing.
+	staged, stageErr := stageLookupTables(cfg, req.ModelPath, model, true, defaultNgramStageEnv(nil), func(line string) {
+		note(planNote{Stream: planStderr, Text: line + "\n"})
+	})
+	if stageErr != nil {
+		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", stageErr), Err: stageErr}
+	}
+	req.stagedModelPath = staged
 	if !fromInventory {
 		// The launch's hold credit (cmdLaunch), so the dry run plans what a launch would.
 		req.cacheHold = applyCacheHoldCredit(caps, cfg.CacheDir, req.ModelPath, cfg.ModelDir, procStartTime)

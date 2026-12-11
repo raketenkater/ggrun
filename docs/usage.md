@@ -316,6 +316,25 @@ warns about this. One hold at a time: holding the same model again does nothing,
 another model needs `ggrun cache release` first. Locked memory is not
 available to other programs until it is released.
 
+## Serving a lookup table from a fast disk (Linux)
+
+Some split models keep a large lookup table (`per_layer_token_embd`, or a
+sparse lookup table such as DeepSeek-V4.1's Engram table) alone in its own
+shard, and the backend reads it row by row. `NGRAM_STAGING` (default `off`)
+serves that shard from a fast disk: `always` stages it, `auto` stages it when
+the source is on a FUSE file system or a short random-read probe finds it slow.
+The shard is copied once into a per-model directory under `NGRAM_STAGE_DIR`
+(default `<CACHE_DIR>/ngram-stage`; the directory name carries a hash of
+the source directory), the other shards are linked beside it, and
+the server's `-m` points there. A marker written after the copy is verified
+records the source's size and modification time; while they match, later
+launches reuse the copy, and a changed source is copied again. A shard already
+on the same device as the stage directory counts as staged and is read in
+place. Nothing is removed when the server stops, and one launch at a time
+stages into a directory. A launch, and its dry run, refuse when the copy plus
+1 GiB does not fit the free space; a dry run prints the decision and copies
+nothing.
+
 ## Tuning
 
 AI Tune was removed. The standard launch optimizer measures and chooses the

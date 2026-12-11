@@ -149,6 +149,8 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 | `LLM_MIXED_JUNCTION_STOP_C` | `GGRUN_MIXED_JUNCTION_STOP_C` |
 | `LLM_MIXED_JUNCTION_CRIT_MARGIN_C` | `GGRUN_MIXED_JUNCTION_CRIT_MARGIN_C` |
 | `LLM_MIXED_MEM_STOP_C` | `GGRUN_MIXED_MEM_STOP_C` |
+| `LLM_NGRAM_STAGING` | `GGRUN_NGRAM_STAGING` |
+| `LLM_NGRAM_STAGE_DIR` | `GGRUN_NGRAM_STAGE_DIR` |
 
 ## Environment variables read by the Go code
 
@@ -202,6 +204,8 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `GGRUN_MIXED_REQUIRE_RAM_OFFLINE`
 - `GGRUN_MIXED_VENDOR_VULKAN`
 - `GGRUN_MODEL_DIR`
+- `GGRUN_NGRAM_STAGE_DIR`
+- `GGRUN_NGRAM_STAGING`
 - `GGRUN_NO_WHATS_NEW`
 - `GGRUN_PARALLEL`
 - `GGRUN_PORT`
@@ -257,6 +261,8 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `LLM_MIXED_REQUIRE_RAM_OFFLINE`
 - `LLM_MIXED_VENDOR_VULKAN`
 - `LLM_MODEL_DIR`
+- `LLM_NGRAM_STAGE_DIR`
+- `LLM_NGRAM_STAGING`
 - `LLM_PARALLEL`
 - `LLM_PORT`
 - `LLM_RAM_BUDGET`

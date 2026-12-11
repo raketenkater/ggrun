@@ -100,6 +100,14 @@ type Config struct {
 	MixedJunctionCritMarginC int `json:"mixed_junction_crit_margin_c,omitempty"`
 	MixedMemStopC            int `json:"mixed_mem_stop_c,omitempty"`
 
+	// NgramStaging copies a split model's lookup-table shard (n-gram or
+	// per-layer embedding table, read row by row) once to a persistent
+	// directory on a fast disk and serves it from there: off (default), auto
+	// (stage when the source is FUSE or fails a short random-read probe) or
+	// always. NgramStageDir is that directory; empty means CacheDir/ngram-stage.
+	NgramStaging  string `json:"ngram_staging,omitempty"`
+	NgramStageDir string `json:"ngram_stage_dir,omitempty"`
+
 	// sources is populated by Load and intentionally not serialized. Keeping
 	// provenance next to the merged value lets `config show` report the source
 	// of each individual setting rather than guessing from file/env existence.
@@ -119,6 +127,7 @@ var DefaultKeys = []string{
 	"MIXED_VENDOR_VULKAN", "MIXED_CARDS", "MIXED_FAN_SERVICE", "MIXED_REQUIRE_RAM_OFFLINE",
 	"MIXED_RAM_OFFLINE_FIX", "MIXED_RAM_WAIVER_FILE", "MIXED_QUEUE_HOLD_FILE", "MIXED_POWER_CAP_W",
 	"MIXED_JUNCTION_STOP_C", "MIXED_JUNCTION_CRIT_MARGIN_C", "MIXED_MEM_STOP_C",
+	"NGRAM_STAGING", "NGRAM_STAGE_DIR",
 }
 
 // Defaults returns the built-in defaults.
@@ -161,6 +170,7 @@ func Defaults() *Config {
 		SupportModel:         "",
 		ClaudePenalties:      DefaultClaudePenalties,
 		SearchBackend:        websearch.BackendAuto,
+		NgramStaging:         NgramStagingOff,
 		sources:              defaultSources(),
 	}
 }
@@ -334,6 +344,7 @@ var EnvKeys = []string{
 	"LLM_MIXED_VENDOR_VULKAN", "LLM_MIXED_CARDS", "LLM_MIXED_FAN_SERVICE", "LLM_MIXED_REQUIRE_RAM_OFFLINE",
 	"LLM_MIXED_RAM_OFFLINE_FIX", "LLM_MIXED_RAM_WAIVER_FILE", "LLM_MIXED_QUEUE_HOLD_FILE", "LLM_MIXED_POWER_CAP_W",
 	"LLM_MIXED_JUNCTION_STOP_C", "LLM_MIXED_JUNCTION_CRIT_MARGIN_C", "LLM_MIXED_MEM_STOP_C",
+	"LLM_NGRAM_STAGING", "LLM_NGRAM_STAGE_DIR",
 }
 
 // GGRUNAlias is the GGRUN_ spelling of an EnvKeys name.
@@ -568,6 +579,14 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 		default:
 			cfg.MixedMemStopC = n
 		}
+	case "NGRAM_STAGING":
+		mode, err := NormalizeNgramStaging(val)
+		if err != nil {
+			return err
+		}
+		cfg.NgramStaging = mode
+	case "NGRAM_STAGE_DIR":
+		cfg.NgramStageDir = val
 	default:
 		return nil
 	}
@@ -652,6 +671,26 @@ func NormalizeSupportExpert(value string) (string, error) {
 		return mode, nil
 	default:
 		return "", fmt.Errorf("must be off, auto, or on")
+	}
+}
+
+// Lookup-table staging modes (NGRAM_STAGING).
+const (
+	NgramStagingOff    = "off"
+	NgramStagingAuto   = "auto"
+	NgramStagingAlways = "always"
+)
+
+// NormalizeNgramStaging validates a lookup-table staging mode. Empty means off.
+func NormalizeNgramStaging(value string) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(value))
+	switch mode {
+	case "", NgramStagingOff:
+		return NgramStagingOff, nil
+	case NgramStagingAuto, NgramStagingAlways:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("must be off, auto, or always")
 	}
 }
 
@@ -768,8 +807,8 @@ func (c *Config) Save() error {
 	if c.SearchSearXNGURL != "" {
 		fmt.Fprintf(&b, "LLM_SEARCH_SEARXNG_URL=%q\n", c.SearchSearXNGURL)
 	}
-	// The mixed-vendor keys are written only when set, so a config file that
-	// never used the mode keeps its shape.
+	// The mixed-vendor and staging keys are written only when set, so a
+	// config file that never used them keeps its shape.
 	for _, kv := range []struct {
 		key string
 		set bool
@@ -786,6 +825,8 @@ func (c *Config) Save() error {
 		{"LLM_MIXED_JUNCTION_STOP_C", c.MixedJunctionStopC > 0, strconv.Itoa(c.MixedJunctionStopC)},
 		{"LLM_MIXED_JUNCTION_CRIT_MARGIN_C", c.MixedJunctionCritMarginC > 0, strconv.Itoa(c.MixedJunctionCritMarginC)},
 		{"LLM_MIXED_MEM_STOP_C", c.MixedMemStopC > 0, strconv.Itoa(c.MixedMemStopC)},
+		{"LLM_NGRAM_STAGING", c.NgramStaging != "" && c.NgramStaging != NgramStagingOff, strconv.Quote(c.NgramStaging)},
+		{"LLM_NGRAM_STAGE_DIR", c.NgramStageDir != "", strconv.Quote(c.NgramStageDir)},
 	} {
 		if kv.set {
 			fmt.Fprintf(&b, "%s=%s\n", kv.key, kv.val)
@@ -925,6 +966,10 @@ func (c *Config) Show() string {
 			val = strconv.Itoa(c.MixedJunctionCritMarginC)
 		case "MIXED_MEM_STOP_C":
 			val = strconv.Itoa(c.MixedMemStopC)
+		case "NGRAM_STAGING":
+			val = c.NgramStaging
+		case "NGRAM_STAGE_DIR":
+			val = c.NgramStageDir
 		}
 		if val == "" {
 			val = "(empty)"
