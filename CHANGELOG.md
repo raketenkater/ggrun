@@ -22,6 +22,7 @@
 
 ### Changed
 
+- Go 1.27.5 (standard-library security fixes).
 - Load progress: a MoE model over 100 GiB gets 60 minutes without load progress instead of 30, lazily mapped lookup tables no longer count toward the bytes to read, and the backend's resident growth shows on the progress line and counts as load activity, so a load that re-reads evicted cached pages is not reported as stalled.
 - A model start now fails only after its load stops making progress (page cache of the model file, reads, scope page faults, backend output) for the size-scaled startup limit, instead of at a fixed limit; the allocation probe shows the same progress line, symlinked model paths are tracked, and `HEALTH_TIMEOUT` (seconds), when set, is a hard total limit per start.
 - `ggrun download` always runs the downloader built into the binary, so an
@@ -34,6 +35,8 @@
 ### Fixed
 
 - `--spec mtp` accepts an MTP companion that holds only its NextN blocks without running the fit tool on it, which cannot load such a file; admission charges its memory from GGUF metadata, including the recurrent rollback state of qwen4exp targets and the hyper-connection width of the MTP hand-off. `--spec auto` is unchanged.
+- Dry run: the candidate line counts plans that need memory admission separately from infeasible ones, a verdict line says what the estimate shows and that admission decides, and a plan the gated (non-CUDA) admission would refuse before its memory check (no fit tool, tensor split) now exits non-zero.
+- Launch: after a re-plan during memory admission, the final placement and server command are printed before the load.
 - DeepSeek-V4.1 GGUFs that keep the Engram tables in one `per_layer_token_embd` tensor are recognised as a sparse lookup tier (still host-held, as before, without a reviewed loader), and the draft block's `dspark.*` keys no longer replace the main model's expert counts.
 - Mixed-vendor mode: the memory admission now charges each card the share of the VRAM safety margin the planner held back on it (2 GiB per card by default, or `--vram-headroom`, split by card size) instead of only the generic overhead, and names it as `margin=` in the admission line.
 - Three or more identical AMD cards on Vulkan: a card whose use is within twice the order check's tolerance of another identical card's is planned at the fuller one's use, so a swap the check cannot rule out is never under-charged.

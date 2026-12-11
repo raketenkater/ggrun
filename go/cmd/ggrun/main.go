@@ -4764,8 +4764,11 @@ func optimizationSummaryLinesFor(label string, strategy *placement.Strategy, det
 		label, strategy.Residency, strategy.ContextSize, strategy.ContextSize/slots, kv,
 		strategy.BatchSize, strategy.UBatchSize, slots, strategy.OptimizationBottleneck, evidence)}
 	if boundary := strategy.OptimizationBoundary; boundary != nil {
-		lines = append(lines, fmt.Sprintf("[%s] calculated %d candidates (%d feasible, %d exact): batch %d..%d, ubatch %d..%d, parallel %d..%d, %d topology shape(s)",
-			label, boundary.CandidateCount, boundary.FeasibleCount, boundary.ExactCount,
+		// "Feasible" is a fully priced fit; a candidate whose known parts fit
+		// but whose compute buffers are unmeasured is not infeasible, it needs
+		// memory admission (the launch's oracle decides).
+		lines = append(lines, fmt.Sprintf("[%s] calculated %d candidates (%d feasible, %d need memory admission, %d exact): batch %d..%d, ubatch %d..%d, parallel %d..%d, %d topology shape(s)",
+			label, boundary.CandidateCount, boundary.FeasibleCount, boundary.UnmeasuredCount, boundary.ExactCount,
 			boundary.MinBatch, boundary.MaxBatch, boundary.MinUBatch, boundary.MaxUBatch,
 			boundary.MinParallel, boundary.MaxParallel, len(boundary.Topologies)))
 	}
@@ -5295,6 +5298,10 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 		}
 	}()
 	ubatchRaisedArgs := ""
+	// shownArgs is the argv the console last showed: the caller printed the
+	// one it passed in. Any re-plan below that changes it is printed with its
+	// placement before the load (D17: every re-plan is shown before launch).
+	shownArgs := formatCommand(serverArgs)
 	// raiseBase is the admitted plan a microbatch raise replaced: the safe
 	// baseline a raised plan that fails in warmup falls back to.
 	var raiseBase *placement.Strategy
@@ -5773,6 +5780,11 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 				ArgvHash: argvHash(serverArgs), Outcome: "refused", Reason: budgetErr.Error()})
 			return nil, strategy, serverArgs, budgetErr
 		}
+		if current := formatCommand(serverArgs); current != shownArgs {
+			fmt.Println(replannedPlacementLine(serverArgs))
+			fmt.Printf("[launch] %s\n", displayCommand(serverArgs))
+			shownArgs = current
+		}
 		resourceBaseline := captureLaunchResourceBaseline(caps)
 		loadStarted := time.Now()
 		limit := work.loadLimit(processTimeout)
@@ -5988,6 +6000,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 		retries++
 		printVRAMLedger(strategy)
 		fmt.Printf("[launch] %s\n", displayCommand(serverArgs))
+		shownArgs = formatCommand(serverArgs)
 	}
 }
 
@@ -8774,6 +8787,9 @@ func cmdDryRun(args []string) {
 		return
 	}
 	printOptimizationSummaryFor("dry-run", strategy, true, planDeviceLabeler(plan.Req, be))
+	if verdict := dryRunVerdictLine(strategy, planDeviceLabeler(plan.Req, be), plan.Req.mixedSplit != nil); verdict != "" {
+		fmt.Println(verdict)
+	}
 	printLearnedReserves("dry-run", plan.Config.CacheDir, plan.Caps)
 	printBackendBuild("dry-run", be)
 	var displayEnv []string
