@@ -1,0 +1,24 @@
+{
+ "total_count": 33,
+ "incomplete_results": false,
+ "items": [
+  {
+   "full_name": "sohamkamani/blog-example-go-context-cancellation",
+   "html_url": "https://github.com/sohamkamani/blog-example-go-context-cancellation",
+   "description": "Example repository for https://www.sohamkamani.com/golang/2018-06-17-golang-using-context-cancellation/",
+   "stargazers_count": 30
+  },
+  {
+   "full_name": "rocketlaunchr/mysql-go",
+   "html_url": "https://github.com/rocketlaunchr/mysql-go",
+   "description": "Make mysql cancelation a breeze",
+   "stargazers_count": 41
+  },
+  {
+   "full_name": "susamn/rio",
+   "html_url": "https://github.com/susamn/rio",
+   "description": "A lightweight job scheduler based on priority queue with timeout, retry, replica, context cancellation and easy semantics for job chaining. Build for golang web apps.",
+   "stargazers_count": 64
+  }
+ ]
+}

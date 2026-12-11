@@ -1,0 +1,25 @@
+{
+ "pages": [
+  {
+   "id": 76900589,
+   "key": "Llama.cpp",
+   "title": "Llama.cpp",
+   "excerpt": "<span class=\"searchmatch\">llama</span>.<span class=\"searchmatch\">cpp</span> is an open-source software library that performs inference on various large language models such as Meta&#039;s <span class=\"searchmatch\">Llama</span> model. It is co-developed alongside",
+   "description": "Open-source software library for LLM inference"
+  },
+  {
+   "id": 52292260,
+   "key": "SYCL",
+   "title": "SYCL",
+   "excerpt": "1145/3585341.3585372. ISBN 979-8-4007-0745-2. &quot;<span class=\"searchmatch\">Llama</span>.<span class=\"searchmatch\">CPP</span>/Docs/<span class=\"searchmatch\">Backend</span>/SYCL.md at master · ggerganov/<span class=\"searchmatch\">Llama</span>.<span class=\"searchmatch\">CPP</span>&quot;. GitHub. Rudkin, Illya. &quot;Can SYCL and OpenCL",
+   "description": "Higher-level programming standard for heterogeneous computing"
+  },
+  {
+   "id": 57013254,
+   "key": "ROCm",
+   "title": "ROCm",
+   "excerpt": "a ROCm <span class=\"searchmatch\">backend</span>: PyTorch TensorFlow ONNX MXNet CuPy MIOpen Caffe Iree (which uses LLVM Multi-Level Intermediate Representation (MLIR)) <span class=\"searchmatch\">llama</span>.<span class=\"searchmatch\">cpp</span> ROCm is",
+   "description": "Parallel computing platform: GPGPU libraries and application programming interface"
+  }
+ ]
+}

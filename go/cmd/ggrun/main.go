@@ -62,6 +62,7 @@ func main() {
 	}
 
 	args := os.Args[1:]
+	runSearchMCPHelper(args)
 	runAMDProfileGuard(args)
 	runMixedWatchdog(args)
 	runCacheHoldHelper(args)
@@ -8905,14 +8906,11 @@ func printClaudeCodeRecipe(host string, port int, serverArgs []string, resolvedC
 	claudeArgs = claudeCodeWorkflowPromptArgs(claudeArgs)
 	claudeArgs = append(claudeCodePermissionArgs(claudeArgs), claudeArgs...)
 	claudeArgs = append(claudeArgs, "--disallowedTools", "WebSearch")
-	if _, err := exec.LookPath("uvx"); err == nil {
-		claudeArgs = append(claudeArgs,
-			"--allowedTools", "mcp__ddg-search__search,mcp__ddg-search__fetch_content",
-			"--mcp-config", `{"mcpServers":{"ddg-search":{"command":"uvx","args":["duckduckgo-mcp-server"]}}}`,
-		)
+	if search := claudeSearchRecipeArgs(); search != nil {
+		claudeArgs = append(claudeArgs, search...)
 		fmt.Printf("  %s\n", formatCommand(append([]string{"claude"}, claudeArgs...)))
 	} else {
-		fmt.Printf("  %s   # add a search MCP (e.g. uvx duckduckgo-mcp-server) for web research\n", formatCommand(append([]string{"claude"}, claudeArgs...)))
+		fmt.Printf("  %s   # web search is off (SEARCH_BACKEND=off)\n", formatCommand(append([]string{"claude"}, claudeArgs...)))
 	}
 }
 
@@ -9184,12 +9182,14 @@ func runClaudeCodeClient(host string, port int, serverArgs, extraArgs []string, 
 	}
 	// Built-in WebSearch is an Anthropic server-side tool; on a local endpoint it
 	// can't run, and the model loops on it while the auto-permission classifier
-	// fails. Disable it and wire a no-key DuckDuckGo MCP in its place so agents and
-	// workflows can still do web research. Skip either if the user passed their own.
+	// fails. Disable it and wire ggrun's built-in key-free search MCP in its place
+	// so agents and workflows can still do web research. Skip either if the user
+	// passed their own.
 	if !hasArg(extraArgs, "--disallowedTools") {
 		args = append([]string{"--disallowedTools", "WebSearch"}, args...)
 	}
-	mcp, searchMsg := claudeCodeSearchMCPArgs(extraArgs, spec != nil && spec.NoSearch, probeDuckDuckGo)
+	searchBackend, searxngURL := claudeSearchSettings()
+	mcp, searchMsg := claudeCodeSearchMCPArgs(extraArgs, spec != nil && spec.NoSearch, searchBackend, searxngURL, checkBuiltinSearch)
 	args = append(mcp, args...)
 	fmt.Println(searchMsg)
 	sessionArgs, err := claudeSessionArgs(spec, extraArgs, args)

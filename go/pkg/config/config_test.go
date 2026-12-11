@@ -552,3 +552,28 @@ MIXED_MEM_STOP_C=80
 		t.Fatal("a non-numeric memory stop was accepted")
 	}
 }
+
+func TestSearchKeysDefaultAutoAndValidate(t *testing.T) {
+	cfg := Defaults()
+	if cfg.SearchBackend != "auto" || cfg.SearchSearXNGURL != "" {
+		t.Fatalf("search defaults: %q %q", cfg.SearchBackend, cfg.SearchSearXNGURL)
+	}
+	path := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(path, []byte("SEARCH_BACKEND=DDG\nSEARCH_SEARXNG_URL=\"http://search.example.org:8888/\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := loadFile(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SearchBackend != "ddg" || cfg.SearchSearXNGURL != "http://search.example.org:8888" {
+		t.Fatalf("loaded %q %q", cfg.SearchBackend, cfg.SearchSearXNGURL)
+	}
+	for _, bad := range []string{"SEARCH_BACKEND=google\n", "SEARCH_SEARXNG_URL=search.example.org\n"} {
+		if err := os.WriteFile(path, []byte(bad), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := loadFile(path, Defaults()); err == nil {
+			t.Fatalf("%q was accepted", bad)
+		}
+	}
+}

@@ -1,60 +1,77 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/raketenkater/ggrun/pkg/claudesession"
+	"github.com/raketenkater/ggrun/pkg/websearch"
 )
 
-func fakeUvx(t *testing.T) {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "uvx"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
-	t.Setenv("GGRUN_CLAUDE_SEARCH", "")
-}
+func searchOn(t *testing.T) { t.Helper(); t.Setenv("GGRUN_CLAUDE_SEARCH", "") }
 
-func probeOK() error   { return nil }
-func probeFail() error { return errors.New("dial tcp: i/o timeout") }
+func probeOK() (string, error) { return "a test query got 5 results from duckduckgo-html", nil }
+func probeFail() (string, error) {
+	return "", errors.New("no source returned results (duckduckgo-html: blocked (bot check (HTTP 202 without results)))")
+}
 func probeMustNot(t *testing.T) searchProbe {
-	return func() error { t.Fatal("probe must not run"); return nil }
+	return func() (string, error) { t.Fatal("probe must not run"); return "", nil }
 }
 
-func TestSearchMCPReachableWires(t *testing.T) {
-	fakeUvx(t)
-	got, msg := claudeCodeSearchMCPArgs(nil, false, probeOK)
+func TestSearchMCPCheckedWiresBuiltinServer(t *testing.T) {
+	searchOn(t)
+	got, msg := claudeCodeSearchMCPArgs(nil, false, "auto", "http://search.example.org", probeOK)
+	if len(got) < 2 || got[0] != "--mcp-config" {
+		t.Fatalf("args %v", got)
+	}
+	var cfg struct {
+		MCPServers map[string]struct {
+			Command string            `json:"command"`
+			Args    []string          `json:"args"`
+			Env     map[string]string `json:"env"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(got[1]), &cfg); err != nil {
+		t.Fatalf("mcp config is not JSON: %v", err)
+	}
+	srv, ok := cfg.MCPServers["ggrun-search"]
+	exe, _ := os.Executable()
+	if !ok || srv.Command != exe || len(srv.Args) != 1 || srv.Args[0] != searchMCPCommand {
+		t.Fatalf("server entry %+v (want this binary with %s)", cfg.MCPServers, searchMCPCommand)
+	}
+	if srv.Env["LLM_SEARCH_BACKEND"] != "auto" || srv.Env["LLM_SEARCH_SEARXNG_URL"] != "http://search.example.org" {
+		t.Fatalf("env %v", srv.Env)
+	}
 	joined := strings.Join(got, " ")
-	for _, want := range []string{"--mcp-config", "duckduckgo-mcp-server", "--allowedTools", "mcp__ddg-search__search", "mcp__ddg-search__fetch_content"} {
+	for _, want := range []string{"--allowedTools", "mcp__ggrun-search__search", "mcp__ggrun-search__fetch_content"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %q in %v", want, got)
 		}
 	}
-	if !strings.Contains(msg, "Online research enabled") {
+	if strings.Contains(joined, "uvx") || strings.Contains(joined, "duckduckgo-mcp-server") {
+		t.Fatalf("no external search package may be wired: %v", got)
+	}
+	if !strings.Contains(msg, "Online research enabled") || !strings.Contains(msg, "duckduckgo-html") {
 		t.Fatalf("msg = %q", msg)
 	}
-	got, _ = claudeCodeSearchMCPArgs([]string{"--allowed-tools", "mine"}, false, probeOK)
+	got, _ = claudeCodeSearchMCPArgs([]string{"--allowed-tools", "mine"}, false, "auto", "", probeOK)
 	if hasArg(got, "--allowedTools") {
 		t.Fatalf("user allowed-tools must not be overridden: %v", got)
 	}
 }
 
-func TestSearchMCPUnreachableNotWired(t *testing.T) {
-	fakeUvx(t)
-	got, msg := claudeCodeSearchMCPArgs(nil, false, probeFail)
+func TestSearchMCPFailedCheckNotWired(t *testing.T) {
+	searchOn(t)
+	got, msg := claudeCodeSearchMCPArgs(nil, false, "auto", "", probeFail)
 	if got != nil {
-		t.Fatalf("unreachable endpoint must wire nothing, got %v", got)
+		t.Fatalf("a failed check must wire nothing, got %v", got)
 	}
-	for _, want := range []string{"not wired", "i/o timeout", "--no-claude-search", "GGRUN_CLAUDE_SEARCH=off"} {
+	for _, want := range []string{"not wired", "HTTP 202", "--no-claude-search", "GGRUN_CLAUDE_SEARCH=off"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("msg %q lacks %q", msg, want)
 		}
@@ -65,55 +82,69 @@ func TestSearchMCPUnreachableNotWired(t *testing.T) {
 }
 
 func TestSearchMCPOptedOutSkipsProbe(t *testing.T) {
-	fakeUvx(t)
-	got, msg := claudeCodeSearchMCPArgs(nil, true, probeMustNot(t))
+	searchOn(t)
+	got, msg := claudeCodeSearchMCPArgs(nil, true, "auto", "", probeMustNot(t))
 	if got != nil || !strings.Contains(msg, "disabled by you") {
 		t.Fatalf("flag opt-out: %v %q", got, msg)
 	}
 	t.Setenv("GGRUN_CLAUDE_SEARCH", "off")
-	got, msg = claudeCodeSearchMCPArgs(nil, false, probeMustNot(t))
+	got, msg = claudeCodeSearchMCPArgs(nil, false, "auto", "", probeMustNot(t))
 	if got != nil || !strings.Contains(msg, "disabled by you") {
 		t.Fatalf("env opt-out: %v %q", got, msg)
 	}
 }
 
-func TestSearchMCPUvxMissingSkipsProbe(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv("GGRUN_CLAUDE_SEARCH", "")
-	got, msg := claudeCodeSearchMCPArgs(nil, false, probeMustNot(t))
-	if got != nil || !strings.Contains(msg, "install uvx") {
-		t.Fatalf("uvx missing: %v %q", got, msg)
+func TestSearchMCPBackendOffSkipsProbe(t *testing.T) {
+	searchOn(t)
+	got, msg := claudeCodeSearchMCPArgs(nil, false, "off", "", probeMustNot(t))
+	if got != nil || !strings.Contains(msg, "SEARCH_BACKEND=off") {
+		t.Fatalf("backend off: %v %q", got, msg)
 	}
 }
 
 func TestSearchMCPRespectsUserConfig(t *testing.T) {
-	got, msg := claudeCodeSearchMCPArgs([]string{"--mcp-config", "mine.json"}, false, probeMustNot(t))
+	got, msg := claudeCodeSearchMCPArgs([]string{"--mcp-config", "mine.json"}, false, "auto", "", probeMustNot(t))
 	if got != nil || !strings.Contains(msg, "--mcp-config") {
 		t.Fatalf("user config: %v %q", got, msg)
 	}
 }
 
-func TestProbeSearchEndpointFakedNetwork(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(202) }))
-	if err := probeSearchEndpoint(srv.URL, time.Second); err != nil {
-		t.Fatalf("reachable (even non-200) must pass: %v", err)
+func TestDescribeSearchCheckNeedsRealResults(t *testing.T) {
+	if _, err := describeSearchCheck(websearch.Response{Outcomes: []websearch.Outcome{
+		{Source: "duckduckgo-html", Status: "blocked", Reason: "captcha page"},
+		{Source: "stackoverflow", Status: "empty", Reason: "no results"},
+	}}); err == nil || !strings.Contains(err.Error(), "duckduckgo-html: blocked (captcha page)") {
+		t.Fatalf("no results must fail with each reason, err %v", err)
 	}
-	srv.Close()
-	if err := probeSearchEndpoint(srv.URL, time.Second); err == nil {
-		t.Fatal("closed listener must fail")
+	msg, err := describeSearchCheck(websearch.Response{
+		Results:  []websearch.Result{{Title: "t", URL: "https://example.org", Source: "wikipedia"}},
+		Fallback: true,
+		Outcomes: []websearch.Outcome{
+			{Source: "duckduckgo-html", Status: "blocked", Reason: "bot check"},
+			{Source: "wikipedia", Status: "ok", Count: 1},
+		},
+	})
+	if err != nil || !strings.Contains(msg, "from wikipedia") || !strings.Contains(msg, "only the keyless API sources") || !strings.Contains(msg, "duckduckgo-html: blocked") {
+		t.Fatalf("fallback msg %q err %v", msg, err)
 	}
-	// A listener that accepts but never answers must hit the budget, not hang.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+}
+
+func TestSearchMCPHelperServesOverStdio(t *testing.T) {
+	if os.Getenv("GGRUN_TEST_SEARCH_MCP_CHILD") == "1" {
+		runSearchMCPHelper([]string{searchMCPCommand})
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSearchMCPHelperServesOverStdio$")
+	cmd.Env = append(os.Environ(), "GGRUN_TEST_SEARCH_MCP_CHILD=1", "LLM_SEARCH_BACKEND=off", "LLM_CONFIG="+filepath.Join(t.TempDir(), "none"))
+	cmd.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n")
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("helper: %v", err)
 	}
-	defer ln.Close()
-	start := time.Now()
-	if err := probeSearchEndpoint("http://"+ln.Addr().String(), 200*time.Millisecond); err == nil {
-		t.Fatal("silent endpoint must time out")
-	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Fatalf("probe took %s, budget not enforced", d)
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], `"serverInfo"`) || !strings.Contains(lines[1], `"fetch_content"`) {
+		t.Fatalf("stdout must hold exactly the two protocol answers, got:\n%s", out)
 	}
 }
 
