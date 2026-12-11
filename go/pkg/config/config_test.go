@@ -577,3 +577,31 @@ func TestSearchKeysDefaultAutoAndValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestNgramStagingKeysDefaultOffAndValidate(t *testing.T) {
+	cfg := Defaults()
+	if cfg.NgramStaging != NgramStagingOff || cfg.NgramStageDir != "" {
+		t.Fatalf("staging defaults: %q %q", cfg.NgramStaging, cfg.NgramStageDir)
+	}
+	path := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(path, []byte("LLM_NGRAM_STAGING=Auto\nNGRAM_STAGE_DIR=\"/fast/stage\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := loadFile(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.NgramStaging != NgramStagingAuto || cfg.NgramStageDir != "/fast/stage" {
+		t.Fatalf("loaded %q %q", cfg.NgramStaging, cfg.NgramStageDir)
+	}
+	if err := os.WriteFile(path, []byte("NGRAM_STAGING=sometimes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := loadFile(path, Defaults()); err == nil {
+		t.Fatal("an unknown staging mode was accepted")
+	}
+	for _, mode := range []string{"", "off", "auto", "always"} {
+		if _, err := NormalizeNgramStaging(mode); err != nil {
+			t.Fatalf("%q: %v", mode, err)
+		}
+	}
+}
