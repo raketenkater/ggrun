@@ -1,0 +1,40 @@
+{
+ "objects": [
+  {
+   "package": {
+    "name": "@use-effect/did-update",
+    "version": "0.0.3",
+    "description": "React useEffect that is not called on initial mount, only on updates",
+    "links": {
+     "homepage": "https://gitlab.com/devallama/use-did-update-effect#readme",
+     "repository": "git+https://gitlab.com/devallama/use-did-update-effect.git",
+     "bugs": "https://gitlab.com/devallama/use-did-update-effect/issues",
+     "npm": "https://www.npmjs.com/package/@use-effect/did-update"
+    }
+   }
+  },
+  {
+   "package": {
+    "name": "orange5",
+    "version": "1.0.0",
+    "description": "React useEffect example",
+    "links": {
+     "npm": "https://www.npmjs.com/package/orange5"
+    }
+   }
+  },
+  {
+   "package": {
+    "name": "biome-you-might-not-need-an-effect",
+    "version": "1.2.0",
+    "description": "Biome linter plugin to detect React useEffect anti-patterns based on react.dev guidelines",
+    "links": {
+     "homepage": "https://github.com/wraithyy/biome-you-might-not-need-an-effect#readme",
+     "repository": "git+https://github.com/wraithyy/biome-you-might-not-need-an-effect.git",
+     "bugs": "https://github.com/wraithyy/biome-you-might-not-need-an-effect/issues",
+     "npm": "https://www.npmjs.com/package/biome-you-might-not-need-an-effect"
+    }
+   }
+  }
+ ]
+}

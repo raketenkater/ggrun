@@ -1,0 +1,22 @@
+{
+ "hits": [
+  {
+   "title": "Golang: Context isn’t for cancellation",
+   "url": "https://dave.cheney.net/2017/08/20/context-isnt-for-cancellation",
+   "objectID": "15131877",
+   "points": 1
+  },
+  {
+   "title": null,
+   "url": null,
+   "objectID": "47683012",
+   "points": null
+  },
+  {
+   "title": null,
+   "url": null,
+   "objectID": "19127080",
+   "points": null
+  }
+ ]
+}
