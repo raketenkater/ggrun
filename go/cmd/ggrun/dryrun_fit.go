@@ -15,3 +15,8 @@ func dryRunFitRefusal(strategy *placement.Strategy) string {
 	return "[dry-run] plan does not fit as estimated: " + placement.FormatKVOverflow(over) +
 		". Lower --ctx-size or use --kv-placement cpu."
 }
+
+// dryRunVerdictLine is not implemented yet.
+func dryRunVerdictLine(strategy *placement.Strategy, device func(int) string, overrideArgv bool) string {
+	return ""
+}

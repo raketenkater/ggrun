@@ -433,7 +433,10 @@ type planInputs struct {
 	// (vulkanRestrictionApplies): this host's PCI display inventory and a
 	// listing's output under a given GGML_VK_VISIBLE_DEVICES. Nil leaves
 	// today's order.
-	HostDisplays    func() []detect.PCIDisplay
+	HostDisplays func() []detect.PCIDisplay
+	// FitTool finds the backend's memory-oracle tool for the gated
+	// admission check (findFitParamsBin); nil uses findFitParamsBin.
+	FitTool         func(serverPath, modelArch string) string
 	ListVulkanUnder func(path, visible string) (string, error)
 	// ListUnderEnv is a listing under exactly the given environment: the HIP
 	// listing of an AMD selection (applyVendorSelection).

@@ -483,7 +483,10 @@ func goldenPlanInputs(t *testing.T, name string, model *placement.ModelProfile, 
 			t.Fatalf("%s: a CUDA fixture listed Vulkan devices", name)
 			return nil, nil
 		},
-		Note: func(planNote) {},
+		// The fixtures' backends are built with the memory-oracle tool beside
+		// them; a test of the gated refusal without it overrides this.
+		FitTool: func(serverPath, _ string) string { return filepath.Join(filepath.Dir(serverPath), "llama-fit-params") },
+		Note:    func(planNote) {},
 	}
 }
 
