@@ -15,3 +15,5 @@ func fileDevice(string) (uint64, error) { return 0, errNgramStagingUnsupported }
 func isFUSEPath(string) bool { return false }
 
 func diskFreeBytes(string) (int64, error) { return 0, errNgramStagingUnsupported }
+
+func tryLockFile(string) (func(), bool, error) { return nil, false, errNgramStagingUnsupported }

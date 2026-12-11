@@ -3,7 +3,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"syscall"
 )
 
@@ -36,4 +38,21 @@ func diskFreeBytes(dir string) (int64, error) {
 		return 0, fmt.Errorf("implausible free space on %s", dir)
 	}
 	return int64(free), nil
+}
+
+// tryLockFile takes an exclusive flock on path without waiting; busy means
+// another open file (another launch) holds it.
+func tryLockFile(path string) (unlock func(), busy bool, err error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, true, nil
+		}
+		return nil, false, err
+	}
+	return func() { f.Close() }, false, nil
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -91,6 +92,15 @@ func (f *ngramFixture) plan(t *testing.T, mode string) *ngramStagePlan {
 	return plan
 }
 
+// staged is the table shard's path in the stage directory.
+func (f *ngramFixture) staged() string {
+	plan, err := planNgramStaging(config.NgramStagingAlways, f.root, f.shards[0], nil, f.env())
+	if err != nil {
+		panic(err)
+	}
+	return filepath.Join(plan.Dir, "M-00003-of-00003.gguf")
+}
+
 func actionOf(plan *ngramStagePlan, i int) string { return plan.Shards[i].Action }
 
 func TestNgramStagingFreshCopyBuildsTheStageDirectory(t *testing.T) {
@@ -102,7 +112,10 @@ func TestNgramStagingFreshCopyBuildsTheStageDirectory(t *testing.T) {
 	if _, err := os.Stat(f.root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("planning wrote the stage root: %v", err)
 	}
-	dir := filepath.Join(f.root, "M")
+	dir := plan.Dir
+	if filepath.Dir(dir) != f.root || !strings.HasPrefix(filepath.Base(dir), "M-") || len(filepath.Base(dir)) != len("M-")+8 {
+		t.Fatalf("stage dir %q is not <root>/<model>-<source hash>", dir)
+	}
 	if plan.Entry != filepath.Join(dir, "M-00001-of-00003.gguf") || plan.CopyBytes != int64(len("the lookup table bytes")) {
 		t.Fatalf("entry %q copy %d", plan.Entry, plan.CopyBytes)
 	}
@@ -140,7 +153,7 @@ func TestNgramStagingReusesAValidMarker(t *testing.T) {
 	if err := applyNgramStaging(f.plan(t, config.NgramStagingAlways), f.env()); err != nil {
 		t.Fatal(err)
 	}
-	copied := filepath.Join(f.root, "M", "M-00003-of-00003.gguf")
+	copied := f.staged()
 	before, _ := os.Stat(copied)
 	plan := f.plan(t, config.NgramStagingAlways)
 	if actionOf(plan, 2) != ngramActionReuse || plan.CopyBytes != 0 || plan.Entry == "" {
@@ -184,7 +197,7 @@ func TestNgramStagingRecopiesAStaleSource(t *testing.T) {
 				t.Fatal(err)
 			}
 			want, _ := os.ReadFile(f.shards[2])
-			got, _ := os.ReadFile(filepath.Join(f.root, "M", "M-00003-of-00003.gguf"))
+			got, _ := os.ReadFile(f.staged())
 			if !bytes.Equal(got, want) {
 				t.Fatalf("staged %q, source %q", got, want)
 			}
@@ -315,12 +328,12 @@ func TestNgramStagingOffLeavesTheArgvUnchanged(t *testing.T) {
 	caps := &detect.Capabilities{}
 	model := &placement.ModelProfile{}
 	plain := buildLaunchServerArgs(req, cfg, be, caps, model, strategy())
-	req.StagedModelPath = "/stage/M/M-00001-of-00003.gguf"
+	req.stagedModelPath = "/stage/M/M-00001-of-00003.gguf"
 	staged2 := buildLaunchServerArgs(req, cfg, be, caps, model, strategy())
-	if modelArg(plain) != req.ModelPath || modelArg(staged2) != req.StagedModelPath {
+	if modelArg(plain) != req.ModelPath || modelArg(staged2) != req.stagedModelPath {
 		t.Fatalf("-m: %q / %q", modelArg(plain), modelArg(staged2))
 	}
-	if strings.Replace(formatCommand(staged2), req.StagedModelPath, req.ModelPath, 1) != formatCommand(plain) {
+	if strings.Replace(formatCommand(staged2), req.stagedModelPath, req.ModelPath, 1) != formatCommand(plain) {
 		t.Fatalf("staging changed more than -m:\n%s\n%s", formatCommand(plain), formatCommand(staged2))
 	}
 }
@@ -332,4 +345,121 @@ func modelArg(argv []string) string {
 		}
 	}
 	return ""
+}
+
+func TestNgramStagingDirKeepsSameNamedModelsApart(t *testing.T) {
+	a, b := newNgramFixture(t), newNgramFixture(t)
+	b.root = a.root
+	if filepath.Dir(a.staged()) == filepath.Dir(b.staged()) {
+		t.Fatal("two models of one name in different directories share a stage directory")
+	}
+}
+
+// The source-size half of the marker check, on its own: a marker whose
+// staged size matches but whose recorded source size does not is stale.
+func TestNgramStagingMarkerChecksTheSourceSize(t *testing.T) {
+	f := newNgramFixture(t)
+	if err := applyNgramStaging(f.plan(t, config.NgramStagingAlways), f.env()); err != nil {
+		t.Fatal(err)
+	}
+	markerPath := f.staged() + ngramStageMarkerSuffix
+	data, err := os.ReadFile(markerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m ngramMarker
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	m.SourceSize++
+	data, _ = json.Marshal(m)
+	if err := os.WriteFile(markerPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if plan := f.plan(t, config.NgramStagingAlways); actionOf(plan, 2) != ngramActionCopy {
+		t.Fatalf("a marker with another source size was reused: %+v", plan.Shards[2])
+	}
+}
+
+// A copy that fails leaves neither a marker (the old one is removed first)
+// nor a temporary file, so the next launch copies again.
+func TestNgramStagingFailedCopyLeavesNoValidMarker(t *testing.T) {
+	f := newNgramFixture(t)
+	if err := applyNgramStaging(f.plan(t, config.NgramStagingAlways), f.env()); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(f.shards[2], later, later); err != nil {
+		t.Fatal(err)
+	}
+	plan := f.plan(t, config.NgramStagingAlways)
+	if actionOf(plan, 2) != ngramActionCopy {
+		t.Fatalf("stale copy not planned: %+v", plan.Shards[2])
+	}
+	// The source changes again between the plan and the copy.
+	if err := os.WriteFile(f.shards[2], []byte("rewritten during the launch"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyNgramStaging(plan, f.env()); err == nil || !strings.Contains(err.Error(), "source changed") {
+		t.Fatalf("copy of a changed source: %v", err)
+	}
+	if _, err := os.Stat(f.staged() + ngramStageMarkerSuffix); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the old marker survived a failed re-copy: %v", err)
+	}
+	if ngramMarkerValid(plan.Dir, plan.Shards[2]) {
+		t.Fatal("a failed copy left a valid marker")
+	}
+	if left, _ := filepath.Glob(filepath.Join(plan.Dir, "*.partial-*")); len(left) != 0 {
+		t.Fatalf("temporary files left: %v", left)
+	}
+	if again := f.plan(t, config.NgramStagingAlways); actionOf(again, 2) != ngramActionCopy {
+		t.Fatalf("after a failed copy: %+v", again.Shards[2])
+	}
+}
+
+// Two launches staging the same model at once: one copies, the other waits
+// for the lock and reuses the copy; the target is byte-correct.
+func TestNgramStagingConcurrentLaunchesShareOneCopy(t *testing.T) {
+	f := newNgramFixture(t)
+	big := bytes.Repeat([]byte("0123456789abcdef"), 1<<18) // 4 MiB
+	if err := os.WriteFile(f.shards[2], big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := f.plan(t, config.NgramStagingAlways)
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() { errs <- applyNgramStaging(plan, f.env()) }()
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(f.staged())
+	if err != nil || !bytes.Equal(got, big) {
+		t.Fatalf("staged copy is not byte-correct (%d of %d bytes): %v", len(got), len(big), err)
+	}
+	if again := f.plan(t, config.NgramStagingAlways); actionOf(again, 2) != ngramActionReuse {
+		t.Fatalf("after concurrent staging: %+v", again.Shards[2])
+	}
+	if left, _ := filepath.Glob(filepath.Join(plan.Dir, "*.partial-*")); len(left) != 0 {
+		t.Fatalf("temporary files left: %v", left)
+	}
+}
+
+func TestNgramStagingLockIsExclusive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ngramStageLockName)
+	unlock, busy, err := tryLockFile(path)
+	if err != nil || busy {
+		t.Fatalf("first lock: busy %v err %v", busy, err)
+	}
+	if _, busy, err := tryLockFile(path); err != nil || !busy {
+		t.Fatalf("second lock while held: busy %v err %v", busy, err)
+	}
+	unlock()
+	unlock2, busy, err := tryLockFile(path)
+	if err != nil || busy {
+		t.Fatalf("lock after release: busy %v err %v", busy, err)
+	}
+	unlock2()
 }

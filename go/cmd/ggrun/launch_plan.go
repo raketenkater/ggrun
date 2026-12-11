@@ -102,7 +102,7 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	if stageErr != nil {
 		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", stageErr), Err: stageErr}
 	}
-	req.StagedModelPath = staged
+	req.stagedModelPath = staged
 	if !fromInventory {
 		// The launch's hold credit (cmdLaunch), so the dry run plans what a launch would.
 		req.cacheHold = applyCacheHoldCredit(caps, cfg.CacheDir, req.ModelPath, cfg.ModelDir, procStartTime)

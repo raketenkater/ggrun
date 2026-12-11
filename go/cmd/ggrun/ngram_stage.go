@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,7 +40,11 @@ import (
 
 const (
 	ngramStageMarkerSuffix = ".ggrun-staged.json"
-	ngramStagePartial      = ".partial"
+	ngramStagePartial      = ".partial-*"
+	ngramStageLockName     = ".ggrun-stage.lock"
+	// ngramStageLockWait bounds the wait for another launch that is staging
+	// into the same directory.
+	ngramStageLockWait = 30 * time.Minute
 	// ngramStageReserve stays free on the stage disk after a copy.
 	ngramStageReserve = int64(1 << 30)
 	// The auto probe: this many 4 KiB reads at random offsets; a median
@@ -157,8 +163,13 @@ func planNgramStaging(mode, root, modelPath string, sparse []placement.SparseLoo
 	if abs, err := filepath.Abs(root); err == nil {
 		plan.Root = abs
 	}
-	match := shardPartsPrefix(filepath.Base(files[0]))
-	plan.Dir = filepath.Join(plan.Root, match)
+	// The source directory's hash keeps two models of one name apart.
+	srcDir, err := filepath.Abs(filepath.Dir(files[0]))
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256([]byte(srcDir))
+	plan.Dir = filepath.Join(plan.Root, shardPartsPrefix(filepath.Base(files[0]))+"-"+hex.EncodeToString(sum[:4]))
 	sparseByShard := map[string]map[int64]bool{}
 	for _, r := range sparse {
 		if sparseByShard[r.Shard] == nil {
@@ -415,7 +426,9 @@ func (p *ngramStagePlan) lines(dryRun bool) []string {
 }
 
 // applyNgramStaging makes the plan's stage directory: copies, links and
-// markers. It removes only what it replaces in that directory.
+// markers. It removes only what it replaces in that directory. One launch at
+// a time stages into a directory (a lock file in it); a launch that waited
+// reuses what the other one copied.
 func applyNgramStaging(plan *ngramStagePlan, env ngramStageEnv) error {
 	if plan == nil || plan.Entry == "" {
 		return nil
@@ -423,10 +436,18 @@ func applyNgramStaging(plan *ngramStagePlan, env ngramStageEnv) error {
 	if err := os.MkdirAll(plan.Dir, 0o755); err != nil {
 		return err
 	}
+	unlock, err := lockStageDir(plan.Dir, env.Progress)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for _, s := range plan.Shards {
 		target := filepath.Join(plan.Dir, s.Name)
 		switch s.Action {
 		case ngramActionCopy:
+			if ngramMarkerValid(plan.Dir, s) {
+				continue // staged by the launch this one waited for
+			}
 			if err := copyStagedShard(s, target, env); err != nil {
 				return err
 			}
@@ -437,6 +458,28 @@ func applyNgramStaging(plan *ngramStagePlan, env ngramStageEnv) error {
 		}
 	}
 	return nil
+}
+
+// lockStageDir takes the directory's staging lock, waiting at most
+// ngramStageLockWait for another launch to release it.
+func lockStageDir(dir string, progress io.Writer) (func(), error) {
+	path := filepath.Join(dir, ngramStageLockName)
+	deadline := time.Now().Add(ngramStageLockWait)
+	announced := false
+	for {
+		unlock, busy, err := tryLockFile(path)
+		if err != nil || !busy {
+			return unlock, err
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("another launch has been staging into %s for over %s; remove nothing, retry when it is done", dir, ngramStageLockWait)
+		}
+		if !announced && progress != nil {
+			fmt.Fprintf(progress, "[ngram-stage] waiting for another launch that is staging into %s\n", dir)
+			announced = true
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 }
 
 func linkStagedShard(source, target string) error {
@@ -463,19 +506,30 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 }
 
 // copyStagedShard copies one table shard: the old marker goes first, the
-// bytes go to a .partial file (fsynced, size-checked, given the source's
+// bytes go to a new temporary file (fsynced, size-checked, given the source's
 // mtime) that is renamed over the target, and the marker is written last. A
-// copy that stops making progress for env.Timeout fails.
-func copyStagedShard(s ngramStageShard, target string, env ngramStageEnv) error {
+// failed copy removes its temporary file and leaves no marker. A copy that
+// stops making progress for env.Timeout fails.
+func copyStagedShard(s ngramStageShard, target string, env ngramStageEnv) (err error) {
 	marker := target + ngramStageMarkerSuffix
 	if err := os.Remove(marker); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	partial := target + ngramStagePartial
-	out, err := os.OpenFile(partial, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	out, err := os.CreateTemp(filepath.Dir(target), filepath.Base(target)+ngramStagePartial)
 	if err != nil {
 		return err
 	}
+	partial := out.Name()
+	if err := out.Chmod(0o644); err != nil { // CreateTemp makes 0600
+		out.Close()
+		_ = os.Remove(partial)
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(partial)
+		}
+	}()
 	pw := &progressWriter{w: out}
 	done := make(chan error, 1)
 	go func() {
@@ -527,8 +581,8 @@ func copyStagedShard(s ngramStageShard, target string, env ngramStageEnv) error 
 			if n != last {
 				last, lastChange = n, now
 			} else if env.Timeout > 0 && now.Sub(lastChange) >= env.Timeout {
-				return fmt.Errorf("staging %s: no progress for %s at %s of %s; the source may hang (the partial copy stays in %s)",
-					s.Name, env.Timeout, cacheSize(n), cacheSize(s.Size), partial)
+				return fmt.Errorf("staging %s: no progress for %s at %s of %s; the source may hang",
+					s.Name, env.Timeout, cacheSize(n), cacheSize(s.Size))
 			}
 			if env.Progress != nil && now.Sub(lastReport) >= 10*time.Second {
 				fmt.Fprintf(env.Progress, "[ngram-stage]   %s / %s copied\n", cacheSize(n), cacheSize(s.Size))

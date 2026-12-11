@@ -931,10 +931,12 @@ type launchRequest struct {
 	// generic "no llama-server binary found". Set when FAIL-CLOSED auto
 	// selection rejects every candidate for a model architecture.
 	BackendUnavailableReason string
-	// StagedModelPath is the server's -m when lookup-table staging serves the
+	// stagedModelPath is the server's -m when lookup-table staging serves the
 	// model from its stage directory (ngram_stage.go); "" means ModelPath.
 	// Everything else (companions, identity, records) keeps using ModelPath.
-	StagedModelPath string
+	// Derived at launch, not parsed from flags: unexported, so request
+	// snapshots (the launch-flag golden) do not carry it.
+	stagedModelPath string
 }
 
 const (
@@ -3506,8 +3508,8 @@ func buildLaunchServerArgs(req *launchRequest, cfg *config.Config, be *backendIn
 	// The mixed mode's placement flags replace -ts, -ot and -sm here, so the
 	// server and the memory oracle (fitPreflightArgs) get the same argv.
 	serverModel := req.ModelPath
-	if req.StagedModelPath != "" {
-		serverModel = req.StagedModelPath
+	if req.stagedModelPath != "" {
+		serverModel = req.stagedModelPath
 	}
 	serverArgs := append([]string{be.Path}, mixedArgsStrategy(req, strategy).Args(serverModel, req.Port)...)
 	serverArgs = append(serverArgs, hy3CompatibilityArgs(req.ExtraArgs, model, be)...)
@@ -7292,7 +7294,7 @@ func cmdLaunch(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", stageErr)
 		os.Exit(1)
 	}
-	req.StagedModelPath = staged
+	req.stagedModelPath = staged
 	// Freeze the user's requested serving policy before backend compatibility,
 	// placement recovery, or the support controller adjusts generated knobs.
 	// Those adjusted argv are candidates within this family, not new families.
