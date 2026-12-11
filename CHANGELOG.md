@@ -4,6 +4,7 @@
 
 ### Added
 
+- After the server is ready, the launch prints the main compute graph's node and split counts from the backend log.
 - Local reviewed lazy-loader contracts: `sparse-loaders.json` in the config directory lets a private backend build keep sparse lookup tables (DeepSeek-V4.1 Engram) file-backed, matched by the sha256 of its server binary and every library beside it; a malformed file refuses the launch.
 - Claude Code launches check that DuckDuckGo's search host answers before wiring the search MCP and say so when it does not; `--no-claude-search` or `GGRUN_CLAUDE_SEARCH=off` opts out.
 - Built-in key-free web search for Claude Code mode: the ggrun binary serves the search MCP itself (`search`, `fetch_content`), asking SearXNG, then DuckDuckGo, then keyless APIs (Stack Overflow, Wikipedia, GitHub, npm, crates.io, pkg.go.dev, Hacker News, arXiv); `uvx` is no longer needed. `SEARCH_BACKEND` and `SEARCH_SEARXNG_URL` configure it, and the launch check now needs real results from a real query.

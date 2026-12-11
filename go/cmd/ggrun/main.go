@@ -6093,6 +6093,32 @@ var modelLoadedLogMarkers = []string{
 	"health check ok",
 }
 
+// mainGraphSplits reads the main model's compute graph size from the server
+// log: the first "sched_reserve: graph: nodes = N, splits = M" line. A draft
+// model reserves its own graph later in the log, so only the first counts.
+func mainGraphSplits(logData string) (nodes, splits int, ok bool) {
+	m := schedGraphRE.FindStringSubmatch(logData)
+	if m == nil {
+		return 0, 0, false
+	}
+	nodes, _ = strconv.Atoi(m[1])
+	splits, _ = strconv.Atoi(m[2])
+	return nodes, splits, true
+}
+
+// printMainGraphSplits prints the serving process's main graph once; nothing
+// when its log has no such line.
+func printMainGraphSplits(p *server.Process) {
+	if p == nil || p.LogBuf == nil {
+		return
+	}
+	if nodes, splits, ok := mainGraphSplits(p.LogBuf.String()); ok {
+		fmt.Printf("[launch] compute graph: %d nodes, %d splits\n", nodes, splits)
+	}
+}
+
+var schedGraphRE = regexp.MustCompile(`sched_reserve: graph: nodes = (\d+), splits = (\d+)`)
+
 // runtimeGrowthWindowStart returns the line index after which an allocation
 // failure counts as runtime graph growth, and whether such a point exists.
 //
@@ -7682,6 +7708,7 @@ func cmdLaunch(args []string) {
 		printLearnedReserves("optimize", cfg.CacheDir, caps)
 		printBackendBuild("optimize", be)
 	}
+	printMainGraphSplits(p)
 	req.CalibrationPending = pendingCalibration != nil
 	if p != nil && p.Cmd != nil && p.Cmd.Process != nil {
 		recordMixedServer(req, cfg.CacheDir, p.Cmd.Process.Pid, mixedBaseline)
@@ -8134,6 +8161,7 @@ func cmdLaunch(args []string) {
 		}
 		resizeScopeToMeasuredFootprint(req, runtimeCaps, newStrategy, newP)
 		p, strategy, serverArgs = newP, newStrategy, newArgs
+		printMainGraphSplits(p)
 		if p != nil && p.Cmd != nil && p.Cmd.Process != nil {
 			recordMixedServer(req, cfg.CacheDir, p.Cmd.Process.Pid, mixedBaseline)
 		}

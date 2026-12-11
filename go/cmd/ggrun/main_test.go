@@ -4692,3 +4692,23 @@ func TestWithdrawnSWAFullReturnsForBackendWithoutCheckpoints(t *testing.T) {
 		t.Fatalf("a backend without checkpoints must get the window cache back: %v", req.ExtraArgs)
 	}
 }
+
+func TestMainGraphSplits(t *testing.T) {
+	const main = "0.25.482.404 I sched_reserve: graph: nodes = 8446, splits = 74, input objects = 6, input tensors = 20\n"
+	const draft = "0.27.089.067 I sched_reserve: graph: nodes = 178, splits = 2, input objects = 5, input tensors = 14\n"
+	for _, tc := range []struct {
+		name          string
+		log           string
+		nodes, splits int
+		ok            bool
+	}{
+		{"main only", "loading\n" + main + "serving\n", 8446, 74, true},
+		{"main then draft takes the first", main + draft, 8446, 74, true},
+		{"absent", "loading\nsched_reserve: CUDA0 compute buffer size = 10 MiB\n", 0, 0, false},
+	} {
+		nodes, splits, ok := mainGraphSplits(tc.log)
+		if nodes != tc.nodes || splits != tc.splits || ok != tc.ok {
+			t.Errorf("%s: got (%d, %d, %v), want (%d, %d, %v)", tc.name, nodes, splits, ok, tc.nodes, tc.splits, tc.ok)
+		}
+	}
+}
