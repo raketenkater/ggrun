@@ -202,9 +202,6 @@ func New(opts Options) *Engine {
 	}
 }
 
-// Backend returns the configured backend.
-func (e *Engine) Backend() string { return e.opts.Backend }
-
 // UserAgent is the User-Agent sent with every request.
 func (e *Engine) UserAgent() string { return e.ua }
 
