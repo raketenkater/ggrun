@@ -13,7 +13,7 @@ import (
 func vulkanLabel(gpu int) string { return "Vulkan" + string(rune('0'+gpu)) }
 
 // verdictStrategy is a three-card plan whose known parts fit and whose compute
-// buffers are unmeasured on every card: the Qwen3.8 mixed-mode rows.
+// buffers are unmeasured on every card, shaped like a mixed-mode Vulkan plan.
 func verdictStrategy() *placement.Strategy {
 	return &placement.Strategy{
 		Residency: placement.ResidencyTight, ContextSize: 262144, BatchSize: 2048, UBatchSize: 2048, Parallel: 1,

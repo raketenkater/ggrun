@@ -221,7 +221,10 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	// The launch's gated admission refuses some argvs before its memory
 	// oracle runs (preflightPlacement); the dry run refuses the same ones.
 	// It reads this host's PCI inventory, so never for an inventory plan.
-	if !fromInventory && nonCUDAAdmissionApplies(be, caps, in.HostDisplays) {
+	// The launch decides on its runtime view of the cards (the --gpus
+	// subset); so does this check.
+	runtimeCaps, _ := runtimeGPUCapabilities(caps, req)
+	if !fromInventory && nonCUDAAdmissionApplies(be, runtimeCaps, in.HostDisplays) {
 		fitTool := in.FitTool
 		if fitTool == nil {
 			fitTool = findFitParamsBin
