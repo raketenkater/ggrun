@@ -1242,8 +1242,13 @@ func backendSpecCandidateValidator(be *backendInfo, modelArch string) func(strin
 // to the ordinary model/context flags understood by llama-fit-params. Running
 // the no-allocation oracle once for the target and once for the companion gives
 // us backend-measured model/KV/graph bytes for both without loading either.
+//
+// A head-only MTP companion gets no oracle run: the oracle loads without
+// load_mtp and cannot load a file that holds only NextN blocks, and the run
+// would open every device for nothing. headOnlyMTPPreflightReservation prices
+// it from GGUF instead.
 func draftPreflightServerArgs(strategy *placement.Strategy) []string {
-	if strategy == nil || strategy.Draft == nil || strategy.Draft.Path == "" {
+	if strategy == nil || strategy.Draft == nil || strategy.Draft.Path == "" || isHeadOnlyMTPCompanion(strategy) {
 		return nil
 	}
 	draft := strategy.Draft
@@ -1317,6 +1322,58 @@ func mergePreflightDevices(groups ...[]preflightDevice) []preflightDevice {
 
 func hasExternalSpecCompanion(strategy *placement.Strategy) bool {
 	return strategy != nil && strategy.Draft != nil && strategy.Draft.Type != placement.DraftNone && strategy.Draft.Path != ""
+}
+
+func isHeadOnlyMTPCompanion(strategy *placement.Strategy) bool {
+	return hasExternalSpecCompanion(strategy) && strategy.Draft.Type == placement.DraftMTP && strategy.Draft.HeadOnlyMTP != nil
+}
+
+// headOnlyMTPDraftDevice is the oracle row name of a head-only companion's
+// --device-draft, as draftPreflightServerArgs would select it.
+func headOnlyMTPDraftDevice(strategy *placement.Strategy) string {
+	return draftDeviceForPreflight(strategy.BackendTag, strategy.Draft.DraftGPU)
+}
+
+// headOnlyMTPPreflightReservation charges a head-only MTP companion without
+// an oracle run (placement.HeadOnlyMTPDraftReservation): its weights, NextN
+// KV and h_nextn on the draft device, plus a graph reserve there of the
+// largest target compute row (at least 1 GiB), the embedded-MTP rule's
+// reserve: the MTP graph is one block and the output head at the target's
+// ubatch, with fewer outputs (common/speculative.cpp sets n_outputs_max to
+// n_parallel). The recurrent rollback snapshots go on every target device
+// that holds memory, since which of them hold the recurrent layers is not
+// proven here.
+func headOnlyMTPPreflightReservation(adm *admissionRows, model *placement.ModelProfile, strategy *placement.Strategy, target []preflightDevice) ([]preflightDevice, error) {
+	if !isHeadOnlyMTPCompanion(strategy) {
+		return nil, nil
+	}
+	r, err := placement.HeadOnlyMTPDraftReservation(model, strategy)
+	if err != nil {
+		return nil, err
+	}
+	const computeFloorMB = 1024
+	computeMB := computeFloorMB
+	for _, d := range target {
+		computeMB = max(computeMB, d.ComputeMB)
+	}
+	draftDev := headOnlyMTPDraftDevice(strategy)
+	if _, ok := adm.index(draftDev); !ok {
+		return nil, fmt.Errorf("the draft device %s is not a device this launch admits", draftDev)
+	}
+	rows := []preflightDevice{{Name: draftDev, ModelMB: r.WeightsMB, ContextMB: r.ContextMB, ComputeMB: computeMB, UnaccountedMB: r.HNextnMB}}
+	var rsRows []string
+	if r.RSSnapshotMB > 0 {
+		for _, d := range target {
+			if _, ok := adm.index(d.Name); !ok || d.TotalMB() == 0 {
+				continue
+			}
+			rows = append(rows, preflightDevice{Name: d.Name, UnaccountedMB: r.RSSnapshotMB})
+			rsRows = append(rsRows, d.Name)
+		}
+	}
+	fmt.Fprintf(os.Stderr, "[launch] head-only MTP companion priced from GGUF, no oracle run: %s weights=%d kv=%d compute=%d h_nextn=%d MiB; rs=%d MiB on each of [%s]\n",
+		draftDev, r.WeightsMB, r.ContextMB, computeMB, r.HNextnMB, r.RSSnapshotMB, strings.Join(rsRows, " "))
+	return rows, nil
 }
 
 func isEmbeddedMainlineMTP(strategy *placement.Strategy) bool {
@@ -1619,6 +1676,11 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 				}
 				sels = append(sels, sel)
 			}
+			// A head-only MTP companion has no oracle run; its --device-draft
+			// is used all the same.
+			if !allocationProbe && isHeadOnlyMTPCompanion(strategy) {
+				sels = append(sels, oracleDevices{names: []string{headOnlyMTPDraftDevice(strategy)}})
+			}
 			rows.useSelected(sels...)
 		}
 		if rowsErr != nil {
@@ -1631,6 +1693,15 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 		reservation, reserveErr := embeddedMTPPreflightReservationRows(rows, model, strategy, targetDevs)
 		if reserveErr != nil {
 			fmt.Fprintf(os.Stderr, "[launch] embedded MTP memory cannot be proven; disabling speculation: %v\n", reserveErr)
+			outcome.CompanionRejected = true
+			return outcome
+		}
+		devs = mergePreflightDevices(devs, reservation)
+	}
+	if !allocationProbe && isHeadOnlyMTPCompanion(strategy) {
+		reservation, reserveErr := headOnlyMTPPreflightReservation(rows, model, strategy, targetDevs)
+		if reserveErr != nil {
+			fmt.Fprintf(os.Stderr, "[launch] head-only MTP companion memory cannot be proven; disabling speculation: %v\n", reserveErr)
 			outcome.CompanionRejected = true
 			return outcome
 		}
@@ -1695,10 +1766,14 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 		return outcome
 	}
 	dev, deficit, summary := preflightWorstDeficitRows(rows, devs, caps.GPUs, overheadByGPU, runtimeGrowthByGPU)
-	if isEmbeddedMainlineMTP(strategy) && deficit > 0 {
+	if (isEmbeddedMainlineMTP(strategy) || (!allocationProbe && isHeadOnlyMTPCompanion(strategy))) && deficit > 0 {
 		_, targetDeficit, _ := preflightWorstDeficitRows(rows, targetDevs, caps.GPUs, overheadByGPU, runtimeGrowthByGPU)
 		if targetDeficit == 0 {
-			fmt.Fprintf(os.Stderr, "[launch] embedded MTP reservation does not fit (%s); disabling speculation and keeping the proven target placement\n", summary)
+			label := "embedded MTP"
+			if isHeadOnlyMTPCompanion(strategy) {
+				label = "head-only MTP companion"
+			}
+			fmt.Fprintf(os.Stderr, "[launch] %s reservation does not fit (%s); disabling speculation and keeping the proven target placement\n", label, summary)
 			outcome.CompanionRejected = true
 			return outcome
 		}

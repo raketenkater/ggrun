@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/raketenkater/ggrun/pkg/detect"
+	"github.com/raketenkater/ggrun/pkg/gguf"
 )
 
 // writeMTPCompanionGGUF writes an MTP companion with a real tensor table:
@@ -124,6 +125,9 @@ func TestExplicitMTPAcceptsHeadOnlyCompanionWithoutLoaderProbe(t *testing.T) {
 	if draft.Type != DraftMTP || draft.SpecType != "draft-mtp" || draft.Path != companion {
 		t.Fatalf("expected the head-only companion as draft-mtp, got %#v", draft)
 	}
+	if draft.HeadOnlyMTP == nil || draft.HeadOnlyMTP.NextNPredictLayers != 1 || draft.HeadOnlyMTP.WeightsBytes <= 0 {
+		t.Fatalf("the plan must carry the head's GGUF facts for admission, got %#v", draft.HeadOnlyMTP)
+	}
 }
 
 // A companion that carries trunk tensors is not head-only: the loader probe
@@ -176,5 +180,49 @@ func TestHeadOnlyMTPCompanionMustMatchTargetTrunk(t *testing.T) {
 		if draft.Type != DraftNone || calls != 0 {
 			t.Errorf("%s: a mismatched head-only companion must be rejected without the probe: calls=%d draft=%#v", name, calls, draft)
 		}
+	}
+}
+
+func TestMTPHeadOnlyKeysOnTensorTable(t *testing.T) {
+	dir := t.TempDir()
+	head, full := filepath.Join(dir, "a.gguf"), filepath.Join(dir, "b.gguf")
+	writeMTPCompanionGGUF(t, head, "qwen35", 5, 1, false)
+	writeMTPCompanionGGUF(t, full, "qwen35", 5, 1, true)
+	for path, want := range map[string]bool{head: true, full: false} {
+		info, err := gguf.Parse(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := MTPHeadOnly(info); got != want {
+			t.Errorf("%s: MTPHeadOnly = %v, want %v", filepath.Base(path), got, want)
+		}
+	}
+	if MTPHeadOnly(&gguf.Info{BlockCount: 5, NextNPredictLayers: 1}) {
+		t.Error("without a per-block tensor table the file cannot be proven head-only")
+	}
+	if MTPHeadOnly(&gguf.Info{BlockCount: 5, NextNPredictLayers: 0, NonExpertLayerBytes: []int64{0, 0, 0, 0, 1}}) {
+		t.Error("a file without NextN blocks is not an MTP head")
+	}
+}
+
+// The head-only charge reuses the embedded-MTP terms: NextN KV at the draft
+// cache type over the target's context, h_nextn over the plan's batch, the
+// rollback snapshots of the target's recurrent state.
+func TestHeadOnlyMTPDraftReservationTerms(t *testing.T) {
+	s := &Strategy{ContextSize: 32768, BatchSize: 8192, Parallel: 1, Draft: &DraftConfig{
+		Type: DraftMTP, KVTypeDraft: "q4_0", DraftMax: 2, CTXSizeDraft: 4096,
+		HeadOnlyMTP: &MTPHead{WeightsBytes: 3*1024*1024 + 1, NextNPredictLayers: 1, HeadCountKV: 2, KeyLength: 256, ValueLength: 256, EmbeddingLength: 2560},
+	}}
+	got, err := HeadOnlyMTPDraftReservation(&ModelProfile{ModelArch: "llama", NumLayers: 48}, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// q4_0 is 18 bytes per 32 elements: 1 layer x 32768 x 2 x 512 x 0.5625 B = 18 MiB.
+	want := HeadOnlyMTPDraft{WeightsMB: 4, ContextMB: 18, HNextnMB: 81}
+	if got != want {
+		t.Fatalf("terms: got %+v want %+v", got, want)
+	}
+	if _, err := HeadOnlyMTPDraftReservation(&ModelProfile{ModelArch: "x", RecurrentState: 1}, s); err == nil {
+		t.Fatal("recurrent state that cannot be sized must refuse, never charge zero")
 	}
 }

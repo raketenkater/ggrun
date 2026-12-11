@@ -75,11 +75,23 @@ func EmbeddedMTPExtraReservation(model *ModelProfile, s *Strategy) (EmbeddedMTPE
 		out.RSSnapshotMB = bytesToMiBCeil(perSlot * int64(nRS) * int64(slots))
 	}
 
-	// llama.cpp sizes h_nextn by n_embd_out, which is n_embd unless the GGUF
-	// sets a separate output width; ggrun reads only n_embd.
-	if model.EmbeddingLength <= 0 {
-		return out, fmt.Errorf("the GGUF reports no embedding length")
+	hNextn, err := hNextnMB(model.EmbeddingLength, s)
+	if err != nil {
+		return out, err
 	}
+	out.HNextnMB = hNextn
+	return out, nil
+}
+
+// hNextnMB is the f32 n_embd x (n_batch + n_seq_max) hand-off tensor an MTP
+// context keeps on its model's output device (src/llama-context.cpp,
+// h_nextn_dev_alloc). llama.cpp sizes it by n_embd_out, which is n_embd
+// unless the GGUF sets a separate output width; ggrun reads only n_embd.
+func hNextnMB(embd int, s *Strategy) (int, error) {
+	if embd <= 0 {
+		return 0, fmt.Errorf("the GGUF reports no embedding length")
+	}
+	slots := max(1, s.Parallel)
 	batch := s.BatchSize
 	if batch <= 0 {
 		batch = mainlineBatch
@@ -87,7 +99,81 @@ func EmbeddedMTPExtraReservation(model *ModelProfile, s *Strategy) (EmbeddedMTPE
 	if s.ContextSize > 0 && s.ContextSize < batch {
 		batch = s.ContextSize // llama.cpp caps n_batch at n_ctx for causal models
 	}
-	out.HNextnMB = bytesToMiBCeil(4 * int64(model.EmbeddingLength) * int64(batch+slots))
+	return bytesToMiBCeil(4 * int64(embd) * int64(batch+slots)), nil
+}
+
+// HeadOnlyMTPDraft is the device memory of a separate head-only MTP
+// companion (DraftConfig.HeadOnlyMTP), which the backend's no-allocation
+// oracle cannot load. MiB, rounded up. The graph term needs the target's
+// measured rows and is added by the caller.
+type HeadOnlyMTPDraft struct {
+	// WeightsMB is every tensor of the companion file, charged on the draft
+	// device. It includes token_embd, which llama.cpp keeps in host memory:
+	// an over-reserve, never an under-reserve.
+	WeightsMB int
+	// ContextMB is the KV of the NextN blocks at the draft cache type and the
+	// target's context: the MTP draft context holds as many cells as the
+	// target context (common/speculative.cpp, cparams.n_ctx =
+	// llama_n_ctx(ctx_tgt)) and only the MTP blocks' attention
+	// (src/llama-model.cpp, create_memory for LLAMA_CONTEXT_TYPE_MTP). It is
+	// EmbeddedMTPContextMB of the head.
+	ContextMB int
+	// HNextnMB is the h_nextn hand-off tensor, on the draft model's output
+	// device, which is the draft device.
+	HNextnMB int
+	// RSSnapshotMB is charged on each target device: the target context gets
+	// n_rs_seq = draft n_max extra recurrent-state rows per slot for any
+	// draft-mtp launch (common/common.cpp, cparams.n_rs_seq =
+	// need_n_rs_seq()); 0 for a target without recurrent state.
+	RSSnapshotMB int
+}
+
+// HeadOnlyMTPDraftReservation prices a head-only MTP companion from its GGUF
+// facts with the terms of the embedded-MTP rule (EmbeddedMTPContextMB,
+// EmbeddedMTPExtraReservation). A term it cannot derive is an error, never
+// a guessed zero.
+func HeadOnlyMTPDraftReservation(target *ModelProfile, s *Strategy) (HeadOnlyMTPDraft, error) {
+	var out HeadOnlyMTPDraft
+	if target == nil || s == nil || s.Draft == nil || s.Draft.HeadOnlyMTP == nil {
+		return out, fmt.Errorf("a head-only MTP reservation needs the target and the companion's GGUF facts")
+	}
+	head := s.Draft.HeadOnlyMTP
+	if head.WeightsBytes <= 0 {
+		return out, fmt.Errorf("the companion's tensor table has no bytes")
+	}
+	out.WeightsMB = bytesToMiBCeil(head.WeightsBytes)
+
+	ctx := max(s.ContextSize, s.Draft.CTXSizeDraft)
+	kvType := s.Draft.KVTypeDraft
+	if kvType == "" {
+		kvType = "f16" // llama.cpp's draft cache default
+	}
+	out.ContextMB = EmbeddedMTPContextMB(&ModelProfile{
+		NumLayers: head.NextNPredictLayers, NextNPredictLayers: head.NextNPredictLayers,
+		HeadCountKV: head.HeadCountKV, KeyLength: head.KeyLength, ValueLength: head.ValueLength,
+		KVLoraRank: head.KVLoraRank, RopeDim: head.RopeDim,
+	}, ctx, kvType)
+	if out.ContextMB <= 0 {
+		return out, fmt.Errorf("the NextN KV cannot be derived from the companion's GGUF metadata")
+	}
+
+	hNextn, err := hNextnMB(head.EmbeddingLength, s)
+	if err != nil {
+		return out, err
+	}
+	out.HNextnMB = hNextn
+
+	if hasSSMLayout(target) || target.RecurrentState != 0 {
+		perSlot := recurrentStateBytesPerSlot(target)
+		if perSlot <= 0 {
+			return out, fmt.Errorf("the recurrent state of %s cannot be sized from GGUF metadata", target.ModelArch)
+		}
+		nRS := s.Draft.DraftMax
+		if nRS <= 0 {
+			nRS = mainlineDraftNMax
+		}
+		out.RSSnapshotMB = bytesToMiBCeil(perSlot * int64(nRS) * int64(max(1, s.Parallel)))
+	}
 	return out, nil
 }
 

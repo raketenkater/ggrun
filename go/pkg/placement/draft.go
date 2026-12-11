@@ -82,6 +82,24 @@ type DraftConfig struct {
 	// VerifiedLaunchIdentity is copied from the exact performance profile and
 	// checked after all tune-cache/runtime flags have been applied.
 	VerifiedLaunchIdentity string `json:"-"`
+	// HeadOnlyMTP is set when Path is an MTP companion that holds only its
+	// NextN blocks (MTPHeadOnly). The backend's no-allocation loader cannot
+	// load such a file, so launch admission prices it from these GGUF facts
+	// (HeadOnlyMTPDraftReservation) instead of running the loader on it.
+	HeadOnlyMTP *MTPHead `json:"head_only_mtp,omitempty"`
+}
+
+// MTPHead is the GGUF metadata of a head-only MTP companion that admission
+// needs to price it.
+type MTPHead struct {
+	WeightsBytes       int64 `json:"weights_bytes"` // every tensor of the file
+	NextNPredictLayers int   `json:"nextn_predict_layers"`
+	HeadCountKV        int   `json:"hkv"`
+	KeyLength          int   `json:"kl"`
+	ValueLength        int   `json:"vl"`
+	KVLoraRank         int   `json:"kv_lora,omitempty"`
+	RopeDim            int   `json:"n_rot,omitempty"`
+	EmbeddingLength    int   `json:"embd"`
 }
 
 // ComputeDraft decides the speculative decoding strategy for a target model.
@@ -307,11 +325,97 @@ func configureValidatedSpecializedModel(cfg *DraftConfig, target *ModelProfile, 
 		fmt.Fprintf(os.Stderr, "[spec] rejecting %s companion %s: %v\n", strings.ToUpper(kind), filepath.Base(candidate), err)
 		return false
 	}
-	if err := validateSpecCandidateBackend(candidate, opts); err != nil {
-		fmt.Fprintf(os.Stderr, "[spec] rejecting %s companion %s: selected backend cannot load it: %v\n", strings.ToUpper(kind), filepath.Base(candidate), err)
+	headOnly, err := validateSpecCandidateLoad(candidate, draftInfo, target, opts, kind)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[spec] rejecting %s companion %s: %v\n", strings.ToUpper(kind), filepath.Base(candidate), err)
 		return false
 	}
-	return applyParsedDraftModel(cfg, target, caps, opts, candidate, draftInfo, draftType, specType)
+	if !applyParsedDraftModel(cfg, target, caps, opts, candidate, draftInfo, draftType, specType) {
+		return false
+	}
+	if headOnly {
+		cfg.HeadOnlyMTP = &MTPHead{
+			WeightsBytes:       draftInfo.ExpertBytes + draftInfo.NonExpertBytes,
+			NextNPredictLayers: draftInfo.NextNPredictLayers,
+			HeadCountKV:        draftInfo.HeadCountKV,
+			KeyLength:          draftInfo.KeyLength,
+			ValueLength:        draftInfo.ValueLength,
+			KVLoraRank:         draftInfo.KVLoraRank,
+			RopeDim:            draftInfo.NRot,
+			EmbeddingLength:    draftInfo.EmbeddingLength,
+		}
+		fmt.Fprintf(os.Stderr, "[spec] MTP companion %s holds only its %d NextN block(s) and no trunk block: accepted on GGUF metadata without the backend load probe, which cannot load a head-only file; admission charges it from GGUF: weights, NextN KV and graph and h_nextn on the draft device, recurrent rollback snapshots on the target devices\n",
+			filepath.Base(candidate), draftInfo.NextNPredictLayers)
+	}
+	return true
+}
+
+// validateSpecCandidateLoad is the load check for a companion that
+// validateSpecCandidate accepted. For an explicit MTP request a head-only
+// companion (MTPHead) is checked against the target from metadata and the
+// backend loader is not started: llama-fit-params has no --spec-type, loads
+// without load_mtp, and so skips the NextN blocks of a file that holds
+// nothing else (llama.cpp common/fit.cpp, src/llama-model.cpp). Auto keeps
+// requiring the loader, as before.
+func validateSpecCandidateLoad(path string, info *gguf.Info, target *ModelProfile, opts Options, kind string) (headOnly bool, err error) {
+	if kind == "mtp" && normalizeSpecMode(opts.SpecMode) != "auto" && MTPHeadOnly(info) {
+		if err := validateMTPHeadForTarget(info, target); err != nil {
+			return true, fmt.Errorf("head-only MTP companion does not fit the target: %w", err)
+		}
+		return true, nil
+	}
+	if err := validateSpecCandidateBackend(path, opts); err != nil {
+		return false, fmt.Errorf("selected backend cannot load it: %w", err)
+	}
+	return false, nil
+}
+
+// MTPHeadOnly reports whether a GGUF is an MTP companion that holds only its
+// NextN blocks: it declares NextN layers, and its tensor table has bytes in a
+// NextN block and in no trunk block (blocks below block_count minus the
+// NextN count). Without a per-block tensor table it cannot be proven.
+func MTPHeadOnly(info *gguf.Info) bool {
+	if info == nil || info.NextNPredictLayers <= 0 || info.BlockCount <= info.NextNPredictLayers {
+		return false
+	}
+	n := info.BlockCount
+	if len(info.NonExpertLayerBytes) < n {
+		return false
+	}
+	blockBytes := func(il int) int64 {
+		return layerByteValue(info.NonExpertLayerBytes, il) + layerByteValue(info.ExpertLayerBytes, il) +
+			layerByteValue(info.ExpertAuxLayerBytes, il) + layerByteValue(info.SparseLookupLayerBytes, il) +
+			layerByteValue(info.RoutedExpertLayerBytes, il) + layerByteValue(info.ShexpLayerBytes, il)
+	}
+	trunk := n - info.NextNPredictLayers
+	for il := 0; il < trunk; il++ {
+		if blockBytes(il) != 0 {
+			return false
+		}
+	}
+	var head int64
+	for il := trunk; il < n; il++ {
+		head += blockBytes(il)
+	}
+	return head > 0
+}
+
+// validateMTPHeadForTarget checks a head-only companion against the target
+// from metadata alone: llama-server loads it as its own model and feeds it
+// the target's hidden state, so the architecture must be the target's and
+// its NextN blocks must follow the target's trunk.
+func validateMTPHeadForTarget(info *gguf.Info, target *ModelProfile) error {
+	if target == nil {
+		return fmt.Errorf("no target")
+	}
+	if !strings.EqualFold(strings.TrimSpace(info.Architecture), strings.TrimSpace(target.ModelArch)) {
+		return fmt.Errorf("architecture %s, target %s", info.Architecture, target.ModelArch)
+	}
+	trunk := target.NumLayers - target.NextNPredictLayers
+	if trunk <= 0 || info.BlockCount-info.NextNPredictLayers != trunk {
+		return fmt.Errorf("its NextN blocks start at block %d, the target's trunk has %d blocks", info.BlockCount-info.NextNPredictLayers, trunk)
+	}
+	return nil
 }
 
 func validateSpecCandidateBackend(path string, opts Options) error {
@@ -690,11 +794,12 @@ func findSpecializedCandidate(target *ModelProfile, modelDir string, opts Option
 			fmt.Fprintf(os.Stderr, "[spec] rejecting pinned companion %s: %v\n", filepath.Base(path), err)
 			continue
 		}
-		if _, err := validateSpecCandidate(path, target, opts.BackendTag, kind); err != nil {
+		info, err := validateSpecCandidate(path, target, opts.BackendTag, kind)
+		if err != nil {
 			continue
 		}
-		if err := validateSpecCandidateBackend(path, opts); err != nil {
-			fmt.Fprintf(os.Stderr, "[spec] rejecting local %s companion %s: selected backend cannot load it: %v\n", strings.ToUpper(kind), filepath.Base(path), err)
+		if _, err := validateSpecCandidateLoad(path, info, target, opts, kind); err != nil {
+			fmt.Fprintf(os.Stderr, "[spec] rejecting local %s companion %s: %v\n", strings.ToUpper(kind), filepath.Base(path), err)
 			continue
 		}
 		matches = append(matches, candidate{path: path, size: fi.Size(), rank: draftCandidateRankForTarget(path, kind, target)})
@@ -1030,9 +1135,11 @@ func downloadSpecCandidate(target *ModelProfile, modelDir string, opts Options, 
 			dest := filepath.Join(modelDir, "draft-"+safeBasename+"-"+safeRemote)
 			if _, err := os.Stat(dest); err == nil {
 				if verifyErr := verifyKnownSpecArtifact(dest, repo, remotePath); verifyErr == nil {
-					if _, err := validateSpecCandidate(dest, target, opts.BackendTag, kind); err == nil && validateSpecCandidateBackend(dest, opts) == nil {
-						fmt.Fprintf(os.Stderr, "[spec] Found compatible draft model: %s\n", dest)
-						return dest, nil
+					if info, err := validateSpecCandidate(dest, target, opts.BackendTag, kind); err == nil {
+						if _, err := validateSpecCandidateLoad(dest, info, target, opts, kind); err == nil {
+							fmt.Fprintf(os.Stderr, "[spec] Found compatible draft model: %s\n", dest)
+							return dest, nil
+						}
 					}
 				} else {
 					fmt.Fprintf(os.Stderr, "[spec] pinned artifact verification failed for %s: %v\n", dest, verifyErr)
@@ -1065,7 +1172,8 @@ func downloadSpecCandidate(target *ModelProfile, modelDir string, opts Options, 
 				os.Remove(tmpDest)
 				continue
 			}
-			if _, err := validateSpecCandidate(tmpDest, target, opts.BackendTag, kind); err != nil {
+			tmpInfo, err := validateSpecCandidate(tmpDest, target, opts.BackendTag, kind)
+			if err != nil {
 				fmt.Fprintf(os.Stderr, "[spec] Downloaded draft does not match: %v, removing\n", err)
 				os.Remove(tmpDest)
 				if draftValidationRepoWideMismatch(err) {
@@ -1073,8 +1181,8 @@ func downloadSpecCandidate(target *ModelProfile, modelDir string, opts Options, 
 				}
 				continue
 			}
-			if err := validateSpecCandidateBackend(tmpDest, opts); err != nil {
-				fmt.Fprintf(os.Stderr, "[spec] Downloaded draft is unsupported by the selected backend: %v, removing\n", err)
+			if _, err := validateSpecCandidateLoad(tmpDest, tmpInfo, target, opts, kind); err != nil {
+				fmt.Fprintf(os.Stderr, "[spec] Downloaded draft is unsupported: %v, removing\n", err)
 				os.Remove(tmpDest)
 				continue
 			}
