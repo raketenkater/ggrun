@@ -14,7 +14,7 @@ const argvTestMiB = int64(1 << 20)
 // experts, 50 MiB shared expert and 10 MiB router; 200 MiB host embeddings
 // and a 300 MiB output head.
 func argvLinesModel() *placement.ModelProfile {
-	m := &placement.ModelProfile{Path: "/models/m.gguf", NumLayers: 4, IsMoE: true, HiddenSize: 1024, ContextSize: 8192}
+	m := &placement.ModelProfile{Path: "/models/m.gguf", NumLayers: 4, IsMoE: true, HiddenSize: 65536, ContextSize: 8192}
 	for range 4 {
 		m.NonExpertLayerBytes = append(m.NonExpertLayerBytes, 100*argvTestMiB)
 		m.RoutedExpertLayerBytes = append(m.RoutedExpertLayerBytes, 400*argvTestMiB)
@@ -83,7 +83,7 @@ func TestDryRunArgvLinesDescribeTheOverride(t *testing.T) {
 	}
 	for name, want := range map[string][]string{
 		"all layers on 0": {
-			fmt.Sprintf("[dry-run] argv Vulkan0 free  20000 - model   1640 - KV     0 - graph/runtime  1024 - compute %5d estimated = slack %6d MiB", owner, 20000-1640-1024-owner),
+			fmt.Sprintf("[dry-run] argv Vulkan0 free  20000 - model   1620 - KV     0 - graph/runtime  1024 - compute %5d estimated = slack %6d MiB", owner, 20000-1620-1024-owner),
 			"[dry-run] argv Vulkan1 free  20000 - model    460 - KV     0 - graph/runtime  1024 - compute  1024 estimated = slack  17492 MiB",
 			"[dry-run] argv Vulkan2 free  20000 - model    460 - KV     0 - graph/runtime  1024 - compute  1024 estimated = slack  17492 MiB",
 			"(layers 0-3 + output; experts 0-1)", "(experts 2)", "(experts 3)",
@@ -92,7 +92,7 @@ func TestDryRunArgvLinesDescribeTheOverride(t *testing.T) {
 		"layers on 1, 2": {
 			"[dry-run] argv Vulkan0 free  20000 - model      0 - KV     0 - graph/runtime  1024 - compute     0 estimated = slack  18976 MiB (unused)",
 			"[dry-run] argv Vulkan1 free  20000 - model   1280 - KV     0",
-			"[dry-run] argv Vulkan2 free  20000 - model    480 - KV     0",
+			"[dry-run] argv Vulkan2 free  20000 - model    460 - KV     0",
 			"(layers 0-2; experts 0-1)", "(layers 3 + output)",
 			"[dry-run] argv host model 1000 MiB (embeddings; experts 2-3)",
 		},
@@ -126,7 +126,7 @@ func TestDryRunArgvLinesDescribeTheOverride(t *testing.T) {
 func TestDryRunPlannerReserveLines(t *testing.T) {
 	got := strings.Join(plannerReserveLines("dry-run", argvLinesPlan(), vulkanRow), "\n")
 	for _, w := range []string{
-		"[dry-run] planner Vulkan0 held 10024 MiB before experts: graph/runtime 1024 + compute 9000 estimated; room 9000 MiB for 1 expert layer(s)",
+		"[dry-run] planner Vulkan0 held 10024 MiB before experts: graph/runtime 1024 + compute 9000 estimated; 1 expert layer(s) packed, 9000 MiB left",
 		"[dry-run] planner Vulkan1 held 10024 MiB before experts: graph/runtime 1024 + compute 9000 estimated",
 	} {
 		if !strings.Contains(got, w) {

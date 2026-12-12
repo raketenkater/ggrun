@@ -12,7 +12,7 @@ const argvMiB = int64(1 << 20)
 // experts, 50 MiB shared expert and 10 MiB router each; 200 MiB host
 // embeddings, a 300 MiB output head and 20 MiB of other global tensors.
 func argvTestModel() *ModelProfile {
-	m := &ModelProfile{NumLayers: 4, IsMoE: true, HiddenSize: 1024, ContextSize: 8192}
+	m := &ModelProfile{NumLayers: 4, IsMoE: true, HiddenSize: 65536, ContextSize: 8192}
 	for range 4 {
 		m.NonExpertLayerBytes = append(m.NonExpertLayerBytes, 100*argvMiB)
 		m.RoutedExpertLayerBytes = append(m.RoutedExpertLayerBytes, 400*argvMiB)
@@ -113,6 +113,9 @@ func TestArgvMemoryLayoutComputeByRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner := firstLaunchComputeBufMBForGPUParallelAtContext(m, s.UBatchSize, 1, s.ContextSize, 0, nil)
+	if owner <= computeFloorMB {
+		t.Fatalf("the fixture must tell the owner estimate (%d) from the floor", owner)
+	}
 	if c := []int{got.Devices[0].ComputeEstimateMB, got.Devices[1].ComputeEstimateMB, got.Devices[2].ComputeEstimateMB}; !reflect.DeepEqual(c, []int{owner, computeFloorMB, 0}) {
 		t.Fatalf("compute %v, want [%d %d 0]", c, owner, computeFloorMB)
 	}
