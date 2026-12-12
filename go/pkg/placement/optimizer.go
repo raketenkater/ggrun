@@ -234,6 +234,12 @@ func BuildResourceLedger(caps *detect.Capabilities, model *ModelProfile, s *Stra
 		if pc != nil {
 			computeMB, computeKnown = pc.ComputeBufByGPU[gpu.Index]
 			computeKnown = computeKnown && computeMB >= 0
+			// A row measured while the card owned no layers is a partial graph.
+			// A plan that gives the card layers borrows the largest row for its
+			// charge, but the card's own graph is still unmeasured.
+			if role := strategyGPURoleAt(s, i, gpu.Index); computeKnown && pc.ComputeBufNonOwnerByGPU[gpu.Index] && role != "experts" && role != "unused" {
+				computeMB, computeKnown = max(computeMB, pc.ComputeBufMB), false
+			}
 			// A legacy aggregate can conservatively price every device. Once
 			// device rows exist, a missing row is not the largest peer's proof.
 			if !computeKnown && len(pc.ComputeBufByGPU) == 0 && pc.ComputeBufMB > 0 {

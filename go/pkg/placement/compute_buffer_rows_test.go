@@ -127,3 +127,54 @@ func TestNonOwnerComputeGPUs(t *testing.T) {
 		}
 	}
 }
+
+// A VRAM margin changes what a plan may use, not which cards it runs on: probe
+// evidence is keyed by the cards' own totals, a probe filed under the older
+// margin-reduced key is still read, and saved plans keep the margin in their key.
+func TestVRAMMarginKeepsEvidenceKeys(t *testing.T) {
+	dir := t.TempDir()
+	model := &ModelProfile{Path: "/m/moe.gguf", Basename: "moe", NumLayers: 4, NumExperts: 8, EmbeddingLength: 1024}
+	raw := &detect.Capabilities{GPUs: []detect.GPU{
+		{Index: 0, Name: "gpu-a", VRAMTotalMB: 24576, PCIBusID: "0000:0a:00.0", BandwidthMBps: 15760},
+		{Index: 1, Name: "gpu-b", VRAMTotalMB: 32768, PCIBusID: "0000:0c:00.0", BandwidthMBps: 15760},
+	}}
+	margin := detect.ApplyVRAMHeadroom(raw, 4096)
+	legacy := append([]detect.GPU(nil), margin.GPUs...)
+	for i := range legacy {
+		legacy[i].VRAMHeldBackMB = 0
+	}
+	if legacy[0].VRAMTotalMB == raw.GPUs[0].VRAMTotalMB {
+		t.Fatal("premise: the margin did not reduce the totals")
+	}
+	probe := func(gpus []detect.GPU) string {
+		return probeCachePath(dir, model, 8192, 512, "q8_0", "gpu", "llama", gpus, 0)
+	}
+	place := func(gpus []detect.GPU) string {
+		return PlacementCachePathFor(dir, model, 8192, 512, "q8_0", "gpu", "llama", gpus, 1, "", false)
+	}
+	if probe(margin.GPUs) != probe(raw.GPUs) {
+		t.Fatal("a margin moved the probe key off the cards' own totals")
+	}
+	if probe(legacy) == probe(raw.GPUs) {
+		t.Fatal("premise: the margin-reduced key equals the card key")
+	}
+	if place(margin.GPUs) != place(legacy) || place(margin.GPUs) == place(raw.GPUs) {
+		t.Fatal("a saved plan's key no longer carries the margin it was made under")
+	}
+
+	if err := writeProbeCacheForModel(dir, model, 8192, 512, "q8_0", "gpu", "llama", legacy, 0, map[int]int{0: 700}, nil, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if pc := loadProbeCache(dir, model, 8192, 512, "q8_0", "gpu", "llama", margin.GPUs, 0); pc == nil || pc.ComputeBufByGPU[0] != 700 {
+		t.Fatalf("a probe under the margin-reduced key was lost: %+v", pc)
+	}
+	if pc := loadProbeCache(dir, model, 8192, 512, "q8_0", "gpu", "llama", raw.GPUs, 0); pc != nil {
+		t.Fatalf("a plan without the margin read the margin-keyed probe: %+v", pc)
+	}
+	if err := writeProbeCacheForModel(dir, model, 8192, 512, "q8_0", "gpu", "llama", raw.GPUs, 0, map[int]int{0: 900}, nil, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if pc := loadProbeCache(dir, model, 8192, 512, "q8_0", "gpu", "llama", margin.GPUs, 0); pc == nil || pc.ComputeBufByGPU[0] != 900 {
+		t.Fatalf("the card-keyed probe does not win over the margin-keyed one: %+v", pc)
+	}
+}
