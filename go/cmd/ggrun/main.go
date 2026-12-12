@@ -8871,6 +8871,12 @@ func cmdDryRun(args []string) {
 		return
 	}
 	printOptimizationSummaryFor("dry-run", strategy, true, planDeviceLabeler(plan.Req, be))
+	for _, line := range plannerReserveLines("dry-run", strategy, planDeviceLabeler(plan.Req, be)) {
+		fmt.Println(line)
+	}
+	for _, line := range argvMemoryLines("dry-run", plan.Req, strategy, plan.Model, serverArgs, planDeviceLabeler(plan.Req, be)) {
+		fmt.Println(line)
+	}
 	if verdict := dryRunVerdictLine(strategy, planDeviceLabeler(plan.Req, be), plan.Req.mixedSplit != nil); verdict != "" {
 		fmt.Println(verdict)
 	}
