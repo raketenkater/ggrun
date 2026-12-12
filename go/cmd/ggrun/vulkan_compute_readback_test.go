@@ -260,6 +260,25 @@ func TestVulkanComputeRowsNeedProvenDeviceOrder(t *testing.T) {
 	}
 }
 
+// A launch placed by hand (the mixed mode's split flags) ran another split
+// than the plan its key prices, so its compute rows are not recorded.
+func TestHandPlacedMixedLaunchRecordsNoComputeRows(t *testing.T) {
+	readbackGate(t)
+	dir := t.TempDir()
+	cfg := config.Defaults()
+	cfg.CacheDir = dir
+	model, caps, be := readbackModel(dir), readbackCaps(), vulkanReadbackBackend()
+	req := readbackRequest(t, model.Path, readbackSelection())
+	req.mixedSplit = &mixedSplit{ts: []float64{1, 0, 0}}
+	cold := readbackPlan(t, req, model, be, dir, caps)
+	if got := recordMeasuredLaunchProbes(req, cfg, model, cold, be, caps, readbackLog(t), nil, 0); len(got) != 0 {
+		t.Fatalf("a hand-placed launch recorded compute rows %v", got)
+	}
+	if missing := readbackPlan(t, req, model, be, dir, caps).ResourceLedger.MissingComputeGPUs; len(missing) == 0 {
+		t.Fatal("the next plan read compute buffers a hand placement measured")
+	}
+}
+
 // The namespace changes only for a build reached through a non-CUDA dialect
 // it is not named for.
 func TestProbeEvidenceCacheTagDialect(t *testing.T) {

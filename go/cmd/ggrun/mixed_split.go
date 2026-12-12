@@ -297,6 +297,17 @@ func mixedArgsStrategy(req *launchRequest, s *placement.Strategy) *placement.Str
 	return &c
 }
 
+// mixedPlacementOverridden reports whether the launch's argv carries a hand
+// placement (split, expert layers, split mode or dense-fast) instead of the
+// planner's.
+func mixedPlacementOverridden(req *launchRequest) bool {
+	if req == nil || req.mixedSplit == nil {
+		return false
+	}
+	o := req.mixedSplit
+	return o.ts != nil || o.ot != "" || o.splitMode != "" || o.dense != nil
+}
+
 // splitCard is one selected card as dense-fast sees it.
 type splitCard struct {
 	Row    string

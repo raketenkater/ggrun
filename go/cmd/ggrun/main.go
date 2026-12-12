@@ -5016,9 +5016,15 @@ func recordLaunchModelProbe(req *launchRequest, cacheDir string, model *placemen
 		return placement.ParseComputeBuffersByGPU(serverLog), placement.RunPostLaunchModelProbe(cacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, tag, gpus, strategy.Parallel, serverLog)
 	}
 	computeByGPU := map[int]int{}
-	for ordinal, mb := range placement.ParseComputeBuffersByDevice(serverLog, prefix) {
-		if view, mapped := views[ordinal]; mapped {
-			computeByGPU[view] = mb
+	// A hand placement (the mixed mode's split flags) ran another split than
+	// the plan this key prices: a card it left expert-only would teach the
+	// planner an expert-only buffer for a card the plan gives layers. Its KV
+	// is still recorded; its compute rows are not.
+	if !mixedPlacementOverridden(req) {
+		for ordinal, mb := range placement.ParseComputeBuffersByDevice(serverLog, prefix) {
+			if view, mapped := views[ordinal]; mapped {
+				computeByGPU[view] = mb
+			}
 		}
 	}
 	return computeByGPU, placement.RunPostLaunchModelProbeMapped(cacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, tag, gpus, strategy.Parallel, serverLog, computeByGPU)
