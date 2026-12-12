@@ -1795,8 +1795,23 @@ func evidenceBackendCacheTag(be *backendInfo) string {
 	return tag
 }
 
+// probeEvidenceCacheTag is the placement and probe cache namespace of a
+// backend build. A build reached through a non-CUDA device dialect it is not
+// named for (a "llama" build under a Vulkan or ROCm selection) gets the dialect
+// added: its log rows were mapped from that dialect's device names, so what it
+// measured is no evidence for the same build serving CUDA rows on the same
+// cards, nor the reverse. Every CUDA-family tag, and a build already tagged by
+// its dialect, keeps today's namespace.
+func probeEvidenceCacheTag(be *backendInfo) string {
+	tag := evidenceBackendCacheTag(be)
+	if admissionRowPrefix(be) == "" || strings.EqualFold(strings.TrimSpace(be.Tag), be.Dialect) {
+		return tag
+	}
+	return tag + "|dialect=" + strings.ToLower(be.Dialect)
+}
+
 func scopedProbeBackendTag(req *launchRequest, model *placement.ModelProfile, be *backendInfo) string {
-	tag := placement.ScopedBackendCacheTag(evidenceBackendCacheTag(be), requestWorkloadProfile(req, model))
+	tag := placement.ScopedBackendCacheTag(probeEvidenceCacheTag(be), requestWorkloadProfile(req, model))
 	return placement.ScopedBackendFeatureTag(tag, req != nil && hasArg(req.ExtraArgs, "--swa-full"))
 }
 
@@ -1805,7 +1820,7 @@ func scopedProbeBackendTagForStrategy(req *launchRequest, model *placement.Model
 	if strategy != nil {
 		workload = placement.SpecWorkloadProfile(workload, strategy.Draft)
 	}
-	tag := placement.ScopedBackendCacheTag(evidenceBackendCacheTag(be), workload)
+	tag := placement.ScopedBackendCacheTag(probeEvidenceCacheTag(be), workload)
 	swaFull := req != nil && hasArg(req.ExtraArgs, "--swa-full")
 	policy := placement.SparseLookupPolicy("")
 	if strategy != nil {
@@ -3209,7 +3224,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		CacheDir:                cacheDir,
 		Host:                    req.Host,
 		BackendTag:              backendDialect(be),
-		BackendCacheTag:         evidenceBackendCacheTag(be),
+		BackendCacheTag:         probeEvidenceCacheTag(be),
 		BackendIdentity:         be.Identity,
 		CPUExpertMMapCapability: backendCPUExpertMMapCapability(be),
 		CPUExpertMMapEvidence:   be.CPUExpertMMapEvidence,
@@ -4976,19 +4991,43 @@ func recordMeasuredLaunchProbes(req *launchRequest, cfg *config.Config, model *p
 		placement.RunPostLaunchProbe(cfg.CacheDir, gpus, serverLog, serverPID, companionVRAMByGPU, oracleTotals, false)
 		placement.RunPostLaunchModelProbeVRAMDelta(cfg.CacheDir, model, strategy, cacheBackendTag, gpus, baselineVRAMByGPU)
 	}
-	computeByGPU := placement.ParseComputeBuffersByGPU(serverLog)
 	// Learn the reserve from a launch that worked, not only from ones that
 	// failed. Both other growth recorders are OOM paths, so without this the
 	// reserve only ever rises and a cold key keeps borrowing another model's
 	// failure.
 	placement.RecordPostLaunchRuntimeGraphGrowth(cfg.CacheDir, model, strategy, cacheBackendTag, gpus, baselineVRAMByGPU, serverLog, oracleTotals)
-	probeWritten := placement.RunPostLaunchModelProbe(cfg.CacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, cacheBackendTag, gpus, strategy.Parallel, serverLog)
+	computeByGPU, probeWritten := recordLaunchModelProbe(req, cfg.CacheDir, model, strategy, be, cacheBackendTag, gpus, serverLog)
 	placement.RecordPostLaunchContextAllocation(cfg.CacheDir, model, strategy, cacheBackendTag, gpus, serverLog)
 	placement.RunPostLaunchKVProbe(cfg.CacheDir, model, strategy.ContextSize, strategy.KVType, serverLog, strategy.Parallel)
 	if !probeWritten {
 		return nil
 	}
 	return computeByGPU
+}
+
+// recordLaunchModelProbe records the compute buffers and KV a healthy
+// launch's log shows under the launch's probe key, and returns the compute
+// buffers by GPU. A CUDA-family log is read as before. A non-CUDA dialect's
+// rows ("Vulkan1") are recorded only through launchRowViews, which maps them to
+// the launch's cards; without that proof they are skipped, as before.
+func recordLaunchModelProbe(req *launchRequest, cacheDir string, model *placement.ModelProfile, strategy *placement.Strategy, be *backendInfo, tag string, gpus []detect.GPU, serverLog string) (map[int]int, bool) {
+	prefix, views, ok := launchRowViews(req, be, serverLog)
+	if !ok {
+		return placement.ParseComputeBuffersByGPU(serverLog), placement.RunPostLaunchModelProbe(cacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, tag, gpus, strategy.Parallel, serverLog, placement.NonOwnerComputeGPUs(strategy, gpus))
+	}
+	computeByGPU := map[int]int{}
+	// A hand placement (the mixed mode's split flags) ran another split than
+	// the plan this key prices: a card it left expert-only would teach the
+	// planner an expert-only buffer for a card the plan gives layers. Its KV
+	// is still recorded; its compute rows are not.
+	if !mixedPlacementOverridden(req) {
+		for ordinal, mb := range placement.ParseComputeBuffersByDevice(serverLog, prefix) {
+			if view, mapped := views[ordinal]; mapped {
+				computeByGPU[view] = mb
+			}
+		}
+	}
+	return computeByGPU, placement.RunPostLaunchModelProbeMapped(cacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, tag, gpus, strategy.Parallel, serverLog, computeByGPU, placement.NonOwnerComputeGPUs(strategy, gpus))
 }
 
 // recordLiveCheckpointEvidence consumes the first real checkpoint allocation
@@ -9678,7 +9717,7 @@ func computeServerArgs(modelPath string, port int) ([]string, error) {
 		CacheDir:                cfg.CacheDir,
 		Host:                    cfg.Host,
 		BackendTag:              backendDialect(be),
-		BackendCacheTag:         evidenceBackendCacheTag(be),
+		BackendCacheTag:         probeEvidenceCacheTag(be),
 		BackendIdentity:         be.Identity,
 		CPUExpertMMapCapability: backendCPUExpertMMapCapability(be),
 		CPUExpertMMapEvidence:   be.CPUExpertMMapEvidence,

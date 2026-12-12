@@ -8771,11 +8771,38 @@ func RunPostLaunchModelProbeVRAMDelta(
 	return false
 }
 
-func RunPostLaunchModelProbe(cacheDir string, model *ModelProfile, ctxSize, ubatch int, kvQuality, kvPlacement, backendTag string, gpus []detect.GPU, parallel int, serverLog string) bool {
+func RunPostLaunchModelProbe(cacheDir string, model *ModelProfile, ctxSize, ubatch int, kvQuality, kvPlacement, backendTag string, gpus []detect.GPU, parallel int, serverLog string, nonOwner map[int]bool) bool {
 	if model == nil || ctxSize <= 0 || ubatch <= 0 || serverLog == "" {
 		return false
 	}
-	computeByGPU := ParseComputeBuffersByGPU(serverLog)
+	return runPostLaunchModelProbe(cacheDir, model, ctxSize, ubatch, kvQuality, kvPlacement, backendTag, gpus, parallel, serverLog, ParseComputeBuffersByGPU(serverLog), nonOwner, "CUDA")
+}
+
+// RunPostLaunchModelProbeMapped is RunPostLaunchModelProbe for a launch whose
+// log names its devices by another backend's prefix ("Vulkan1"): the caller
+// has already mapped those rows to the launch's GPU indexes (computeByGPU),
+// because only the launch knows which card each row is.
+func RunPostLaunchModelProbeMapped(cacheDir string, model *ModelProfile, ctxSize, ubatch int, kvQuality, kvPlacement, backendTag string, gpus []detect.GPU, parallel int, serverLog string, computeByGPU map[int]int, nonOwner map[int]bool) bool {
+	if model == nil || ctxSize <= 0 || ubatch <= 0 || serverLog == "" {
+		return false
+	}
+	return runPostLaunchModelProbe(cacheDir, model, ctxSize, ubatch, kvQuality, kvPlacement, backendTag, gpus, parallel, serverLog, computeByGPU, nonOwner, "GPU")
+}
+
+// launchRoles is the role of every compute row a launch reports, or nil when
+// the launch did not say which cards owned layers.
+func launchRoles(computeByGPU map[int]int, nonOwner map[int]bool) map[int]bool {
+	if nonOwner == nil {
+		return nil
+	}
+	roles := make(map[int]bool, len(computeByGPU))
+	for idx := range computeByGPU {
+		roles[idx] = nonOwner[idx]
+	}
+	return roles
+}
+
+func runPostLaunchModelProbe(cacheDir string, model *ModelProfile, ctxSize, ubatch int, kvQuality, kvPlacement, backendTag string, gpus []detect.GPU, parallel int, serverLog string, computeByGPU map[int]int, nonOwner map[int]bool, label string) bool {
 	_, kvPerLayerMB := ParseLogForProbe(serverLog)
 	if len(computeByGPU) == 0 && kvPerLayerMB <= 0 {
 		return false
@@ -8783,7 +8810,7 @@ func RunPostLaunchModelProbe(cacheDir string, model *ModelProfile, ctxSize, ubat
 	// A live launch is a real backend observation: tag the compute buffers as
 	// live-allocated so they stay authoritative over any fit-oracle prediction
 	// that later runs for the same key.
-	if err := writeProbeCacheForModel(cacheDir, model, ctxSize, ubatch, kvQuality, kvPlacement, backendTag, gpus, parallel, computeByGPU, nil, nil, kvPerLayerMB, probeMeasurements{ComputeBufEvidence: "live-allocated"}); err == nil {
+	if err := writeProbeCacheForModel(cacheDir, model, ctxSize, ubatch, kvQuality, kvPlacement, backendTag, gpus, parallel, computeByGPU, nil, nil, kvPerLayerMB, probeMeasurements{ComputeBufEvidence: "live-allocated", ComputeNonOwner: launchRoles(computeByGPU, nonOwner)}); err == nil {
 		if len(computeByGPU) == 0 {
 			return true
 		}
@@ -8794,7 +8821,7 @@ func RunPostLaunchModelProbe(cacheDir string, model *ModelProfile, ctxSize, ubat
 		}
 		sort.Ints(indices)
 		for _, idx := range indices {
-			parts = append(parts, fmt.Sprintf("CUDA%d=%dMB", idx, computeByGPU[idx]))
+			parts = append(parts, fmt.Sprintf("%s%d=%dMB", label, idx, computeByGPU[idx]))
 		}
 		fmt.Fprintf(os.Stderr, "  Model probe written: compute_buf %s\n", strings.Join(parts, ", "))
 		return true
@@ -9499,6 +9526,7 @@ func loadProbeCache(cacheDir string, model *ModelProfile, ctxSize int, ubatch in
 	pc := &probeCache{
 		ModTime:                          modTime,
 		ComputeBufByGPU:                  map[int]int{},
+		ComputeBufNonOwnerByGPU:          map[int]bool{},
 		RuntimeGraphGrowthByGPU:          map[int]int{},
 		RuntimeGraphGrowthEstimatedByGPU: map[int]bool{},
 		ContextByGPU:                     map[int]int{},
@@ -9588,6 +9616,10 @@ func loadProbeCache(cacheDir string, model *ModelProfile, ctxSize int, ubatch in
 			v, valErr := strconv.Atoi(val)
 			if idxErr == nil && valErr == nil && idx >= 0 && v >= 0 {
 				pc.ComputeBufByGPU[idx] = v
+			}
+		case strings.HasPrefix(k, "PROBED_COMPUTE_NON_OWNER_CUDA"):
+			if idx, err := strconv.Atoi(strings.TrimPrefix(k, "PROBED_COMPUTE_NON_OWNER_CUDA")); err == nil && idx >= 0 && val == "1" {
+				pc.ComputeBufNonOwnerByGPU[idx] = true
 			}
 		case strings.HasPrefix(k, "PROBED_RUNTIME_GRAPH_GROWTH_ESTIMATED_CUDA"):
 			idxRaw := strings.TrimPrefix(k, "PROBED_RUNTIME_GRAPH_GROWTH_ESTIMATED_CUDA")
@@ -9822,6 +9854,11 @@ type probeCache struct {
 	// backend-reported level. On read, observed evidence is preferred over
 	// oracle-planned when both could apply.
 	ComputeBufEvidence string
+	// ComputeBufNonOwnerByGPU marks ComputeBufByGPU rows measured while the
+	// card owned no layers (expert-only, or a zero split share). Such a card
+	// reserves only part of the graph, so its row says nothing about what it
+	// needs once it owns layers. An unmarked row has no recorded role.
+	ComputeBufNonOwnerByGPU map[int]bool
 	// ContextTotalMB is the backend-authoritative context allocation for this
 	// exact runtime signature. Unlike the legacy model-wide bytes/token cache it
 	// is never extrapolated to another context, backend build, slot count, KV
@@ -9973,6 +10010,10 @@ type probeMeasurements struct {
 	// then treats the incoming values as oracle-planned (the conservative choice:
 	// they never clobber observed evidence). See observedAllocationEvidence.
 	ComputeBufEvidence string
+	// ComputeNonOwner, when non-nil, is the role of every computeByGPU row this
+	// write carries: true for a card that owned no layers. Nil means the writer
+	// does not know the roles, and a row it keeps unchanged keeps its old role.
+	ComputeNonOwner    map[int]bool
 	ClearRuntimeGrowth bool
 	// AbortSupersedesMB carries, per device, the runtime growth that was in
 	// effect when an out-of-memory abort happened. The abort's estimate may
@@ -10040,6 +10081,53 @@ func splitCompactKey(split []float64) string {
 // device index as emitted in the backend log.
 func WriteProbeCacheForModel(cacheDir string, model *ModelProfile, ctxSize, ubatch int, kvQuality, kvPlacement, backendTag string, gpus []detect.GPU, computeByGPU map[int]int, kvPerLayerMB int) error {
 	return writeProbeCacheForModel(cacheDir, model, ctxSize, ubatch, kvQuality, kvPlacement, backendTag, gpus, 0, computeByGPU, nil, nil, kvPerLayerMB)
+}
+
+// mergedComputeNonOwner is the role of the compute row the merge kept for idx:
+// the role of whichever write supplied the kept value. A writer that does not
+// know roles (nonOwner nil) and only carries the stored value through leaves
+// the stored role alone.
+func mergedComputeNonOwner(idx, kept int, computeByGPU map[int]int, nonOwner map[int]bool, previous *probeCache) bool {
+	prior, hadPrior := 0, false
+	if previous != nil {
+		prior, hadPrior = previous.ComputeBufByGPU[idx]
+	}
+	if incoming, ok := computeByGPU[idx]; ok && incoming == kept && (nonOwner != nil || !hadPrior || prior != kept) {
+		return nonOwner[idx]
+	}
+	return hadPrior && prior == kept && previous.ComputeBufNonOwnerByGPU[idx]
+}
+
+// NonOwnerComputeGPUs returns, keyed by GPU index, the cards a strategy gives
+// no layers to: the ones its tensor split leaves at zero, the ones its ledger
+// marks expert-only, and every card but the main one of a single-GPU plan. A
+// compute buffer such a card reports is not the graph a layer owner reserves.
+func NonOwnerComputeGPUs(s *Strategy, gpus []detect.GPU) map[int]bool {
+	out := map[int]bool{}
+	if s == nil {
+		return out
+	}
+	splitSet := false
+	for _, share := range s.TensorSplit {
+		splitSet = splitSet || share > 0
+	}
+	for i, g := range gpus {
+		switch {
+		case s.Type == CPUOnly:
+		case s.Type == SingleGPU:
+			if g.Index != s.MainGPU {
+				out[g.Index] = true
+			}
+		case splitSet && (i >= len(s.TensorSplit) || s.TensorSplit[i] <= 0):
+			out[g.Index] = true
+		}
+	}
+	for _, entry := range s.VRAMLedger {
+		if entry.ExpertOnly {
+			out[entry.GPU] = true
+		}
+	}
+	return out
 }
 
 // measurements is variadic so the many focused writers stay untouched. A
@@ -10250,6 +10338,9 @@ func writeProbeCacheForModel(cacheDir string, model *ModelProfile, ctxSize, ubat
 		// require a second admission for a measured zero-cost component.
 		if mergedCompute[idx] >= 0 {
 			fmt.Fprintf(&b, "PROBED_COMPUTE_BUF_MB_CUDA%d=%d\n", idx, mergedCompute[idx])
+			if mergedComputeNonOwner(idx, mergedCompute[idx], computeByGPU, measured.ComputeNonOwner, previous) {
+				fmt.Fprintf(&b, "PROBED_COMPUTE_NON_OWNER_CUDA%d=1\n", idx)
+			}
 		}
 	}
 	growthIndices := make([]int, 0, len(mergedGrowth))
@@ -10298,7 +10389,7 @@ func writeProbeIntMap(b *strings.Builder, prefix string, values map[int]int) {
 	}
 }
 
-var memoryBreakdownComputePattern = regexp.MustCompile(`CUDA([0-9]+).*?\(\s*-?[0-9]+\s*=\s*-?[0-9]+\s*\+\s*-?[0-9]+\s*\+\s*([0-9]+)\s*\)`)
+var memoryBreakdownComputePattern = memoryBreakdownComputePatternFor("CUDA")
 
 // ParseLogForProbe extracts compute_buf and kv_per_layer from server log output.
 // Looks for lines like: "CUDA0 compute buffer size = 1410.12 MiB" and fit
@@ -10339,11 +10430,30 @@ func ParseLogForProbe(logData string) (computeBufMB, kvPerLayerMB int) {
 // index. It accepts both final llama.cpp buffer lines and the memory breakdown
 // table printed during fit.
 func ParseComputeBuffersByGPU(logData string) map[int]int {
+	return parseComputeBuffersByPrefix(logData, "CUDA", memoryBreakdownComputePattern)
+}
+
+// ParseComputeBuffersByDevice is ParseComputeBuffersByGPU for a backend that
+// names its devices by another prefix ("Vulkan1", "ROCm0"). The result is keyed
+// by the backend's own ordinal, not by GPU: which card an ordinal is belongs to
+// the launch, so the caller maps it. "<prefix>_Host" rows are not devices.
+func ParseComputeBuffersByDevice(logData, prefix string) map[int]int {
+	if prefix == "" {
+		return map[int]int{}
+	}
+	return parseComputeBuffersByPrefix(logData, prefix, memoryBreakdownComputePatternFor(prefix))
+}
+
+func memoryBreakdownComputePatternFor(prefix string) *regexp.Regexp {
+	return regexp.MustCompile(regexp.QuoteMeta(prefix) + `([0-9]+).*?\(\s*-?[0-9]+\s*=\s*-?[0-9]+\s*\+\s*-?[0-9]+\s*\+\s*([0-9]+)\s*\)`)
+}
+
+func parseComputeBuffersByPrefix(logData, prefix string, breakdown *regexp.Regexp) map[int]int {
 	out := map[int]int{}
 	for _, line := range strings.Split(logData, "\n") {
 		if idx := strings.Index(line, "compute buffer size ="); idx >= 0 {
-			cudaIdx := cudaIndexFromLine(line)
-			if cudaIdx < 0 {
+			devIdx := deviceIndexFromLine(line, prefix)
+			if devIdx < 0 {
 				continue
 			}
 			rest := line[idx+len("compute buffer size ="):]
@@ -10351,29 +10461,31 @@ func ParseComputeBuffersByGPU(logData string) map[int]int {
 			rest = strings.TrimSuffix(rest, " MiB")
 			if v, err := strconv.ParseFloat(rest, 64); err == nil && v > 0 {
 				mb := int(v + 0.5)
-				if mb > out[cudaIdx] {
-					out[cudaIdx] = mb
+				if mb > out[devIdx] {
+					out[devIdx] = mb
 				}
 			}
 			continue
 		}
-		if m := memoryBreakdownComputePattern.FindStringSubmatch(line); m != nil {
-			cudaIdx, idxErr := strconv.Atoi(m[1])
+		if m := breakdown.FindStringSubmatch(line); m != nil {
+			devIdx, idxErr := strconv.Atoi(m[1])
 			mb, mbErr := strconv.Atoi(m[2])
-			if idxErr == nil && mbErr == nil && mb > out[cudaIdx] {
-				out[cudaIdx] = mb
+			if idxErr == nil && mbErr == nil && mb > out[devIdx] {
+				out[devIdx] = mb
 			}
 		}
 	}
 	return out
 }
 
-func cudaIndexFromLine(line string) int {
-	idx := strings.Index(line, "CUDA")
+// deviceIndexFromLine reads the ordinal after the first prefix on the line, or
+// -1 when the prefix is absent or not followed by digits.
+func deviceIndexFromLine(line, prefix string) int {
+	idx := strings.Index(line, prefix)
 	if idx < 0 {
 		return -1
 	}
-	start := idx + len("CUDA")
+	start := idx + len(prefix)
 	end := start
 	for end < len(line) && line[end] >= '0' && line[end] <= '9' {
 		end++

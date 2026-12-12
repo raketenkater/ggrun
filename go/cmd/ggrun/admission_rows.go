@@ -172,6 +172,33 @@ func stagedPrefillRaiseApplies(be *backendInfo, runtimeCaps *detect.Capabilities
 	return !nonCUDAAdmissionApplies(be, runtimeCaps, hostPCIDisplays)
 }
 
+// launchRowViews maps the device ordinals a non-CUDA launch's log names
+// ("Vulkan1" is ordinal 1) to the launch's GPU indexes, so what the log
+// measured can be recorded for the right card. The table is the selection's
+// own row-to-GPU table (vendorDevice.Row to Host), the one the launch was
+// planned and admitted with, and it is used only when this log's "using
+// device" lines name the planned cards (the check postLoadDeviceCheck makes
+// before a launch serves). A CUDA-family launch, a launch without a vendor
+// selection, or a log that does not prove the order gets ok=false.
+func launchRowViews(req *launchRequest, be *backendInfo, serverLog string) (prefix string, views map[int]int, ok bool) {
+	prefix = admissionRowPrefix(be)
+	if prefix == "" || req == nil || req.vendorSelection == nil || len(req.vendorSelection.Devices) == 0 {
+		return "", nil, false
+	}
+	if checkUsingDevices(req.vendorSelection, serverLog, true) != nil {
+		return "", nil, false
+	}
+	views = map[int]int{}
+	for _, d := range req.vendorSelection.Devices {
+		ordinal, err := strconv.Atoi(strings.TrimPrefix(d.Row, prefix))
+		if !strings.HasPrefix(d.Row, prefix) || err != nil || ordinal < 0 {
+			return "", nil, false
+		}
+		views[ordinal] = d.Host
+	}
+	return prefix, views, true
+}
+
 // admissionDevice is one device of a gated launch.
 type admissionDevice struct {
 	Row     string // the backend's name, prefix + ordinal: "Vulkan1"
