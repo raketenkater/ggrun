@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -221,7 +223,7 @@ func TestComputeMeasurementStaysInItsDeviceDialect(t *testing.T) {
 		s := readbackPlan(t, creq, model, cuda, dir, caps)
 		cudaLog := strings.NewReplacer("Vulkan0", "CUDA0", "Vulkan1", "CUDA1", "Vulkan2", "CUDA2").Replace(readbackLog(t))
 		if !placement.RunPostLaunchModelProbe(dir, model, s.ContextSize, s.UBatchSize, s.KVQuality, s.KVPlacement,
-			scopedProbeBackendTagForStrategy(creq, model, cuda, s), caps.GPUs, s.Parallel, cudaLog) {
+			scopedProbeBackendTagForStrategy(creq, model, cuda, s), caps.GPUs, s.Parallel, cudaLog, nil) {
 			t.Fatal("premise: the CUDA launch recorded nothing")
 		}
 		if len(readbackPlan(t, creq, model, cuda, dir, caps).ResourceLedger.MissingComputeGPUs) != 0 {
@@ -302,5 +304,60 @@ func TestProbeEvidenceCacheTagDialect(t *testing.T) {
 	}
 	if strings.ContainsAny(vulkan+rocm, " \t\n") {
 		t.Fatalf("a probe header field cannot hold whitespace: %q %q", vulkan, rocm)
+	}
+}
+
+// A launch records which cards its plan gave no layers, so a later plan that
+// gives such a card layers does not take its partial graph for an owner's.
+func TestVulkanLaunchRecordsCardsWithoutLayers(t *testing.T) {
+	readbackGate(t)
+	dir := t.TempDir()
+	cfg := config.Defaults()
+	cfg.CacheDir = dir
+	model, caps, be := readbackModel(dir), readbackCaps(), vulkanReadbackBackend()
+	req := readbackRequest(t, model.Path, readbackSelection())
+	ownerZero := *readbackPlan(t, req, model, be, dir, caps)
+	ownerZero.TensorSplit = []float64{1, 0, 0}
+	if got := recordMeasuredLaunchProbes(req, cfg, model, &ownerZero, be, caps, readbackLog(t), nil, 0); len(got) != len(readbackMeasured) {
+		t.Fatalf("premise: recorded compute buffers %v", got)
+	}
+	assertRecordedRoles(t, dir, map[int]bool{caps.GPUs[1].Index: true, caps.GPUs[2].Index: true})
+}
+
+// assertRecordedRoles checks that the launch's probe marks exactly the cards
+// its plan gave no layers to.
+func assertRecordedRoles(t *testing.T, dir string, nonOwner map[int]bool) {
+	t.Helper()
+	want := map[string]bool{}
+	for gpu, yes := range nonOwner {
+		if yes {
+			want[fmt.Sprintf("PROBED_COMPUTE_NON_OWNER_CUDA%d=1", gpu)] = true
+		}
+	}
+	if len(want) == 0 {
+		t.Fatal("premise: the plan gives every card layers")
+	}
+	var probes []string
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".probe") {
+			probes = append(probes, path)
+		}
+		return nil
+	})
+	if len(probes) != 1 {
+		t.Fatalf("want one probe file, found %v", probes)
+	}
+	data, err := os.ReadFile(probes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "PROBED_COMPUTE_NON_OWNER_CUDA") {
+			got[line] = true
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("recorded roles %v, want %v", got, want)
 	}
 }

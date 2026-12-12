@@ -5013,7 +5013,7 @@ func recordMeasuredLaunchProbes(req *launchRequest, cfg *config.Config, model *p
 func recordLaunchModelProbe(req *launchRequest, cacheDir string, model *placement.ModelProfile, strategy *placement.Strategy, be *backendInfo, tag string, gpus []detect.GPU, serverLog string) (map[int]int, bool) {
 	prefix, views, ok := launchRowViews(req, be, serverLog)
 	if !ok {
-		return placement.ParseComputeBuffersByGPU(serverLog), placement.RunPostLaunchModelProbe(cacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, tag, gpus, strategy.Parallel, serverLog)
+		return placement.ParseComputeBuffersByGPU(serverLog), placement.RunPostLaunchModelProbe(cacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, tag, gpus, strategy.Parallel, serverLog, placement.NonOwnerComputeGPUs(strategy, gpus))
 	}
 	computeByGPU := map[int]int{}
 	// A hand placement (the mixed mode's split flags) ran another split than
@@ -5027,7 +5027,7 @@ func recordLaunchModelProbe(req *launchRequest, cacheDir string, model *placemen
 			}
 		}
 	}
-	return computeByGPU, placement.RunPostLaunchModelProbeMapped(cacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, tag, gpus, strategy.Parallel, serverLog, computeByGPU)
+	return computeByGPU, placement.RunPostLaunchModelProbeMapped(cacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, tag, gpus, strategy.Parallel, serverLog, computeByGPU, placement.NonOwnerComputeGPUs(strategy, gpus))
 }
 
 // recordLiveCheckpointEvidence consumes the first real checkpoint allocation
