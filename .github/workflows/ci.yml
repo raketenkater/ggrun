@@ -284,6 +284,16 @@ jobs:
         with:
           go-version-file: go/go.mod
           cache: false
+      # Authenticated fetch, so the default-path checks below test the install
+      # logic without an unauthenticated download that rate limits can break.
+      - name: Fetch the newest ggrun-client release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir="$RUNNER_TEMP/ggrun-client"
+          tag="$(gh api 'repos/raketenkater/ggrun-client/releases?per_page=1' --jq '.[0].tag_name')"
+          gh release download -R raketenkater/ggrun-client "$tag" -p ggrun-client-linux-amd64 -p SHA256SUMS -D "$dir"
+          echo "LLM_INSTALL_CLIENT_RELEASE_DIR=$dir" >> "$GITHUB_ENV"
       - name: Install Go command to a temporary prefix
         run: |
           tmp="$(mktemp -d)"
@@ -313,6 +323,20 @@ jobs:
           test -x "$tmp/bin/ggrun"
           test ! -e "$tmp/bin/ggrun-client"
           grep -q 'ggrun-client: skipped' "$tmp/out"
+      # The live download path: GitHub may rate-limit the runner, so either
+      # outcome passes as long as the installer itself succeeds.
+      - name: Install ggrun-client from github.com (installed or warned)
+        run: |
+          tmp="$(mktemp -d)"
+          LLM_INSTALL_CLIENT_RELEASE_DIR= \
+            LLM_INSTALL_MODE=scripts \
+            LLM_INSTALL_BACKEND=skip \
+            LLM_INSTALL_GO=skip \
+            LLM_INSTALL_PREFIX="$tmp/bin" \
+            LLM_INSTALL_PY_DEPS=skip \
+            LLM_INSTALL_NONINTERACTIVE=1 \
+            ./install.sh | tee "$tmp/out"
+          grep -Eq 'Installed ggrun-client|ggrun-client was not installed' "$tmp/out"
 
   package-smoke:
     runs-on: ubuntu-latest
@@ -360,7 +384,16 @@ jobs:
           python -m pytest -p no:cacheprovider tests/test_measure_bandwidth.py tests/test_download_integrity.py tests/test_downloader_quant.py
       - name: Build Windows package and install from local release dir
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # Authenticated fetch of the newest ggrun-client release, so the client
+          # checks below do not depend on an unauthenticated download.
+          $clientDir = Join-Path $env:RUNNER_TEMP 'ggrun-client'
+          $clientTag = gh api 'repos/raketenkater/ggrun-client/releases?per_page=1' --jq '.[0].tag_name'
+          gh release download -R raketenkater/ggrun-client $clientTag -p ggrun-client-windows-amd64.exe -p SHA256SUMS -D $clientDir
+          if ($LASTEXITCODE -ne 0) { throw 'could not fetch the ggrun-client release' }
+          $env:LLM_INSTALL_CLIENT_RELEASE_DIR = $clientDir
           go build -C go -trimpath -o ggrun.exe ./cmd/ggrun
           go build -o "$env:RUNNER_TEMP/fake-llama-server.exe" ./tests/fake_llama_server.go
           $tmp = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
