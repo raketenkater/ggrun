@@ -7342,10 +7342,32 @@ func gpuIdentityHash(gpus []detect.GPU) string {
 // renumbered. Field order is not load-bearing (callers sort), but the SET is: bus
 // id first because it is the card's stable address, then the facts that
 // distinguish two cards on the same bus.
+//
+// The total is the card's own: a VRAM margin (ApplyVRAMHeadroom) is planning
+// policy, not hardware, and launches record their evidence under the cards'
+// own totals. Keying planner reads by the reduced total made a plan with any
+// margin miss every probe its launches wrote.
 func gpuDeviceIdentity(g detect.GPU) string {
 	return fmt.Sprintf("%s|%s|%d|%s|%s|gen%d|x%d",
-		g.PCIBusID, g.Name, g.VRAMTotalMB, g.Driver, g.ComputeCap,
+		g.PCIBusID, g.Name, g.VRAMTotalMB+g.VRAMHeldBackMB, g.Driver, g.ComputeCap,
 		g.PCIGen, g.PCILanes)
+}
+
+// marginKeyedGPUs is gpus as the planner keyed them before identities used the
+// cards' own totals: the margin-reduced total stands as the card's total. It
+// returns nil when no margin is held back, where both keys are the same.
+func marginKeyedGPUs(gpus []detect.GPU) []detect.GPU {
+	var out []detect.GPU
+	for i, g := range gpus {
+		if g.VRAMHeldBackMB == 0 {
+			continue
+		}
+		if out == nil {
+			out = append([]detect.GPU(nil), gpus...)
+		}
+		out[i].VRAMHeldBackMB = 0
+	}
+	return out
 }
 
 // gpuDeviceIdentities returns each device's identity in slice order, binding the
@@ -7483,7 +7505,12 @@ func bandwidthRatioClass(gpus []detect.GPU) string {
 //
 // Fit/measurement keys (.probe, system_*.cache) must not use this; they use
 // gpuIdentityHash's content directly and nothing they store depends on the link.
+// gpuSignatureHash keys saved plans (.place). A plan depends on the margin it
+// was made under, so this key keeps the margin-reduced totals.
 func gpuSignatureHash(gpus []detect.GPU) string {
+	if keyed := marginKeyedGPUs(gpus); keyed != nil {
+		gpus = keyed
+	}
 	return gpuIdentityHash(gpus) + "." + bandwidthRatioClass(gpus)
 }
 
@@ -9516,7 +9543,16 @@ func loadProbeCache(cacheDir string, model *ModelProfile, ctxSize int, ubatch in
 
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		// A probe filed under the margin-reduced key (before identities used
+		// the cards' own totals) is still this hardware's evidence.
+		keyed := marginKeyedGPUs(gpus)
+		if keyed == nil {
+			return nil
+		}
+		path = probeCachePath(cacheDir, model, ctxSize, ubatch, kvQuality, kvPlacement, backendTag, keyed, probeParallelKey(parallel))
+		if data, err = os.ReadFile(path); err != nil {
+			return nil
+		}
 	}
 	var modTime time.Time
 	if info, statErr := os.Stat(path); statErr == nil {

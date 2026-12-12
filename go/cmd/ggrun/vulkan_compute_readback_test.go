@@ -143,52 +143,64 @@ func cudaReadbackBackend() *backendInfo {
 	return &backendInfo{Path: "/b/llama-server", Tag: "llama", Identity: "build-1", Dialect: "llama"}
 }
 
-// The plan here holds back no VRAM margin. Under a margin the packer keys its
-// reads by margin-reduced card totals while launches record under the cards'
-// own totals, for CUDA launches as well; that readback is not covered here.
+// Vulkan log rows -> recorded measurement -> the next plan's packer charges
+// each card the measured buffer, with and without the mixed mode's VRAM
+// margin (the margin shrinks the totals the packer sees, never the key).
 func TestVulkanLaunchComputeBuffersReachNextPlan(t *testing.T) {
-	readbackGate(t)
-	dir := t.TempDir()
-	cfg := config.Defaults()
-	cfg.CacheDir = dir
-	model, caps, be := readbackModel(dir), readbackCaps(), vulkanReadbackBackend()
-	req := readbackRequest(t, model.Path, readbackSelection())
-	if req.VRAMHeadroomMB != 0 {
-		t.Fatalf("premise: the request holds back a %d MiB VRAM margin", req.VRAMHeadroomMB)
+	for _, tc := range []struct {
+		name  string
+		mixed bool
+	}{{"no margin", false}, {"mixed-mode margin", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			readbackGate(t)
+			dir := t.TempDir()
+			cfg := config.Defaults()
+			cfg.CacheDir = dir
+			model, caps, be := readbackModel(dir), readbackCaps(), vulkanReadbackBackend()
+			req := readbackRequest(t, model.Path, readbackSelection())
+			if tc.mixed {
+				applyMixedPolicy(req, func(string) {})
+				if req.VRAMHeadroomMB <= 0 {
+					t.Fatalf("premise: the mixed mode set no VRAM margin")
+				}
+			}
+			assertMeasuredComputeReachesPacker(t, req, cfg, model, be, caps, func(cold *placement.Strategy) {
+				got := recordMeasuredLaunchProbes(req, cfg, model, cold, be, caps, readbackLog(t), nil, 0)
+				for gpu, mb := range readbackMeasured {
+					if got[gpu] != mb {
+						t.Fatalf("recorded compute buffers %v, want %v (by GPU, from the log's Vulkan rows)", got, readbackMeasured)
+					}
+				}
+			})
+		})
 	}
+}
 
+// assertMeasuredComputeReachesPacker plans cold, records through record, and
+// plans again: every card must then be charged the unmeasured overhead plus
+// exactly its measured buffer, not the cold estimate.
+func assertMeasuredComputeReachesPacker(t *testing.T, req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, record func(cold *placement.Strategy)) {
+	t.Helper()
+	dir := cfg.CacheDir
 	cold := readbackPlan(t, req, model, be, dir, caps)
-	if len(cold.ResourceLedger.MissingComputeGPUs) == 0 {
-		t.Fatalf("premise: the cold plan already holds a compute measurement")
-	}
 	coldEstimate := cold.UBatchSize * model.HiddenSize * model.NumLayers * 42 / 1_000_000
 	if cold.UBatchSize != 2048 || fixedByGPU(cold)[0] < coldEstimate {
 		t.Fatalf("premise: GPU 0 is not charged the cold estimate %d MiB at -ub %d: fixed %v", coldEstimate, cold.UBatchSize, fixedByGPU(cold))
 	}
-
-	got := recordMeasuredLaunchProbes(req, cfg, model, cold, be, caps, readbackLog(t), nil, 0)
-	for gpu, mb := range readbackMeasured {
-		if got[gpu] != mb {
-			t.Fatalf("recorded compute buffers %v, want %v (by GPU, from the log's Vulkan rows)", got, readbackMeasured)
-		}
-	}
-
+	record(cold)
 	warm := readbackPlan(t, req, model, be, dir, caps)
 	if warm.ContextSize != cold.ContextSize || warm.UBatchSize != cold.UBatchSize || warm.Parallel != cold.Parallel {
 		t.Fatalf("premise: the second plan changed its probe key: ctx %d/%d ub %d/%d par %d/%d",
 			cold.ContextSize, warm.ContextSize, cold.UBatchSize, warm.UBatchSize, cold.Parallel, warm.Parallel)
 	}
 	if missing := warm.ResourceLedger.MissingComputeGPUs; len(missing) != 0 {
-		t.Fatalf("the next plan still lacks compute for GPUs %v", missing)
+		t.Fatalf("the next plan's ledger still lacks compute for GPUs %v", missing)
 	}
-	coldGraph, warmGraph := graphByGPU(cold), graphByGPU(warm)
+	fixed := fixedByGPU(warm)
 	for gpu, mb := range readbackMeasured {
-		if warmGraph[gpu]-coldGraph[gpu] != mb {
-			t.Errorf("GPU %d graph %d -> %d, want the measured %d MiB added", gpu, coldGraph[gpu], warmGraph[gpu], mb)
+		if want := placement.UnmeasuredCUDAOverheadMB + mb; fixed[gpu] != want {
+			t.Errorf("GPU %d packer reserve %d MiB, want overhead + measured = %d (cold estimate %d)", gpu, fixed[gpu], want, coldEstimate)
 		}
-	}
-	if fixed := fixedByGPU(warm)[0]; fixed >= coldEstimate {
-		t.Errorf("GPU 0 is still charged the cold estimate: fixed %d MiB, cold estimate %d MiB", fixed, coldEstimate)
 	}
 }
 
@@ -279,6 +291,25 @@ func TestHandPlacedMixedLaunchRecordsNoComputeRows(t *testing.T) {
 	if missing := readbackPlan(t, req, model, be, dir, caps).ResourceLedger.MissingComputeGPUs; len(missing) == 0 {
 		t.Fatal("the next plan read compute buffers a hand placement measured")
 	}
+}
+
+// A CUDA plan that holds back a VRAM margin reads what its launch recorded
+// under the cards' own totals. Before, the packer keyed its reads by the
+// margin-reduced totals and never found them.
+func TestCUDAPlanWithVRAMMarginReadsLaunchProbe(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Defaults()
+	cfg.CacheDir = dir
+	model, caps, cuda := readbackModel(dir), readbackCaps(), cudaReadbackBackend()
+	req := readbackRequest(t, model.Path, nil)
+	req.VRAMHeadroomMB = 3000
+	assertMeasuredComputeReachesPacker(t, req, cfg, model, cuda, caps, func(cold *placement.Strategy) {
+		cudaLog := strings.NewReplacer("Vulkan0", "CUDA0", "Vulkan1", "CUDA1", "Vulkan2", "CUDA2").Replace(readbackLog(t))
+		if !placement.RunPostLaunchModelProbe(dir, model, cold.ContextSize, cold.UBatchSize, cold.KVQuality, cold.KVPlacement,
+			scopedProbeBackendTagForStrategy(req, model, cuda, cold), caps.GPUs, cold.Parallel, cudaLog, nil) {
+			t.Fatal("premise: the CUDA launch recorded nothing")
+		}
+	})
 }
 
 // The namespace changes only for a build reached through a non-CUDA dialect
