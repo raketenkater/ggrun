@@ -130,6 +130,7 @@ LLM_INSTALL_MODE=release ./install.sh      # require a prebuilt bundle
 LLM_INSTALL_MODE=build ./install.sh        # force source build
 LLM_INSTALL_BACKEND=skip ./install.sh      # install launcher/tools only
 LLM_INSTALL_PY_DEPS=skip ./install.sh      # skip downloader Python deps
+./install.sh --no-client                   # skip ggrun-client (or LLM_INSTALL_CLIENT=skip)
 LLM_INSTALL_PREFIX=/usr/local/bin ./install.sh
 ```
 

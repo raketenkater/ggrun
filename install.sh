@@ -33,7 +33,11 @@
 #   LLM_INSTALL_PROMPT=0                                  never ask guided setup questions
 #   LLM_INSTALL_SCAN_SYSTEM=0                             do not search the machine for
 #                                                         existing llama.cpp / CUDA
+#   LLM_INSTALL_CLIENT=auto|skip                           default: auto (also install ggrun-client)
+#   GGRUN_CLIENT_VERSION=<tag>                             ggrun-client release; default: newest
+#   LLM_INSTALL_CLIENT_RELEASE_DIR=<dir>                   local ggrun-client binary + SHA256SUMS
 #   ./install.sh --discover                               print what is already installed
+#   ./install.sh --no-client                              same as LLM_INSTALL_CLIENT=skip
 
 set -Eeuo pipefail
 
@@ -91,20 +95,25 @@ show_help() {
 
 DISCOVER_ONLY=0
 [[ "${LLM_INSTALL_DISCOVER_ONLY:-0}" == "1" ]] && DISCOVER_ONLY=1
-case "${1:-}" in
-    -h|--help)
-        show_help
-        exit 0
-        ;;
-    --discover)
-        DISCOVER_ONLY=1
-        ;;
-    "") ;;
-    *)
-        printf 'Unknown argument: %s\nRun %s --help for usage.\n' "$1" "$0" >&2
-        exit 2
-        ;;
-esac
+CLIENT_MODE="${LLM_INSTALL_CLIENT:-auto}"
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help)
+            show_help
+            exit 0
+            ;;
+        --discover)
+            DISCOVER_ONLY=1
+            ;;
+        --no-client)
+            CLIENT_MODE=skip
+            ;;
+        *)
+            printf 'Unknown argument: %s\nRun %s --help for usage.\n' "$arg" "$0" >&2
+            exit 2
+            ;;
+    esac
+done
 
 # ── Failure diagnostics + one-click GitHub issue ────────────────────────────
 # Turn a failed install into "here's everything needed to fix it": on a fatal
@@ -227,6 +236,10 @@ esac
 case "$MAIN_IMPL" in
     go|bash) ;;
     *) err "unknown main implementation: $MAIN_IMPL"; exit 1 ;;
+esac
+case "$CLIENT_MODE" in
+    auto|skip) ;;
+    *) err "unknown client install mode: $CLIENT_MODE"; exit 1 ;;
 esac
 
 if (( ! DISCOVER_ONLY )); then
@@ -2660,6 +2673,173 @@ if [[ -n "$BACKEND_REPO" ]]; then
     ok "Backend ready: $INSTALL_DIR/llama-server"
 fi
 
+# ── Stage 5b: ggrun-client ──────────────────────────────────────────────────
+# ggrun-client connects Claude Code on another computer to this server. It is
+# a separate release; its binary is checked against that release's SHA256SUMS
+# (the client publishes no cosign bundle). A failure only warns: ggrun is ready.
+CLIENT_REPO="raketenkater/ggrun-client"
+CLIENT_RELEASE_DIR="${LLM_INSTALL_CLIENT_RELEASE_DIR:-}"
+CLIENT_RETRY="curl -fsSL https://raw.githubusercontent.com/$CLIENT_REPO/main/install.sh | GGRUN_CLIENT_INSTALL_DIR=\"$INSTALL_DIR\" sh"
+
+# semver_at_least A B: A >= B by semver precedence, so v0.1.0-alpha.10 is
+# newer than v0.1.0-alpha.8 and v0.1.0 is newer than both.
+semver_at_least() {
+    local re='^v?([0-9]+)\.([0-9]+)\.([0-9]+)(-([0-9A-Za-z.-]+))?(\+.*)?$'
+    local a1 a2 a3 ap b1 b2 b3 bp i x y
+    local -a ai bi
+    [[ "$1" =~ $re ]] || return 1
+    a1="${BASH_REMATCH[1]}" a2="${BASH_REMATCH[2]}" a3="${BASH_REMATCH[3]}" ap="${BASH_REMATCH[5]}"
+    [[ "$2" =~ $re ]] || return 1
+    b1="${BASH_REMATCH[1]}" b2="${BASH_REMATCH[2]}" b3="${BASH_REMATCH[3]}" bp="${BASH_REMATCH[5]}"
+    (( 10#$a1 != 10#$b1 )) && { (( 10#$a1 > 10#$b1 )); return; }
+    (( 10#$a2 != 10#$b2 )) && { (( 10#$a2 > 10#$b2 )); return; }
+    (( 10#$a3 != 10#$b3 )) && { (( 10#$a3 > 10#$b3 )); return; }
+    [[ -z "$ap" ]] && return 0
+    [[ -z "$bp" ]] && return 1
+    IFS=. read -r -a ai <<<"$ap"
+    IFS=. read -r -a bi <<<"$bp"
+    for (( i = 0; i < ${#ai[@]} && i < ${#bi[@]}; i++ )); do
+        x="${ai[i]}" y="${bi[i]}"
+        [[ "$x" == "$y" ]] && continue
+        if [[ "$x" =~ ^[0-9]+$ && "$y" =~ ^[0-9]+$ ]]; then (( 10#$x > 10#$y )); return; fi
+        [[ "$x" =~ ^[0-9]+$ ]] && return 1
+        [[ "$y" =~ ^[0-9]+$ ]] && return 0
+        [[ "$x" > "$y" ]]; return
+    done
+    (( ${#ai[@]} >= ${#bi[@]} ))
+}
+
+client_asset_name() {
+    local os arch
+    case "$(uname -s)" in
+        Linux) os=linux ;;
+        Darwin) os=darwin ;;
+        *) return 1 ;;
+    esac
+    case "$(uname -m)" in
+        x86_64|amd64) arch=amd64 ;;
+        arm64|aarch64) arch=arm64 ;;
+        *) return 1 ;;
+    esac
+    printf 'ggrun-client-%s-%s\n' "$os" "$arch"
+}
+
+client_version_of() {
+    run_bounded_probe "$1" version \
+        | grep -Eo 'v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' | head -n 1 || true
+}
+
+# Every ggrun-client release so far is a pre-release, which /releases/latest
+# skips: take the newest published release, as the client's own installer does.
+# When the API is rate-limited, take the newest tag from the release feed whose
+# SHA256SUMS exists.
+client_latest_tag() {
+    local tag t
+    tag="$(curl -fsSL -A ggrun-installer "https://api.github.com/repos/$CLIENT_REPO/releases?per_page=1" 2>/dev/null \
+        | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+    if [[ -z "$tag" ]]; then
+        for t in $(curl -fsSL -A ggrun-installer "https://github.com/$CLIENT_REPO/releases.atom" 2>/dev/null \
+            | grep -Eo '/releases/tag/[A-Za-z0-9._-]+' | sed 's#.*/##' | head -n 5 || true); do
+            if curl -fsIL -A ggrun-installer -o /dev/null "https://github.com/$CLIENT_REPO/releases/download/$t/SHA256SUMS" 2>/dev/null; then
+                tag="$t"
+                break
+            fi
+        done
+    fi
+    [[ -n "$tag" ]] && printf '%s\n' "$tag"
+}
+
+# fetch_ggrun_client TMP ASSET TAG stages the asset and SHA256SUMS in TMP.
+fetch_ggrun_client() {
+    local tmp="$1" asset="$2" tag="$3" base
+    if [[ -n "$CLIENT_RELEASE_DIR" ]]; then
+        cp "$CLIENT_RELEASE_DIR/$asset" "$CLIENT_RELEASE_DIR/SHA256SUMS" "$tmp/" 2>/dev/null \
+            || { warn "$CLIENT_RELEASE_DIR has no $asset and SHA256SUMS"; return 1; }
+        return 0
+    fi
+    base="https://github.com/$CLIENT_REPO/releases/download/$tag"
+    say "  Downloading ggrun-client $tag ($asset)"
+    curl -fsSL --proto '=https' --retry 3 -A ggrun-installer "$base/$asset" -o "$tmp/$asset" \
+        && curl -fsSL --proto '=https' --retry 3 -A ggrun-installer "$base/SHA256SUMS" -o "$tmp/SHA256SUMS" \
+        || { warn "Could not download ggrun-client $tag from github.com"; return 1; }
+}
+
+install_ggrun_client() {
+    local dest="$INSTALL_DIR/ggrun-client" asset existing="" have="" tag new tmp rc=0 other raw
+    asset="$(client_asset_name)" || { warn "ggrun-client has no release binary for $(uname -s) $(uname -m)"; return 1; }
+    if [[ -x "$dest" ]]; then
+        existing="$dest"
+    else
+        existing="$(command -v ggrun-client 2>/dev/null || true)"
+    fi
+    if [[ -n "$existing" ]]; then
+        have="$(client_version_of "$existing")"
+        # A source build reports "dev" and may be newer than any release:
+        # keep a client without a release version unless a tag is named.
+        if [[ -z "$have" && -z "${GGRUN_CLIENT_VERSION:-}" ]]; then
+            raw="$(run_bounded_probe "$existing" version | head -n 1 || true)"
+            ok "ggrun-client at $existing reports version '$raw'; kept, run with GGRUN_CLIENT_VERSION=<tag> to replace it"
+            CLIENT_PATH="$existing"
+            return 0
+        fi
+    fi
+    tag="${GGRUN_CLIENT_VERSION:-}"
+    if [[ -z "$tag" && -z "$CLIENT_RELEASE_DIR" ]]; then
+        tag="$(client_latest_tag || true)"
+        [[ -n "$tag" ]] || { warn "Could not find the newest ggrun-client release (GitHub unreachable or rate-limited)"; return 1; }
+    fi
+    if [[ -n "$tag" && ! "$tag" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        warn "Invalid ggrun-client version: $tag"
+        return 1
+    fi
+    if [[ -n "$have" && -n "$tag" ]] && semver_at_least "$have" "$tag"; then
+        ok "ggrun-client $have already installed at $existing"
+        CLIENT_PATH="$existing"
+        return 0
+    fi
+    tmp="$(mktemp -d)" || return 1
+    if ! fetch_ggrun_client "$tmp" "$asset" "$tag"; then
+        rc=1
+    elif ! verify_release_checksum "$tmp" "$asset"; then
+        warn "ggrun-client $asset failed its SHA256SUMS check; not installing it"
+        rc=1
+    else
+        chmod 0755 "$tmp/$asset"
+        new="$(client_version_of "$tmp/$asset")"
+        if [[ -z "$new" ]]; then
+            warn "The ggrun-client binary does not run on this machine"
+            rc=1
+        elif [[ -n "$have" ]] && semver_at_least "$have" "$new"; then
+            ok "ggrun-client $have already installed at $existing"
+            CLIENT_PATH="$existing"
+        elif mkdir -p "$INSTALL_DIR" && install -m 0755 "$tmp/$asset" "$dest"; then
+            ok "Installed ggrun-client $new at $dest"
+            CLIENT_PATH="$dest"
+            other="$(command -v ggrun-client 2>/dev/null || true)"
+            if [[ -n "$other" && "$other" != "$dest" ]]; then
+                warn "Another ggrun-client comes first on PATH: $other"
+            fi
+        else
+            warn "Could not write $dest"
+            rc=1
+        fi
+    fi
+    rm -rf "$tmp"
+    return "$rc"
+}
+
+CLIENT_PATH=""
+say ""
+if [[ "$CLIENT_MODE" == "skip" ]]; then
+    say "ggrun-client: skipped (--no-client or LLM_INSTALL_CLIENT=skip)"
+else
+    say "── ggrun-client: Claude Code on another computer; skip with --no-client ──"
+    if ! install_ggrun_client; then
+        warn "ggrun-client was not installed; ggrun itself is ready. Retry with:"
+        say  "    $CLIENT_RETRY"
+    fi
+fi
+
 # ── Stage 6: PATH hint ──────────────────────────────────────────────────────
 say ""
 if ! echo ":$PATH:" | grep -q ":$INSTALL_DIR:"; then
@@ -2682,6 +2862,7 @@ if [[ -x "$INSTALL_DIR/llama-server" ]]; then
 else
     say "Backend:   not installed (launcher-only mode)"
 fi
+[[ -n "$CLIENT_PATH" ]] && say "Client:    $CLIENT_PATH"
 say ""
 say "Next:"
 say "  $INSTALL_DIR/ggrun            # interactive GUI"

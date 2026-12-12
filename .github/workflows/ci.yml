@@ -284,6 +284,16 @@ jobs:
         with:
           go-version-file: go/go.mod
           cache: false
+      # Authenticated fetch, so the default-path checks below test the install
+      # logic without an unauthenticated download that rate limits can break.
+      - name: Fetch the newest ggrun-client release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir="$RUNNER_TEMP/ggrun-client"
+          tag="$(gh api 'repos/raketenkater/ggrun-client/releases?per_page=1' --jq '.[0].tag_name')"
+          gh release download -R raketenkater/ggrun-client "$tag" -p ggrun-client-linux-amd64 -p SHA256SUMS -D "$dir"
+          echo "LLM_INSTALL_CLIENT_RELEASE_DIR=$dir" >> "$GITHUB_ENV"
       - name: Install Go command to a temporary prefix
         run: |
           tmp="$(mktemp -d)"
@@ -298,6 +308,35 @@ jobs:
           test -x "$tmp/bin/download_any_gguf.py"
           test -x "$tmp/bin/model_index.py"
           "$tmp/bin/ggrun" version | grep -q 'ggrun'
+          # The default flow also installs ggrun-client next to ggrun.
+          test -x "$tmp/bin/ggrun-client"
+          "$tmp/bin/ggrun-client" version
+      - name: Install with --no-client leaves ggrun-client out
+        run: |
+          tmp="$(mktemp -d)"
+          LLM_INSTALL_MODE=build \
+            LLM_INSTALL_BACKEND=skip \
+            LLM_INSTALL_PREFIX="$tmp/bin" \
+            LLM_INSTALL_PY_DEPS=skip \
+            LLM_INSTALL_NONINTERACTIVE=1 \
+            ./install.sh --no-client | tee "$tmp/out"
+          test -x "$tmp/bin/ggrun"
+          test ! -e "$tmp/bin/ggrun-client"
+          grep -q 'ggrun-client: skipped' "$tmp/out"
+      # The live download path: GitHub may rate-limit the runner, so either
+      # outcome passes as long as the installer itself succeeds.
+      - name: Install ggrun-client from github.com (installed or warned)
+        run: |
+          tmp="$(mktemp -d)"
+          LLM_INSTALL_CLIENT_RELEASE_DIR= \
+            LLM_INSTALL_MODE=scripts \
+            LLM_INSTALL_BACKEND=skip \
+            LLM_INSTALL_GO=skip \
+            LLM_INSTALL_PREFIX="$tmp/bin" \
+            LLM_INSTALL_PY_DEPS=skip \
+            LLM_INSTALL_NONINTERACTIVE=1 \
+            ./install.sh | tee "$tmp/out"
+          grep -Eq 'Installed ggrun-client|ggrun-client was not installed' "$tmp/out"
 
   package-smoke:
     runs-on: ubuntu-latest
@@ -345,7 +384,16 @@ jobs:
           python -m pytest -p no:cacheprovider tests/test_measure_bandwidth.py tests/test_download_integrity.py tests/test_downloader_quant.py
       - name: Build Windows package and install from local release dir
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # Authenticated fetch of the newest ggrun-client release, so the client
+          # checks below do not depend on an unauthenticated download.
+          $clientDir = Join-Path $env:RUNNER_TEMP 'ggrun-client'
+          $clientTag = gh api 'repos/raketenkater/ggrun-client/releases?per_page=1' --jq '.[0].tag_name'
+          gh release download -R raketenkater/ggrun-client $clientTag -p ggrun-client-windows-amd64.exe -p SHA256SUMS -D $clientDir
+          if ($LASTEXITCODE -ne 0) { throw 'could not fetch the ggrun-client release' }
+          $env:LLM_INSTALL_CLIENT_RELEASE_DIR = $clientDir
           go build -C go -trimpath -o ggrun.exe ./cmd/ggrun
           go build -o "$env:RUNNER_TEMP/fake-llama-server.exe" ./tests/fake_llama_server.go
           $tmp = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
@@ -364,6 +412,24 @@ jobs:
           & (Join-Path $app '.bin/ggrun.exe') --version
           if (!(Test-Path (Join-Path $app '.bin/llama-server.exe'))) { throw 'installed llama-server.exe missing' }
           if (!(Test-Path (Join-Path $app 'ggrun.cmd'))) { throw 'installed ggrun.cmd missing' }
+          # The default flow also installs ggrun-client next to ggrun.cmd.
+          $clientExe = Join-Path $app 'ggrun-client.exe'
+          $released = @(& $clientExe version)[0]
+          if ($LASTEXITCODE -ne 0) { throw 'installed ggrun-client.exe did not run' }
+          # A source build reporting "dev" is kept unless GGRUN_CLIENT_VERSION names a tag.
+          $fake = Join-Path $tmp 'fake-client'
+          New-Item -ItemType Directory -Force -Path $fake | Out-Null
+          Set-Content -Path (Join-Path $fake 'main.go') -Encoding ASCII -Value @(
+            'package main', 'import "fmt"', 'func main() { fmt.Println("dev") }')
+          go build -o $clientExe (Join-Path $fake 'main.go')
+          $out = (./install.ps1 -InstallDir $app -ReleaseDir $release -NoPath *>&1 | Out-String)
+          Write-Host $out
+          if ($out -notmatch "reports version 'dev'; kept") { throw 'a dev ggrun-client was not reported as kept' }
+          if (@(& $clientExe version)[0] -ne 'dev') { throw 'the installer replaced a dev ggrun-client' }
+          $env:GGRUN_CLIENT_VERSION = $released
+          ./install.ps1 -InstallDir $app -ReleaseDir $release -NoPath
+          $env:GGRUN_CLIENT_VERSION = ''
+          if (@(& $clientExe version)[0] -ne $released) { throw 'GGRUN_CLIENT_VERSION did not replace the dev ggrun-client' }
           & python -c 'import huggingface_hub, tqdm'
           if ($LASTEXITCODE -ne 0) { throw 'Windows installer did not prepare Python download dependencies' }
 
@@ -559,7 +625,7 @@ jobs:
         shell: cmd
         env:
           LLM_INSTALL_SKIP_RELEASE_API: '1'
-        run: powershell -ExecutionPolicy Bypass -File install.ps1 -Backend cpu -NoPath -AssumeYes -InstallDir "%USERPROFILE%\ggrun-web"
+        run: powershell -ExecutionPolicy Bypass -File install.ps1 -Backend cpu -NoPath -AssumeYes -NoClient -InstallDir "%USERPROFILE%\ggrun-web"
       - name: Smoke test the fallback install
         shell: pwsh
         run: |
@@ -567,3 +633,4 @@ jobs:
           & "$env:USERPROFILE\ggrun-web\.bin\ggrun.exe" version
           & "$env:USERPROFILE\ggrun-web\.bin\llama-server.exe" --version
           if ($LASTEXITCODE -ne 0) { throw 'fallback-installed backend did not run' }
+          if (Test-Path "$env:USERPROFILE\ggrun-web\ggrun-client.exe") { throw '-NoClient still installed ggrun-client' }
