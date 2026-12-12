@@ -10,6 +10,11 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Backend cuda
 
 .EXAMPLE
 iwr -useb https://raw.githubusercontent.com/raketenkater/ggrun/main/install.ps1 | iex
+
+.NOTES
+Also installs ggrun-client (Claude Code on another computer) next to ggrun.cmd.
+Skip it with -NoClient or LLM_INSTALL_CLIENT=skip; GGRUN_CLIENT_VERSION pins
+its release and LLM_INSTALL_CLIENT_RELEASE_DIR reads it from a local folder.
 #>
 [CmdletBinding()]
 param(
@@ -22,11 +27,13 @@ param(
     [string]$LlamaCppRef = 'master',
     [string]$CudaArchitectures = '',
     [switch]$NoPath,
-    [switch]$AssumeYes
+    [switch]$AssumeYes,
+    [switch]$NoClient
 )
 
 $ErrorActionPreference = 'Stop'
 $Repo = 'raketenkater/ggrun'
+$ClientRepo = 'raketenkater/ggrun-client'
 
 if (-not $PSBoundParameters.ContainsKey('Backend') -and (Get-Command 'nvidia-smi' -ErrorAction SilentlyContinue)) {
     try {
@@ -240,6 +247,126 @@ function Install-ReleaseBundle([string]$Name, [bool]$Required) {
         if (Test-Path $src) { Copy-Item $src (Join-Path $InstallDir $file) -Force }
     }
     return $true
+}
+
+function Test-SemverAtLeast([string]$A, [string]$B) {
+    # True when version A >= B by semver precedence: v0.1.0-alpha.10 is newer
+    # than v0.1.0-alpha.8, and v0.1.0 is newer than both.
+    $re = '^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$'
+    $ma = [regex]::Match($A, $re)
+    $mb = [regex]::Match($B, $re)
+    if (!$ma.Success -or !$mb.Success) { return $false }
+    for ($i = 1; $i -le 3; $i++) {
+        $x = [decimal]$ma.Groups[$i].Value
+        $y = [decimal]$mb.Groups[$i].Value
+        if ($x -ne $y) { return ($x -gt $y) }
+    }
+    $pa = $ma.Groups[4].Value
+    $pb = $mb.Groups[4].Value
+    if (!$pa) { return $true }
+    if (!$pb) { return $false }
+    $ia = $pa.Split('.')
+    $ib = $pb.Split('.')
+    for ($i = 0; $i -lt $ia.Count -and $i -lt $ib.Count; $i++) {
+        $x = $ia[$i]
+        $y = $ib[$i]
+        if ($x -ceq $y) { continue }
+        $xn = $x -match '^\d+$'
+        $yn = $y -match '^\d+$'
+        if ($xn -and $yn) { return ([decimal]$x -gt [decimal]$y) }
+        if ($xn) { return $false }
+        if ($yn) { return $true }
+        return ([string]::CompareOrdinal($x, $y) -gt 0)
+    }
+    return ($ia.Count -ge $ib.Count)
+}
+
+function Get-ClientVersion([string]$Exe) {
+    try {
+        $out = (& $Exe version 2>$null | Out-String)
+        if ($out -match 'v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?') { return $Matches[0] }
+    } catch { }
+    return ''
+}
+
+function Get-ClientLatestTag {
+    # Every ggrun-client release so far is a pre-release, which /releases/latest
+    # skips: take the newest published release, as the client's installer does.
+    # When the API is rate-limited, take the newest feed tag with a SHA256SUMS.
+    try {
+        $newest = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$ClientRepo/releases?per_page=1"
+        $tag = @($newest)[0].tag_name
+        if ($tag) { return $tag }
+    } catch { }
+    try {
+        $feed = (Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$ClientRepo/releases.atom").Content
+        $tags = @([regex]::Matches($feed, '/releases/tag/([A-Za-z0-9._-]+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -First 5)
+        foreach ($t in $tags) {
+            try {
+                Invoke-WebRequest -UseBasicParsing -Method Head -Uri "https://github.com/$ClientRepo/releases/download/$t/SHA256SUMS" | Out-Null
+                return $t
+            } catch { }
+        }
+    } catch { }
+    return ''
+}
+
+function Install-GgrunClient {
+    # Installs ggrun-client.exe next to ggrun.cmd (the folder the installer puts
+    # on PATH), checked against its release SHA256SUMS; the client publishes no
+    # signature. Throws on failure; the caller only warns. Returns its path.
+    $asset = 'ggrun-client-windows-amd64.exe'
+    $dest = Join-Path $InstallDir 'ggrun-client.exe'
+    $existing = ''
+    if (Test-Path $dest) {
+        $existing = $dest
+    } else {
+        $found = Get-Command 'ggrun-client' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($found) { $existing = $found.Source }
+    }
+    $have = ''
+    if ($existing) { $have = Get-ClientVersion $existing }
+    $localDir = $env:LLM_INSTALL_CLIENT_RELEASE_DIR
+    $tag = $env:GGRUN_CLIENT_VERSION
+    if (!$tag -and !$localDir) {
+        $tag = Get-ClientLatestTag
+        if (!$tag) { throw 'Could not find the newest ggrun-client release (GitHub unreachable or rate-limited).' }
+    }
+    if ($tag -and $tag -notmatch '^[A-Za-z0-9._-]+$') { throw "Invalid ggrun-client version: $tag" }
+    if ($have -and $tag -and (Test-SemverAtLeast $have $tag)) {
+        Ok "ggrun-client $have already installed at $existing"
+        return $existing
+    }
+
+    $dir = Join-Path $tmp 'ggrun-client'
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $file = Join-Path $dir $asset
+    $sums = Join-Path $dir 'SHA256SUMS'
+    if ($localDir) {
+        Copy-Item (Join-Path $localDir $asset) $file
+        Copy-Item (Join-Path $localDir 'SHA256SUMS') $sums
+    } else {
+        $base = "https://github.com/$ClientRepo/releases/download/$tag"
+        Say "Downloading: ggrun-client $tag ($asset)"
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset" -OutFile $file
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile $sums
+    }
+    $line = @(Get-Content $sums | Where-Object { $_ -match ('\s\*?' + [regex]::Escape($asset) + '$') })
+    if ($line.Count -ne 1) { throw "SHA256SUMS has no single entry for $asset; not installing it." }
+    $expected = ($line[0] -split '\s+')[0].ToLowerInvariant()
+    $actual = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) { throw "Checksum mismatch for $asset; not installing it." }
+    Ok "Verified checksum for $asset"
+
+    $new = Get-ClientVersion $file
+    if (!$new) { throw 'The ggrun-client binary does not run on this machine.' }
+    if ($have -and (Test-SemverAtLeast $have $new)) {
+        Ok "ggrun-client $have already installed at $existing"
+        return $existing
+    }
+    Copy-Item $file $dest -Force
+    Ok "Installed ggrun-client $new at $dest"
+    return $dest
 }
 
 function Write-CmdWrapper([string]$Path, [string]$ArgsLine) {
@@ -661,6 +788,11 @@ function Report-InstallFailure($ErrorRecord) {
     Say "    $url"
 }
 
+if ($env:LLM_INSTALL_CLIENT -and @('auto', 'skip') -notcontains $env:LLM_INSTALL_CLIENT) {
+    Fail "Unknown LLM_INSTALL_CLIENT value '$env:LLM_INSTALL_CLIENT' (use auto or skip)"
+}
+if ($env:LLM_INSTALL_CLIENT -eq 'skip') { $NoClient = $true }
+
 Say '=== ggrun native Windows installer ==='
 Say "Install dir: $InstallDir"
 Say "Backend:     $Backend"
@@ -781,6 +913,21 @@ try {
         $env:LLM_APP_HOME = $oldAppHome
     }
 
+    $clientExe = ''
+    Say ''
+    if ($NoClient) {
+        Say 'ggrun-client: skipped (-NoClient or LLM_INSTALL_CLIENT=skip)'
+    } else {
+        Say '-- ggrun-client: Claude Code on another computer; skip with -NoClient --'
+        try {
+            $clientExe = Install-GgrunClient
+        } catch {
+            Warn "ggrun-client was not installed: $($_.Exception.Message)"
+            Warn 'ggrun itself is ready. Retry with:'
+            Say "    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/$ClientRepo/main/install.ps1))) -InstallDir '$InstallDir' -NoPath"
+        }
+    }
+
     Ok 'Installed native Windows ggrun'
     Ok 'CLI, hardware detection, and backend startup checks passed'
     Say ''
@@ -790,6 +937,7 @@ try {
     Say "CLI/GUI: $InstallDir\ggrun.cmd   (no arguments opens the GUI)"
     Say "Models:  $models"
     Say "Config:  $cfgPath"
+    if ($clientExe) { Say "Client:  $clientExe" }
     Say ''
     Say 'Next:'
     Say "  $InstallDir\ggrun.cmd                 # interactive GUI"

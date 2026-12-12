@@ -501,3 +501,84 @@ class InstallerInstallsTheLatestRelease(unittest.TestCase):
         old, _ = self.signature(cosign_rc=0, bundle=False)
         self.assertEqual(old.returncode, 0)
         self.assertIn("no SHA256SUMS.bundle", old.stdout)
+
+
+class InstallerInstallsGgrunClient(unittest.TestCase):
+    """install.sh also installs ggrun-client from its checksummed release; a
+    failure only warns, and a current client is not installed again."""
+
+    helpers = 'say() { echo "$*"; }; ok() { echo "OK $*"; }; warn() { echo "WARN $*"; }\n'
+    names = ("semver_at_least", "client_asset_name", "client_version_of", "client_latest_tag",
+             "fetch_ggrun_client", "install_ggrun_client", "verify_release_checksum", "run_bounded_probe")
+
+    def test_semver_order_counts_prerelease_numbers(self):
+        script = function("install.sh", "semver_at_least") + "\n"
+        cases = (("v0.1.0-alpha.10", "v0.1.0-alpha.8", True), ("v0.1.0-alpha.8", "v0.1.0-alpha.10", False),
+                 ("v0.1.0-alpha.8", "v0.1.0-alpha.8", True), ("v0.1.0", "v0.1.0-alpha.8", True),
+                 ("v0.1.0-alpha.8", "v0.1.0", False), ("v0.2.0-alpha.1", "v0.1.9", True),
+                 ("v0.1.0-beta", "v0.1.0-alpha.9", True), ("v0.1.0-alpha", "v0.1.0-alpha.1", False),
+                 ("dev", "v0.1.0", False))
+        for a, b, want in cases:
+            with self.subTest(a=a, b=b):
+                got = subprocess.run(["bash", "-euo", "pipefail", "-c", script + f'semver_at_least "{a}" "{b}"'])
+                self.assertEqual(got.returncode == 0, want)
+
+    def run_install(self, tmp, release_version, installed_version=None, corrupt=False, tag=""):
+        prefix, release = tmp / "prefix", tmp / "release"
+        prefix.mkdir(exist_ok=True)
+        release.mkdir(exist_ok=True)
+        if installed_version:
+            (prefix / "ggrun-client").write_text(f"#!/bin/sh\necho {installed_version}\n")
+            (prefix / "ggrun-client").chmod(0o755)
+        script = self.helpers + "\n".join(function("install.sh", n) for n in self.names)
+        script += f'''
+asset="$(client_asset_name)"
+printf '#!/bin/sh\\necho {release_version}\\n' > "{release}/$asset"
+(cd "{release}" && sha256sum "$asset" > SHA256SUMS)
+{'echo tampered >> "' + str(release) + '/$asset"' if corrupt else ''}
+PATH=/usr/bin:/bin
+INSTALL_DIR="{prefix}"
+CLIENT_RELEASE_DIR="{'' if tag else release}"
+GGRUN_CLIENT_VERSION="{tag}"
+CLIENT_PATH=""
+curl() {{ echo "NETWORK $*"; return 7; }}
+install_ggrun_client && echo "RC=0 PATH=$CLIENT_PATH" || echo "RC=1"
+'''
+        return subprocess.run(["bash", "-euo", "pipefail", "-c", script], capture_output=True, text=True)
+
+    def test_installs_the_verified_binary_into_the_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            got = self.run_install(tmp, "v0.1.0-alpha.9")
+            self.assertIn("RC=0", got.stdout, got.stdout + got.stderr)
+            self.assertNotIn("NETWORK", got.stdout)
+            self.assertIn("v0.1.0-alpha.9", (tmp / "prefix" / "ggrun-client").read_text())
+
+    def test_a_bad_checksum_is_not_installed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            got = self.run_install(tmp, "v0.1.0-alpha.9", corrupt=True)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            self.assertIn("RC=1", got.stdout)
+            self.assertIn("failed its SHA256SUMS check", got.stdout)
+            self.assertFalse((tmp / "prefix" / "ggrun-client").exists())
+
+    def test_a_current_client_is_kept_and_an_older_one_replaced(self):
+        for installed, kept in (("v0.1.0-alpha.9", True), ("v0.1.0-alpha.10", True), ("v0.1.0-alpha.8", False)):
+            with self.subTest(installed=installed), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                got = self.run_install(tmp, "v0.1.0-alpha.9", installed_version=installed)
+                self.assertIn("RC=0", got.stdout, got.stdout + got.stderr)
+                body = (tmp / "prefix" / "ggrun-client").read_text()
+                self.assertIn(installed if kept else "v0.1.0-alpha.9", body)
+        with tempfile.TemporaryDirectory() as tmp:
+            got = self.run_install(Path(tmp), "v0.1.0-alpha.9", installed_version="v0.1.0-alpha.9", tag="v0.1.0-alpha.9")
+            self.assertIn("RC=0", got.stdout, got.stdout + got.stderr)
+            self.assertNotIn("NETWORK", got.stdout, "a current client must not be downloaded again")
+
+    def test_the_main_flow_honours_the_opt_out_and_only_warns(self):
+        src = (ROOT / "install.sh").read_text()
+        stage = src.split("# ── Stage 5b: ggrun-client")[1].split("# ── Stage 6")[0]
+        self.assertIn('if [[ "$CLIENT_MODE" == "skip" ]]', stage)
+        self.assertIn("if ! install_ggrun_client; then", stage)
+        self.assertIn("--no-client)", src)

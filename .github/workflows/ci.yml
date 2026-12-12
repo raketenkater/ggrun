@@ -298,6 +298,21 @@ jobs:
           test -x "$tmp/bin/download_any_gguf.py"
           test -x "$tmp/bin/model_index.py"
           "$tmp/bin/ggrun" version | grep -q 'ggrun'
+          # The default flow also installs ggrun-client next to ggrun.
+          test -x "$tmp/bin/ggrun-client"
+          "$tmp/bin/ggrun-client" version
+      - name: Install with --no-client leaves ggrun-client out
+        run: |
+          tmp="$(mktemp -d)"
+          LLM_INSTALL_MODE=build \
+            LLM_INSTALL_BACKEND=skip \
+            LLM_INSTALL_PREFIX="$tmp/bin" \
+            LLM_INSTALL_PY_DEPS=skip \
+            LLM_INSTALL_NONINTERACTIVE=1 \
+            ./install.sh --no-client | tee "$tmp/out"
+          test -x "$tmp/bin/ggrun"
+          test ! -e "$tmp/bin/ggrun-client"
+          grep -q 'ggrun-client: skipped' "$tmp/out"
 
   package-smoke:
     runs-on: ubuntu-latest
@@ -364,6 +379,9 @@ jobs:
           & (Join-Path $app '.bin/ggrun.exe') --version
           if (!(Test-Path (Join-Path $app '.bin/llama-server.exe'))) { throw 'installed llama-server.exe missing' }
           if (!(Test-Path (Join-Path $app 'ggrun.cmd'))) { throw 'installed ggrun.cmd missing' }
+          # The default flow also installs ggrun-client next to ggrun.cmd.
+          & (Join-Path $app 'ggrun-client.exe') version
+          if ($LASTEXITCODE -ne 0) { throw 'installed ggrun-client.exe did not run' }
           & python -c 'import huggingface_hub, tqdm'
           if ($LASTEXITCODE -ne 0) { throw 'Windows installer did not prepare Python download dependencies' }
 
@@ -559,7 +577,7 @@ jobs:
         shell: cmd
         env:
           LLM_INSTALL_SKIP_RELEASE_API: '1'
-        run: powershell -ExecutionPolicy Bypass -File install.ps1 -Backend cpu -NoPath -AssumeYes -InstallDir "%USERPROFILE%\ggrun-web"
+        run: powershell -ExecutionPolicy Bypass -File install.ps1 -Backend cpu -NoPath -AssumeYes -NoClient -InstallDir "%USERPROFILE%\ggrun-web"
       - name: Smoke test the fallback install
         shell: pwsh
         run: |
@@ -567,3 +585,4 @@ jobs:
           & "$env:USERPROFILE\ggrun-web\.bin\ggrun.exe" version
           & "$env:USERPROFILE\ggrun-web\.bin\llama-server.exe" --version
           if ($LASTEXITCODE -ne 0) { throw 'fallback-installed backend did not run' }
+          if (Test-Path "$env:USERPROFILE\ggrun-web\ggrun-client.exe") { throw '-NoClient still installed ggrun-client' }

@@ -94,9 +94,16 @@ being qualified; see [setup and compatibility](docs/remote-claude.md).
 ```sh
 # server: TUI → [x] Claude Code → Remote client → launch; then show the token
 ggrun gateway-token
-# laptop: install the client, then open its menu in your project
-curl -fsSL https://raw.githubusercontent.com/raketenkater/ggrun-client/main/install.sh | sh
+# laptop: open the client menu in your project
 ggrun-client
+```
+
+The ggrun installers also install `ggrun-client` next to `ggrun` (skip it with
+`--no-client`, `-NoClient` or `LLM_INSTALL_CLIENT=skip`). On a laptop without
+ggrun, install only the client:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/raketenkater/ggrun-client/main/install.sh | sh
 ```
 
 The client menu adds the server, starts or resumes sessions, and shows the
