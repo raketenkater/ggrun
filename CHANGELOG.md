@@ -37,6 +37,7 @@
 
 ### Fixed
 
+- Mixed-vendor and AMD-selected launches record the compute buffers their Vulkan or ROCm devices report, kept apart from CUDA launches of the same build.
 - `--spec mtp` accepts an MTP companion that holds only its NextN blocks without running the fit tool on it, which cannot load such a file; admission charges its memory from GGUF metadata, including the recurrent rollback state of qwen4exp targets and the hyper-connection width of the MTP hand-off. `--spec auto` is unchanged.
 - Dry run: the candidate line counts plans that need memory admission separately from infeasible ones, a verdict line says what the estimate shows and that admission decides, and a plan the gated (non-CUDA) admission would refuse before its memory check (no fit tool, tensor split) now exits non-zero.
 - Launch: after a re-plan during memory admission, the final placement and server command are printed before the load.

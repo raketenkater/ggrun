@@ -8775,7 +8775,21 @@ func RunPostLaunchModelProbe(cacheDir string, model *ModelProfile, ctxSize, ubat
 	if model == nil || ctxSize <= 0 || ubatch <= 0 || serverLog == "" {
 		return false
 	}
-	computeByGPU := ParseComputeBuffersByGPU(serverLog)
+	return runPostLaunchModelProbe(cacheDir, model, ctxSize, ubatch, kvQuality, kvPlacement, backendTag, gpus, parallel, serverLog, ParseComputeBuffersByGPU(serverLog), "CUDA")
+}
+
+// RunPostLaunchModelProbeMapped is RunPostLaunchModelProbe for a launch whose
+// log names its devices by another backend's prefix ("Vulkan1"): the caller
+// has already mapped those rows to the launch's GPU indexes (computeByGPU),
+// because only the launch knows which card each row is.
+func RunPostLaunchModelProbeMapped(cacheDir string, model *ModelProfile, ctxSize, ubatch int, kvQuality, kvPlacement, backendTag string, gpus []detect.GPU, parallel int, serverLog string, computeByGPU map[int]int) bool {
+	if model == nil || ctxSize <= 0 || ubatch <= 0 || serverLog == "" {
+		return false
+	}
+	return runPostLaunchModelProbe(cacheDir, model, ctxSize, ubatch, kvQuality, kvPlacement, backendTag, gpus, parallel, serverLog, computeByGPU, "GPU")
+}
+
+func runPostLaunchModelProbe(cacheDir string, model *ModelProfile, ctxSize, ubatch int, kvQuality, kvPlacement, backendTag string, gpus []detect.GPU, parallel int, serverLog string, computeByGPU map[int]int, label string) bool {
 	_, kvPerLayerMB := ParseLogForProbe(serverLog)
 	if len(computeByGPU) == 0 && kvPerLayerMB <= 0 {
 		return false
@@ -8794,7 +8808,7 @@ func RunPostLaunchModelProbe(cacheDir string, model *ModelProfile, ctxSize, ubat
 		}
 		sort.Ints(indices)
 		for _, idx := range indices {
-			parts = append(parts, fmt.Sprintf("CUDA%d=%dMB", idx, computeByGPU[idx]))
+			parts = append(parts, fmt.Sprintf("%s%d=%dMB", label, idx, computeByGPU[idx]))
 		}
 		fmt.Fprintf(os.Stderr, "  Model probe written: compute_buf %s\n", strings.Join(parts, ", "))
 		return true
@@ -10298,7 +10312,7 @@ func writeProbeIntMap(b *strings.Builder, prefix string, values map[int]int) {
 	}
 }
 
-var memoryBreakdownComputePattern = regexp.MustCompile(`CUDA([0-9]+).*?\(\s*-?[0-9]+\s*=\s*-?[0-9]+\s*\+\s*-?[0-9]+\s*\+\s*([0-9]+)\s*\)`)
+var memoryBreakdownComputePattern = memoryBreakdownComputePatternFor("CUDA")
 
 // ParseLogForProbe extracts compute_buf and kv_per_layer from server log output.
 // Looks for lines like: "CUDA0 compute buffer size = 1410.12 MiB" and fit
@@ -10339,11 +10353,30 @@ func ParseLogForProbe(logData string) (computeBufMB, kvPerLayerMB int) {
 // index. It accepts both final llama.cpp buffer lines and the memory breakdown
 // table printed during fit.
 func ParseComputeBuffersByGPU(logData string) map[int]int {
+	return parseComputeBuffersByPrefix(logData, "CUDA", memoryBreakdownComputePattern)
+}
+
+// ParseComputeBuffersByDevice is ParseComputeBuffersByGPU for a backend that
+// names its devices by another prefix ("Vulkan1", "ROCm0"). The result is keyed
+// by the backend's own ordinal, not by GPU: which card an ordinal is belongs to
+// the launch, so the caller maps it. "<prefix>_Host" rows are not devices.
+func ParseComputeBuffersByDevice(logData, prefix string) map[int]int {
+	if prefix == "" {
+		return map[int]int{}
+	}
+	return parseComputeBuffersByPrefix(logData, prefix, memoryBreakdownComputePatternFor(prefix))
+}
+
+func memoryBreakdownComputePatternFor(prefix string) *regexp.Regexp {
+	return regexp.MustCompile(regexp.QuoteMeta(prefix) + `([0-9]+).*?\(\s*-?[0-9]+\s*=\s*-?[0-9]+\s*\+\s*-?[0-9]+\s*\+\s*([0-9]+)\s*\)`)
+}
+
+func parseComputeBuffersByPrefix(logData, prefix string, breakdown *regexp.Regexp) map[int]int {
 	out := map[int]int{}
 	for _, line := range strings.Split(logData, "\n") {
 		if idx := strings.Index(line, "compute buffer size ="); idx >= 0 {
-			cudaIdx := cudaIndexFromLine(line)
-			if cudaIdx < 0 {
+			devIdx := deviceIndexFromLine(line, prefix)
+			if devIdx < 0 {
 				continue
 			}
 			rest := line[idx+len("compute buffer size ="):]
@@ -10351,29 +10384,31 @@ func ParseComputeBuffersByGPU(logData string) map[int]int {
 			rest = strings.TrimSuffix(rest, " MiB")
 			if v, err := strconv.ParseFloat(rest, 64); err == nil && v > 0 {
 				mb := int(v + 0.5)
-				if mb > out[cudaIdx] {
-					out[cudaIdx] = mb
+				if mb > out[devIdx] {
+					out[devIdx] = mb
 				}
 			}
 			continue
 		}
-		if m := memoryBreakdownComputePattern.FindStringSubmatch(line); m != nil {
-			cudaIdx, idxErr := strconv.Atoi(m[1])
+		if m := breakdown.FindStringSubmatch(line); m != nil {
+			devIdx, idxErr := strconv.Atoi(m[1])
 			mb, mbErr := strconv.Atoi(m[2])
-			if idxErr == nil && mbErr == nil && mb > out[cudaIdx] {
-				out[cudaIdx] = mb
+			if idxErr == nil && mbErr == nil && mb > out[devIdx] {
+				out[devIdx] = mb
 			}
 		}
 	}
 	return out
 }
 
-func cudaIndexFromLine(line string) int {
-	idx := strings.Index(line, "CUDA")
+// deviceIndexFromLine reads the ordinal after the first prefix on the line, or
+// -1 when the prefix is absent or not followed by digits.
+func deviceIndexFromLine(line, prefix string) int {
+	idx := strings.Index(line, prefix)
 	if idx < 0 {
 		return -1
 	}
-	start := idx + len("CUDA")
+	start := idx + len(prefix)
 	end := start
 	for end < len(line) && line[end] >= '0' && line[end] <= '9' {
 		end++

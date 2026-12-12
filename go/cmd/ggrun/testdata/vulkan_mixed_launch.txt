@@ -1,0 +1,17 @@
+0.00.200.449 I cmn  common_param:   - Vulkan0 : NVIDIA Test GPU 24G (24576 MiB, 24000 MiB free)
+0.00.200.632 I cmn  common_param:   - Vulkan1 : AMD Test MI50 (RADV TEST) (32768 MiB, 32700 MiB free)
+0.00.200.793 I cmn  common_param:   - Vulkan2 : AMD Test MI50 (RADV TEST) (32768 MiB, 32700 MiB free)
+0.00.274.737 I llama_prepare_model_devices: using device Vulkan0 (NVIDIA Test GPU 24G) (0000:0a:00.0) - 24000 MiB free
+0.00.274.894 I llama_prepare_model_devices: using device Vulkan1 (AMD Test MI50 (RADV TEST)) (0000:0c:00.0) - 32700 MiB free
+0.00.275.056 I llama_prepare_model_devices: using device Vulkan2 (AMD Test MI50 (RADV TEST)) (0000:0d:00.0) - 32700 MiB free
+0.03.498.802 I load_tensors:   CPU_Mapped model buffer size =   322.07 MiB
+0.03.498.804 I load_tensors:      Vulkan0 model buffer size = 16789.48 MiB
+0.03.498.805 I load_tensors:      Vulkan1 model buffer size = 22453.70 MiB
+0.03.498.805 I load_tensors:      Vulkan2 model buffer size = 22291.20 MiB
+0.25.017.755 I llama_context: Vulkan_Host  output buffer size =     0.95 MiB
+0.25.236.445 I llama_kv_cache:    Vulkan0 KV buffer size =  2304.00 MiB
+0.25.250.317 I llama_memory_recurrent:    Vulkan0 RS buffer size =   120.32 MiB
+0.25.482.395 I sched_reserve:    Vulkan0 compute buffer size =  2554.99 MiB
+0.25.482.400 I sched_reserve:    Vulkan1 compute buffer size =   404.01 MiB
+0.25.482.401 I sched_reserve:    Vulkan2 compute buffer size =   404.01 MiB
+0.25.482.402 I sched_reserve: Vulkan_Host compute buffer size =   360.26 MiB
