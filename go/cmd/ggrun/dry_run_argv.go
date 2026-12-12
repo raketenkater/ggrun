@@ -28,16 +28,31 @@ func argvMemoryLines(label string, req *launchRequest, s *placement.Strategy, mo
 	if err != nil {
 		return []string{fmt.Sprintf("[%s] argv per card: not derived (%v); the rows above are the planner's base plan, not the server argv", label, err)}
 	}
+	// Layout device i is backend device i (-ts and -ot ordinals); the rows
+	// must be labelled in that order, or the lines would name the wrong card.
+	for i, row := range ledger.Devices {
+		if n, ok := labelOrdinal(device(row.GPU)); ok && n != i {
+			return []string{fmt.Sprintf("[%s] argv per card: not derived (row %d is %s); the rows above are the planner's base plan, not the server argv", label, i, device(row.GPU))}
+		}
+	}
 	missing := map[int]bool{}
 	for _, gpu := range ledger.MissingComputeGPUs {
 		missing[gpu] = true
 	}
-	lines := []string{fmt.Sprintf("[%s] argv per card under the server argv's own -ts/-ot, from the model's tensor sizes (the rows above are the planner's base plan):", label)}
+	kv := "KV from each block's cache layout"
+	if !layout.KVByLayer {
+		kv = "KV shared by owned blocks, estimated"
+	}
+	lines := []string{fmt.Sprintf("[%s] argv per card under the server argv's own -ts/-ot, from the model's tensor sizes; %s (the rows above are the planner's base plan):", label, kv)}
 	for i, row := range ledger.Devices {
 		d := layout.Devices[i]
 		graph := row.GraphMB + row.RuntimeMB
+		// A buffer counts as measured only on a card the plan used and
+		// measured; a card the plan left unused has no measurement, even
+		// though the ledger does not list it as missing.
+		measured := !missing[row.GPU] && row.Role != "unused" && row.Active
 		var line string
-		if missing[row.GPU] {
+		if !measured {
 			slack := row.FreeMB - d.ModelMB - d.KVMB - graph - d.ComputeEstimateMB
 			line = fmt.Sprintf("[%s] argv %s free %6d - model %6d - KV %5d - graph/runtime %5d - compute %5d estimated = slack %6d MiB",
 				label, device(row.GPU), row.FreeMB, d.ModelMB, d.KVMB, graph, d.ComputeEstimateMB, slack)
@@ -74,6 +89,16 @@ func argvCardHolds(d placement.ArgvDeviceMemory) string {
 		return "unused"
 	}
 	return strings.Join(parts, "; ")
+}
+
+// labelOrdinal is the trailing number of a device label (Vulkan2 -> 2).
+func labelOrdinal(label string) (int, bool) {
+	i := len(label)
+	for i > 0 && label[i-1] >= '0' && label[i-1] <= '9' {
+		i--
+	}
+	n, err := strconv.Atoi(label[i:])
+	return n, err == nil
 }
 
 // intRanges writes ascending ints as ranges: 0-3,7.

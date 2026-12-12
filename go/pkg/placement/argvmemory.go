@@ -26,6 +26,9 @@ type ArgvMemory struct {
 	Devices          []ArgvDeviceMemory
 	HostModelMB      int
 	HostExpertBlocks []int
+	// KVByLayer is set when each block's KV comes from the model's per-layer
+	// cache layout; otherwise the KV total is shared by owned blocks.
+	KVByLayer bool
 }
 
 // argvRule is one tensor override: a pattern the backend searches tensor
@@ -159,6 +162,7 @@ func ArgvMemoryLayout(model *ModelProfile, s *Strategy, argv []string, numDevice
 	var kv []int
 	if s.KVPlacement != "cpu" && kvTotal > 0 {
 		kv = ikDeviceKVMB(model, shape, kvTotal, devices, numDevices)
+		_, out.KVByLayer = kvLayerBytes(model, shape)
 	}
 	owner := firstLaunchComputeBufMBForGPUParallelAtContext(model, s.UBatchSize, max(1, s.Parallel), s.ContextSize, 0, nil)
 	for i := range out.Devices {

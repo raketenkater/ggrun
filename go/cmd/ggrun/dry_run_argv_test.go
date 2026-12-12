@@ -147,3 +147,49 @@ func TestDryRunPlannerReserveLines(t *testing.T) {
 		t.Fatalf("measured reserve repeated: %q", got)
 	}
 }
+
+// Compute counts as measured only on a card the plan used and measured. A card
+// the plan left unused is not in the ledger's missing list, but nothing was
+// measured on it: under an override that fills it, its compute is the role's
+// estimate.
+func TestDryRunArgvLinesMeasuredOnlyWherePlanned(t *testing.T) {
+	model := argvLinesModel()
+	req := splitRequest(mixedSplitFlags{TensorSplit: "1,0,0", ExpertLayers: "0-1,2-2,3-3", SplitMode: "layer"})
+	if err := prepareMixedSplit(req, model, nil, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	s := argvLinesPlan()
+	s.ResourceLedger.MissingComputeGPUs = nil
+	s.ResourceLedger.Devices[0].GraphMB, s.ResourceLedger.Devices[0].Evidence = 3000, "measured"
+	s.ResourceLedger.Devices[1].GraphMB, s.ResourceLedger.Devices[1].Evidence = 900, "measured"
+	unused := &s.ResourceLedger.Devices[2]
+	unused.Role, unused.Active, unused.Evidence, unused.ModelMB, unused.GraphMB = "unused", false, "", 0, 0
+	argv := append([]string{"/b/llama-server"}, mixedArgsStrategy(req, s).Args(model.Path, 8080)...)
+	got := strings.Join(argvMemoryLines("dry-run", req, s, model, argv, vulkanRow), "\n")
+	for _, w := range []string{
+		"[dry-run] argv Vulkan0 free  20000 - model   1620 - KV     0 - graph/runtime  3000 (compute measured) = slack  15380 MiB",
+		"[dry-run] argv Vulkan1 free  20000 - model    460 - KV     0 - graph/runtime   900 (compute measured) = slack  18640 MiB",
+		"[dry-run] argv Vulkan2 free  20000 - model    460 - KV     0 - graph/runtime     0 - compute  1024 estimated = slack  18516 MiB (experts 3)",
+	} {
+		if !strings.Contains(got, w) {
+			t.Errorf("missing %q in\n%s", w, got)
+		}
+	}
+}
+
+// Layout device i is backend device i: rows labelled out of that order are
+// refused rather than printed under the wrong card.
+func TestDryRunArgvLinesRefuseMislabelledRows(t *testing.T) {
+	model := argvLinesModel()
+	req := splitRequest(mixedSplitFlags{TensorSplit: "1,0,0", SplitMode: "layer"})
+	if err := prepareMixedSplit(req, model, nil, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	s := argvLinesPlan()
+	argv := append([]string{"/b/llama-server"}, mixedArgsStrategy(req, s).Args(model.Path, 8080)...)
+	swapped := func(i int) string { return vulkanRow(2 - i) }
+	got := argvMemoryLines("dry-run", req, s, model, argv, swapped)
+	if len(got) != 1 || !strings.Contains(got[0], "not derived") {
+		t.Fatalf("mislabelled rows printed: %q", got)
+	}
+}
