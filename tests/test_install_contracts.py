@@ -523,7 +523,7 @@ class InstallerInstallsGgrunClient(unittest.TestCase):
                 got = subprocess.run(["bash", "-euo", "pipefail", "-c", script + f'semver_at_least "{a}" "{b}"'])
                 self.assertEqual(got.returncode == 0, want)
 
-    def run_install(self, tmp, release_version, installed_version=None, corrupt=False, tag=""):
+    def run_install(self, tmp, release_version, installed_version=None, corrupt=False, tag="", pin=""):
         prefix, release = tmp / "prefix", tmp / "release"
         prefix.mkdir(exist_ok=True)
         release.mkdir(exist_ok=True)
@@ -539,7 +539,7 @@ printf '#!/bin/sh\\necho {release_version}\\n' > "{release}/$asset"
 PATH=/usr/bin:/bin
 INSTALL_DIR="{prefix}"
 CLIENT_RELEASE_DIR="{'' if tag else release}"
-GGRUN_CLIENT_VERSION="{tag}"
+GGRUN_CLIENT_VERSION="{tag or pin}"
 CLIENT_PATH=""
 curl() {{ echo "NETWORK $*"; return 7; }}
 install_ggrun_client && echo "RC=0 PATH=$CLIENT_PATH" || echo "RC=1"
@@ -575,6 +575,21 @@ install_ggrun_client && echo "RC=0 PATH=$CLIENT_PATH" || echo "RC=1"
             got = self.run_install(Path(tmp), "v0.1.0-alpha.9", installed_version="v0.1.0-alpha.9", tag="v0.1.0-alpha.9")
             self.assertIn("RC=0", got.stdout, got.stdout + got.stderr)
             self.assertNotIn("NETWORK", got.stdout, "a current client must not be downloaded again")
+
+    def test_a_source_build_without_a_release_version_is_kept(self):
+        # `go build` without ldflags prints "dev"; it may be newer than any release.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            got = self.run_install(tmp, "v0.1.0-alpha.9", installed_version="dev")
+            self.assertIn("RC=0", got.stdout, got.stdout + got.stderr)
+            self.assertIn("reports version 'dev'; kept", got.stdout)
+            self.assertIn("echo dev", (tmp / "prefix" / "ggrun-client").read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            got = self.run_install(tmp, "v0.1.0-alpha.9", installed_version="dev", pin="v0.1.0-alpha.9")
+            self.assertIn("RC=0", got.stdout, got.stdout + got.stderr)
+            self.assertIn("v0.1.0-alpha.9", (tmp / "prefix" / "ggrun-client").read_text(),
+                          "GGRUN_CLIENT_VERSION replaces it")
 
     def test_the_main_flow_honours_the_opt_out_and_only_warns(self):
         src = (ROOT / "install.sh").read_text()

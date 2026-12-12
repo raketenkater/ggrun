@@ -325,7 +325,17 @@ function Install-GgrunClient {
         if ($found) { $existing = $found.Source }
     }
     $have = ''
-    if ($existing) { $have = Get-ClientVersion $existing }
+    if ($existing) {
+        $have = Get-ClientVersion $existing
+        # A source build reports "dev" and may be newer than any release:
+        # keep a client without a release version unless a tag is named.
+        if (!$have -and !$env:GGRUN_CLIENT_VERSION) {
+            $raw = ''
+            try { $raw = (@(& $existing version 2>$null) | Select-Object -First 1) } catch { }
+            Ok "ggrun-client at $existing reports version '$raw'; kept, run with GGRUN_CLIENT_VERSION=<tag> to replace it"
+            return $existing
+        }
+    }
     $localDir = $env:LLM_INSTALL_CLIENT_RELEASE_DIR
     $tag = $env:GGRUN_CLIENT_VERSION
     if (!$tag -and !$localDir) {

@@ -2765,14 +2765,24 @@ fetch_ggrun_client() {
 }
 
 install_ggrun_client() {
-    local dest="$INSTALL_DIR/ggrun-client" asset existing="" have="" tag new tmp rc=0 other
+    local dest="$INSTALL_DIR/ggrun-client" asset existing="" have="" tag new tmp rc=0 other raw
     asset="$(client_asset_name)" || { warn "ggrun-client has no release binary for $(uname -s) $(uname -m)"; return 1; }
     if [[ -x "$dest" ]]; then
         existing="$dest"
     else
         existing="$(command -v ggrun-client 2>/dev/null || true)"
     fi
-    [[ -n "$existing" ]] && have="$(client_version_of "$existing")"
+    if [[ -n "$existing" ]]; then
+        have="$(client_version_of "$existing")"
+        # A source build reports "dev" and may be newer than any release:
+        # keep a client without a release version unless a tag is named.
+        if [[ -z "$have" && -z "${GGRUN_CLIENT_VERSION:-}" ]]; then
+            raw="$(run_bounded_probe "$existing" version | head -n 1 || true)"
+            ok "ggrun-client at $existing reports version '$raw'; kept, run with GGRUN_CLIENT_VERSION=<tag> to replace it"
+            CLIENT_PATH="$existing"
+            return 0
+        fi
+    fi
     tag="${GGRUN_CLIENT_VERSION:-}"
     if [[ -z "$tag" && -z "$CLIENT_RELEASE_DIR" ]]; then
         tag="$(client_latest_tag || true)"

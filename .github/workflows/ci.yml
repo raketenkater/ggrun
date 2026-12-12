@@ -380,8 +380,23 @@ jobs:
           if (!(Test-Path (Join-Path $app '.bin/llama-server.exe'))) { throw 'installed llama-server.exe missing' }
           if (!(Test-Path (Join-Path $app 'ggrun.cmd'))) { throw 'installed ggrun.cmd missing' }
           # The default flow also installs ggrun-client next to ggrun.cmd.
-          & (Join-Path $app 'ggrun-client.exe') version
+          $clientExe = Join-Path $app 'ggrun-client.exe'
+          $released = @(& $clientExe version)[0]
           if ($LASTEXITCODE -ne 0) { throw 'installed ggrun-client.exe did not run' }
+          # A source build reporting "dev" is kept unless GGRUN_CLIENT_VERSION names a tag.
+          $fake = Join-Path $tmp 'fake-client'
+          New-Item -ItemType Directory -Force -Path $fake | Out-Null
+          Set-Content -Path (Join-Path $fake 'main.go') -Encoding ASCII -Value @(
+            'package main', 'import "fmt"', 'func main() { fmt.Println("dev") }')
+          go build -o $clientExe (Join-Path $fake 'main.go')
+          $out = (./install.ps1 -InstallDir $app -ReleaseDir $release -NoPath *>&1 | Out-String)
+          Write-Host $out
+          if ($out -notmatch "reports version 'dev'; kept") { throw 'a dev ggrun-client was not reported as kept' }
+          if (@(& $clientExe version)[0] -ne 'dev') { throw 'the installer replaced a dev ggrun-client' }
+          $env:GGRUN_CLIENT_VERSION = $released
+          ./install.ps1 -InstallDir $app -ReleaseDir $release -NoPath
+          $env:GGRUN_CLIENT_VERSION = ''
+          if (@(& $clientExe version)[0] -ne $released) { throw 'GGRUN_CLIENT_VERSION did not replace the dev ggrun-client' }
           & python -c 'import huggingface_hub, tqdm'
           if ($LASTEXITCODE -ne 0) { throw 'Windows installer did not prepare Python download dependencies' }
 
