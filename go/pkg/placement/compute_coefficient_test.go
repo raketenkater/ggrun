@@ -200,3 +200,32 @@ func TestFragmentDeviceDoesNotDepressTheCoefficient(t *testing.T) {
 		t.Fatalf("fragment device skewed the coefficient to %.1f", got)
 	}
 }
+
+// A card that owned no layers reserved a partial graph. Rows marked so do not
+// count toward the coefficient, even when they outnumber the owner's row.
+func TestCoefficientSkipsRowsOfCardsWithoutLayers(t *testing.T) {
+	owners := t.TempDir()
+	writeComputeProbe(t, owners, "a.probe", 529408, 128, []int{4501})
+	writeComputeProbe(t, owners, "b.probe", 786432, 256, []int{6669})
+	want := loadMeasuredComputeCoefficient(owners, glmProfile(), glmCoefficientScope())
+	if want <= 0 {
+		t.Fatal("premise: the owner rows give no coefficient")
+	}
+
+	dir := t.TempDir()
+	writeComputeProbe(t, dir, "a.probe", 529408, 128, []int{4501, 600, 600})
+	writeComputeProbe(t, dir, "b.probe", 786432, 256, []int{6669, 800, 800})
+	for _, name := range []string{"a.probe", "b.probe"} {
+		f, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString("PROBED_COMPUTE_NON_OWNER_CUDA1=1\nPROBED_COMPUTE_NON_OWNER_CUDA2=1\n"); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+	if got := loadMeasuredComputeCoefficient(dir, glmProfile(), glmCoefficientScope()); math.Abs(got-want) > 1e-9 {
+		t.Fatalf("coefficient %.1f, want %.1f from the owner rows alone", got, want)
+	}
+}

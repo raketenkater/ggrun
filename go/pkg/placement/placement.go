@@ -2745,7 +2745,7 @@ func buildMultiGPUDense(s *Strategy, caps *detect.Capabilities, model *ModelProf
 	// model weights fill it).
 	computeBufForGPU := func(idx int) int {
 		if pc != nil {
-			if measuredPerGPU := pc.ComputeBufByGPU[idx]; measuredPerGPU > 0 {
+			if measuredPerGPU, _ := pc.layerOwnerComputeMB(idx); measuredPerGPU > 0 {
 				return measuredPerGPU
 			}
 			if pc.ComputeBufMB > 0 {
@@ -2837,7 +2837,7 @@ func buildMultiGPUDense(s *Strategy, caps *detect.Capabilities, model *ModelProf
 			if pc == nil {
 				return 0
 			}
-			if measuredPerGPU := pc.ComputeBufByGPU[idx]; measuredPerGPU > 0 {
+			if measuredPerGPU, _ := pc.layerOwnerComputeMB(idx); measuredPerGPU > 0 {
 				return measuredPerGPU
 			}
 			return max(0, pc.ComputeBufMB)
@@ -3393,7 +3393,9 @@ func buildMoEOffload(s *Strategy, caps *detect.Capabilities, model *ModelProfile
 			// common case after a re-plan (the split shifts modestly, the role
 			// does not). Expert-only GPUs use expertOnlyComputeReserveMB which
 			// caps at the compute floor, so the aggregate never affects them.
-			if measuredPerGPU := pc.ComputeBufByGPU[g.Index]; measuredPerGPU > 0 {
+			// A row measured while the card owned no layers is a partial graph
+			// and counts as no reading here: the card is charged as an owner.
+			if measuredPerGPU, _ := pc.layerOwnerComputeMB(g.Index); measuredPerGPU > 0 {
 				computeBufMB = measuredPerGPU
 			} else if pc.ComputeBufMB > 0 {
 				computeBufMB = pc.ComputeBufMB
@@ -5675,6 +5677,7 @@ func loadMeasuredComputeCoefficient(cacheDir string, model *ModelProfile, want c
 		var scope computeCoefficientScope
 		header := false
 		var buffers []int
+		rows, nonOwner := map[string]int{}, map[string]bool{}
 		for _, line := range strings.Split(text, "\n") {
 			line = strings.TrimSpace(line)
 			if strings.HasPrefix(line, "# ctx=") {
@@ -5682,11 +5685,23 @@ func loadMeasuredComputeCoefficient(cacheDir string, model *ModelProfile, want c
 				continue
 			}
 			if v, ok := strings.CutPrefix(line, "PROBED_COMPUTE_BUF_MB_CUDA"); ok {
-				if _, after, found := strings.Cut(v, "="); found {
+				if idx, after, found := strings.Cut(v, "="); found {
 					if mb, convErr := strconv.Atoi(after); convErr == nil && mb > 0 {
-						buffers = append(buffers, mb)
+						rows[idx] = mb
 					}
 				}
+			}
+			if v, ok := strings.CutPrefix(line, "PROBED_COMPUTE_NON_OWNER_CUDA"); ok {
+				if idx, after, found := strings.Cut(v, "="); found && after == "1" {
+					nonOwner[idx] = true
+				}
+			}
+		}
+		// A card that owned no layers reserved a partial graph; it says
+		// nothing about the coefficient of the cards that carry it.
+		for idx, mb := range rows {
+			if !nonOwner[idx] {
+				buffers = append(buffers, mb)
 			}
 		}
 		if !header || ctx <= 0 || ubatch <= 0 || len(buffers) == 0 || !coefficientScopeMatches(scope, want) {
@@ -10117,6 +10132,17 @@ func splitCompactKey(split []float64) string {
 // device index as emitted in the backend log.
 func WriteProbeCacheForModel(cacheDir string, model *ModelProfile, ctxSize, ubatch int, kvQuality, kvPlacement, backendTag string, gpus []detect.GPU, computeByGPU map[int]int, kvPerLayerMB int) error {
 	return writeProbeCacheForModel(cacheDir, model, ctxSize, ubatch, kvQuality, kvPlacement, backendTag, gpus, 0, computeByGPU, nil, nil, kvPerLayerMB)
+}
+
+// layerOwnerComputeMB is the compute buffer card idx's own row proves it
+// needs while it owns layers. A row measured while the card owned none is a
+// partial graph, so it proves nothing here and ok is false.
+func (pc *probeCache) layerOwnerComputeMB(idx int) (mb int, ok bool) {
+	if pc == nil || pc.ComputeBufNonOwnerByGPU[idx] {
+		return 0, false
+	}
+	mb, ok = pc.ComputeBufByGPU[idx]
+	return mb, ok
 }
 
 // mergedComputeNonOwner is the role of the compute row the merge kept for idx:

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -201,6 +202,64 @@ func assertMeasuredComputeReachesPacker(t *testing.T, req *launchRequest, cfg *c
 		if want := placement.UnmeasuredCUDAOverheadMB + mb; fixed[gpu] != want {
 			t.Errorf("GPU %d packer reserve %d MiB, want overhead + measured = %d (cold estimate %d)", gpu, fixed[gpu], want, coldEstimate)
 		}
+	}
+}
+
+// A card measured while it owned no layers reserved only part of the graph.
+// When the next plan gives it layers, the packer charges it the largest
+// measured graph instead of that part, and the ledger lists its own graph as
+// still unmeasured.
+func TestCardMeasuredWithoutLayersIsChargedAsOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		mixed bool
+	}{{"no margin", false}, {"mixed-mode margin", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			readbackGate(t)
+			dir := t.TempDir()
+			cfg := config.Defaults()
+			cfg.CacheDir = dir
+			model, caps, be := readbackModel(dir), readbackCaps(), vulkanReadbackBackend()
+			req := readbackRequest(t, model.Path, readbackSelection())
+			if tc.mixed {
+				applyMixedPolicy(req, func(string) {})
+			}
+			cold := readbackPlan(t, req, model, be, dir, caps)
+			measuredRun := *cold
+			measuredRun.TensorSplit = []float64{1, 0, 0}
+			if got := recordMeasuredLaunchProbes(req, cfg, model, &measuredRun, be, caps, readbackLog(t), nil, 0); len(got) != len(readbackMeasured) {
+				t.Fatalf("premise: recorded compute buffers %v", got)
+			}
+			warm := readbackPlan(t, req, model, be, dir, caps)
+			largest := readbackMeasured[0]
+			fixed := fixedByGPU(warm)
+			if want := placement.UnmeasuredCUDAOverheadMB + largest; fixed[0] != want {
+				t.Fatalf("premise: the card that owned layers is charged %d MiB, want %d", fixed[0], want)
+			}
+			owners := 0
+			for i, g := range caps.GPUs {
+				if i == 0 || i >= len(warm.TensorSplit) || warm.TensorSplit[i] <= 0 {
+					continue
+				}
+				owners++
+				if want := placement.UnmeasuredCUDAOverheadMB + largest; fixed[g.Index] != want {
+					t.Errorf("GPU %d owns layers but its packer reserve is %d MiB, want overhead + largest measured graph = %d (its expert-only row is %d)",
+						g.Index, fixed[g.Index], want, readbackMeasured[g.Index])
+				}
+				if !slices.Contains(warm.ResourceLedger.MissingComputeGPUs, g.Index) {
+					t.Errorf("GPU %d owns layers but the ledger takes its expert-only row as its graph: missing %v",
+						g.Index, warm.ResourceLedger.MissingComputeGPUs)
+				}
+				for _, d := range warm.ResourceLedger.Devices {
+					if d.GPU == g.Index && d.GraphMB < largest {
+						t.Errorf("GPU %d ledger graph %d MiB is below the largest measured graph %d", g.Index, d.GraphMB, largest)
+					}
+				}
+			}
+			if owners == 0 {
+				t.Fatalf("premise: the next plan gives no measured-expert-only card layers: ts %v", warm.TensorSplit)
+			}
+		})
 	}
 }
 
