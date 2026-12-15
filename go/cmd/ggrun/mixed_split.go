@@ -273,6 +273,10 @@ func mixedArgsStrategy(req *launchRequest, s *placement.Strategy) *placement.Str
 	}
 	o := req.mixedSplit
 	c := *s
+	if mixedPlacementOverridden(req) {
+		// A hand placement is not the planner's whole-layer cut.
+		c.ResidentLayers = false
+	}
 	if o.dense != nil {
 		r, err := denseFastPlan(denseFastInputFor(o.model, s, o.dense))
 		if err != nil {

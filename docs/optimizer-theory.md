@@ -104,6 +104,18 @@ a GPU short prints "plan does not fit as estimated" and exits non-zero. The
 chosen automatic context takes the same batch rule as a typed context, and an
 automatic logical batch never exceeds the context.
 
+An MoE whose blocks, experts included, fit the cards with their KV and runtime
+overhead is planned as **whole resident layers** (`wholelayer.go`): each card
+owns a contiguous run of blocks with their experts, the output head goes with
+the last slot, the split is written in slot units with half-slot cuts so the
+backend's own walk reproduces it exactly, and no tensor override is emitted.
+Membership rests on known bytes; the cold compute estimate only ranks cuts and
+is replaced by a measured row, scoped to this plan class because a plan without
+overrides may run the backend's pipeline schedule. Every later re-plan of such a
+launch keeps the class: a deficit moves the nearest boundary, and when no cut
+fits the re-plan fails so recovery shrinks context or microbatch instead of
+moving experts to the CPU.
+
 Recovery history and residency are separate. A launch can recover from one bad
 argv and still be roomy after the safe argv is measured. Conversely, idle VRAM
 on one card does not make a globally constrained launch roomy.

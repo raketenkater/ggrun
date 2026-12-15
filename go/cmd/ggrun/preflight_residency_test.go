@@ -147,3 +147,60 @@ func TestHoldExpertResidencyActuallyRepacks(t *testing.T) {
 	}
 	t.Logf("re-packed n-cpu-moe %d -> %d against floor %d", recomputed.NCPUMoE, held.NCPUMoE, floor)
 }
+
+// Once a launch planned whole resident layers, every re-plan this launch makes
+// keeps that class: the residency floor for such a plan is "no expert on the
+// CPU", which only the placement planner can hold.
+func TestWholeLayerLaunchKeepsItsClassThroughRecovery(t *testing.T) {
+	r := newLaunchMemoryRecovery()
+	if boundByProvenLimits(placement.Options{}, r).RequireResidentLayers {
+		t.Fatal("a launch that planned no whole layers asks for them")
+	}
+	launched := &placement.Strategy{ResidentLayers: true, TensorSplit: []float64{4.5, 5, 5.5}}
+	r.observeExpertResidency(launched)
+	r.observeExpertResidency(&placement.Strategy{})
+	opts := boundByProvenLimits(placement.Options{}, r)
+	if !opts.RequireResidentLayers {
+		t.Fatal("a re-plan after a whole-layer launch may move experts to the CPU")
+	}
+	if opts.ResidentFrom != launched {
+		t.Fatal("the re-plan does not start from the launched cut")
+	}
+}
+
+// Patching a whole-layer plan into an argv that carried an expert offload
+// removes the offload instead of leaving it beside the new split.
+func TestPatchedWholeLayerArgvDropsOldOverrides(t *testing.T) {
+	old := []string{"-m", "m.gguf", "-ot", `blk\.(1)\.ffn_.*_exps.*=CPU`, "--n-cpu-moe", "3", "--tensor-split", "0.50,0.50", "--split-mode", "layer"}
+	got := patchPlacementArgs(old, &placement.Strategy{ResidentLayers: true, TensorSplit: []float64{6.5, 9}, SplitMode: "layer"})
+	for _, a := range got {
+		if a == "-ot" || a == "--n-cpu-moe" {
+			t.Fatalf("patched argv keeps %s: %v", a, got)
+		}
+	}
+	if argValue(got, "--tensor-split") != "6.50,9.00" {
+		t.Fatalf("patched split %q", argValue(got, "--tensor-split"))
+	}
+	kept := patchPlacementArgs(old, &placement.Strategy{OTString: `blk\.(2)\.ffn_.*_exps.*=CPU`, NCPUMoE: 3})
+	if argValue(kept, "--n-cpu-moe") != "3" {
+		t.Fatalf("an offload plan lost its CPU expert layers: %v", kept)
+	}
+}
+
+// A hand placement among the backend arguments is a constraint.
+func TestUserPlacedTensorsSeesHandPlacement(t *testing.T) {
+	for _, tc := range []struct {
+		extra []string
+		want  bool
+	}{
+		{nil, false},
+		{[]string{"--swa-full"}, false},
+		{[]string{"-ot", "exps=CPU"}, true},
+		{[]string{"--tensor-split=1,1"}, true},
+		{[]string{"--n-cpu-moe", "4"}, true},
+	} {
+		if got := userPlacedTensors(&launchRequest{ExtraArgs: tc.extra}); got != tc.want {
+			t.Errorf("%v: hand placement %v, want %v", tc.extra, got, tc.want)
+		}
+	}
+}
