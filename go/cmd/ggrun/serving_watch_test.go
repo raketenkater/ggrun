@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -184,5 +185,67 @@ func TestServingWatchDropsTheSampleOfASurvivedFailure(t *testing.T) {
 	defer mu.Unlock()
 	if sampled {
 		t.Fatal("the sample of a failure the backend survived was kept for its later exit")
+	}
+}
+
+// The lines a Vulkan backend printed when a card was reset mid-request: the
+// process kept running, but every later request failed and it aborted later.
+const vulkanDeviceLost = "111.30.620.215 E ggml_vulkan: device lost on Vulkan3\n" +
+	"111.30.624.807 E srv  update_slots: decode() failed: vk::Queue::submit: ErrorDeviceLost\n" +
+	"111.30.624.814 E srv    send_error: task id = 18520, error: decode() failed: vk::Queue::submit: ErrorDeviceLost\n"
+
+func TestServingDeviceLostNamesTheDevice(t *testing.T) {
+	cases := map[string]string{
+		vulkanDeviceLost: "Vulkan3",
+		"ggml_vulkan: device lost on Vulkan1 waiting for submission (nodes 12 to 40):\n": "Vulkan1",
+		"srv  update_slots: all slots are idle\n":                                        "",
+		// a prompt or answer quoting the line is logged after another prefix
+		"0.12.345.678 I srv  log_server_r: request: {\"content\":\"ggml_vulkan: device lost on Vulkan0\"}\n": "",
+		"0.12.345.678 D user wrote ggml_vulkan: device lost on Vulkan0\n":                                    "",
+	}
+	for text, want := range cases {
+		if got := servingDeviceLost(text); got != want {
+			t.Errorf("servingDeviceLost(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+// A lost device must end serving at once, although /health still answers: the
+// server would only fail requests until a later check aborts it.
+func TestServingWatchStopsABackendThatLostADevice(t *testing.T) {
+	b := newFakeBackend()
+	b.appendLog("srv  update_slots: all slots are idle\n")
+	var mu sync.Mutex
+	lost := ""
+	w := fastServingWatch
+	w.onDeviceLost = func(device string) { mu.Lock(); lost = device; mu.Unlock() }
+	done := make(chan bool, 1)
+	go func() { done <- waitForShutdownCrashOrWedge(b, make(chan os.Signal, 1), answeringHealth(t), w) }()
+	time.Sleep(30 * time.Millisecond)
+	b.appendLog(vulkanDeviceLost)
+	select {
+	case crashed := <-done:
+		if !crashed {
+			t.Fatal("a lost device must end serving as a crash")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lost device was not noticed while /health answered")
+	}
+	if b.IsRunning() {
+		t.Fatal("the backend with a lost device must be stopped")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if lost != "Vulkan3" {
+		t.Fatalf("onDeviceLost got %q, want Vulkan3", lost)
+	}
+}
+
+func TestDeviceLostNoticeSaysWhatHappensNext(t *testing.T) {
+	msg := deviceLostNotice("Vulkan3", 1, maxDeviceLostRestarts)
+	for _, want := range []string{"Vulkan3", "restarts it with the same placement", "restart 1 of at most 3", "send it again"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("notice %q lacks %q", msg, want)
+		}
 	}
 }
