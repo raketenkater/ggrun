@@ -226,6 +226,9 @@ func TestResidentPlanStaysWholeThroughReplanAfterOOM(t *testing.T) {
 // reserve and the others shrink theirs to take its block.
 func TestResidentTightPlanAbsorbsADeficitByOneBoundary(t *testing.T) {
 	caps, model, opts := residentTestCaps(4), residentTestModel(), residentTestOptions(t)
+	// At this microbatch every card keeps most of its reserve, and a card
+	// that takes one more block still keeps the floor share.
+	opts.UBatchSize, opts.BatchSize = 384, 384
 	base, err := Compute(caps, model, opts)
 	if err != nil || !base.ResidentLayers {
 		t.Fatalf("base plan: %v", err)
@@ -276,21 +279,31 @@ func TestExplicitPlacementKeepsTheWholeLayerPlannerOut(t *testing.T) {
 	}
 }
 
-// Membership rests on weights, KV and overhead. An unmeasured compute
-// estimate that does not fit shrinks the reserve the cut keeps; it does not
-// move the model out of the class.
-func TestResidentClassDoesNotHangOnTheColdComputeEstimate(t *testing.T) {
+// Membership rests on weights, KV and overhead plus the floor share of an
+// unmeasured compute estimate: a plan that keeps less than full reserve but
+// at least the floor is in the class; one whose compute does not fit even
+// at the floor is left to the other planners.
+func TestResidentClassNeedsTheFloorComputeReserve(t *testing.T) {
 	caps, model, opts := residentTestCaps(4), residentTestModel(), residentTestOptions(t)
-	opts.UBatchSize, opts.BatchSize = 4096, 4096
 	s, err := Compute(caps, model, opts)
 	if err != nil {
 		t.Fatalf("compute: %v", err)
 	}
 	if !s.ResidentLayers || s.NCPUMoE != 0 {
-		t.Fatalf("ub 4096 left the class: resident=%v type=%s ncpumoe=%d", s.ResidentLayers, s.Type, s.NCPUMoE)
+		t.Fatalf("a plan with %.2f of its reserve left the class: type=%s ncpumoe=%d", s.residentComputeScale, s.Type, s.NCPUMoE)
 	}
-	if s.residentComputeScale >= 1 {
-		t.Fatalf("the cold estimate at ub 4096 fit in full (scale %.2f); the fixture no longer tests the tight case", s.residentComputeScale)
+	if s.residentComputeScale >= 1 || s.residentComputeScale < residentMinComputeScale {
+		t.Fatalf("scale %.2f; the fixture no longer tests a tight plan in the class", s.residentComputeScale)
+	}
+
+	// The weights still fit at ubatch 8192, the compute buffers do not.
+	opts.UBatchSize, opts.BatchSize = 8192, 8192
+	if s, err := Compute(caps, model, opts); err == nil && s.ResidentLayers {
+		t.Fatalf("ubatch 8192 planned as whole layers with %.2f of the reserve", s.residentComputeScale)
+	}
+	st := &Strategy{ContextSize: 8192, Parallel: 1, UBatchSize: 8192, KVPlacement: "gpu", KVType: "q8_0"}
+	if plan, _ := planResidentLayers(caps, model, st, 0, opts); plan != nil {
+		t.Fatalf("ubatch 8192 is in the class with %.2f of the reserve", plan.ComputeScale)
 	}
 
 	// A model whose weights do not fit whole is out of the class.
@@ -302,6 +315,24 @@ func TestResidentClassDoesNotHangOnTheColdComputeEstimate(t *testing.T) {
 	big.ExpertBytes *= 2
 	if plan, _ := planResidentLayers(caps, big, &Strategy{ContextSize: 8192, Parallel: 1, UBatchSize: 512, KVPlacement: "gpu", KVType: "q8_0"}, 0, opts); plan != nil {
 		t.Fatalf("a model twice the cards' size planned as whole layers: %v", plan.Split)
+	}
+}
+
+// A model one card holds stays on that card: no split over the others.
+func TestModelThatFitsOneCardStaysOnIt(t *testing.T) {
+	model, opts := residentTestModel(), residentTestOptions(t)
+	for _, sizes := range [][]int{{32768, 32768, 32768, 32768}, {32768, 8192}} {
+		caps := residentTestCaps(len(sizes))
+		for i, mb := range sizes {
+			caps.GPUs[i].VRAMTotalMB = mb
+		}
+		s, err := Compute(caps, model, opts)
+		if err != nil {
+			t.Fatalf("%v: compute: %v", sizes, err)
+		}
+		if s.ResidentLayers || s.Type != SingleGPU || len(s.TensorSplit) > 0 {
+			t.Fatalf("%v: a model card 0 holds is spread: type=%s resident=%v -ts %v", sizes, s.Type, s.ResidentLayers, s.TensorSplit)
+		}
 	}
 }
 

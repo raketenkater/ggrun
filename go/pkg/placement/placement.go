@@ -1349,11 +1349,6 @@ func computeAutomaticContextStrategy(caps *detect.Capabilities, model *ModelProf
 				}
 			}
 		}
-		if tier.name == "layer-resident-lean" {
-			if final := residentLayersAtFloor(caps, model, opts, floorContext, qualities, placements); final != nil {
-				return final, nil
-			}
-		}
 	}
 
 	if firstAdmissionErr != nil {
@@ -1535,7 +1530,7 @@ func autoContextTiers(caps *detect.Capabilities, model *ModelProfile, opts Optio
 		layerResidentLean := autoContextTier{
 			name: "layer-resident-lean",
 			accepts: func(s *Strategy) bool {
-				return s != nil && s.ResidentLayers && s.residentComputeScale >= 1/residentPipelineComputeFactor
+				return s != nil && s.ResidentLayers && s.residentComputeScale >= residentMinComputeScale
 			},
 		}
 		return []autoContextTier{layerResident, layerResidentLean, gpuResident, resident, lastResort}
@@ -2052,8 +2047,15 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 	// whole layers (wholelayer.go). The class is decided before any saved plan
 	// is reused: a saved expert offload must not bring CPU experts back, and
 	// the class keeps its own evidence scope from here on.
-	resident, residentWhy := planResidentLayers(caps, model, s, kvTotalMB, opts)
-	if resident == nil && opts.RequireResidentLayers {
+	// A model that one card holds by the single-GPU rule stays on one card:
+	// spreading it would only add hops, split KV and compute buffers.
+	singleCard := chooseStrategy(caps, model, s, totalSizeMB, kvTotalMB, opts) == SingleGPU
+	var resident *residentLayerPlan
+	residentWhy := "one card holds the model"
+	if !singleCard {
+		resident, residentWhy = planResidentLayers(caps, model, s, kvTotalMB, opts)
+	}
+	if resident == nil && !singleCard && opts.RequireResidentLayers {
 		return nil, fmt.Errorf("the model no longer fits as whole layers on the cards (%s); its experts are not moved to the CPU", residentWhy)
 	}
 	opts.residentLayers = resident != nil
@@ -4532,6 +4534,9 @@ func ReplanAfterOOM(caps *detect.Capabilities, model *ModelProfile, opts Options
 	// A model planned as whole resident layers stays in that class: the
 	// penalty moves a layer boundary or shrinks the context, never experts to
 	// the CPU.
+	// Without the launched plan from the caller, one extra Compute on the
+	// unpenalised cards finds it. Its error is ignored on purpose: no base plan
+	// simply means no whole-layer class to keep.
 	if o.ResidentFrom == nil && residentLayerCandidate(caps, model, o) {
 		if base, err := Compute(caps, model, o); err == nil && base != nil && base.ResidentLayers {
 			o.ResidentFrom = base

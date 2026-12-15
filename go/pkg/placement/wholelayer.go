@@ -51,6 +51,11 @@ const residentComputeBytesPerHiddenToken = 560
 // KV offloaded): it keeps several graph copies. Measured 1.6-2.3x per card.
 const residentPipelineComputeFactor = 2.5
 
+// residentMinComputeScale is the least share of the cold compute reserve a
+// whole-layer plan keeps on its unmeasured cards: the reserve of a run without
+// the pipeline schedule.
+const residentMinComputeScale = 1 / residentPipelineComputeFactor
+
 // residentMoEComputeMB is the cold compute-buffer estimate of one card that
 // owns whole MoE layers. DeepSeek's sparse-attention selection keeps a score
 // row per query and cached token, so those architectures add ub x ctx x 4 B.
@@ -434,35 +439,17 @@ func planResidentLayers(caps *detect.Capabilities, model *ModelProfile, s *Strat
 		scale, cards = lo, scaled(lo)
 		cut, _ = planResidentCut(slotMB, cards, ref)
 	}
+	// Below the reserve of a run without the pipeline schedule the plan would
+	// fail at its first allocation; such a model is not in the class, and the
+	// other planners (an expert offload among them) take it.
+	if scale < residentMinComputeScale {
+		return nil, fmt.Sprintf("the blocks fit the cards whole only with %.0f%% of the compute reserve", scale*100)
+	}
 	split := residentTensorSplit(cut.Bounds)
 	if !residentSplitMatches(split, cut.Bounds, model.NumLayers) {
 		return nil, "no tensor split reproduces the whole-layer cut"
 	}
 	return &residentLayerPlan{Split: split, Cut: cut, Cards: cards, ComputeScale: scale}, ""
-}
-
-// residentLayersAtFloor is the automatic context of a whole-layer model that
-// fits the cards only without its full cold compute reserve: the smallest
-// automatic context, never a plan that moves experts to the CPU. nil when the
-// model is not in the class there either.
-func residentLayersAtFloor(caps *detect.Capabilities, model *ModelProfile, opts Options, floorContext int, qualities, placements []string) *Strategy {
-	slots := max(1, opts.Parallel)
-	for _, quality := range qualities {
-		for _, kvPlacement := range placements {
-			candidate := automaticContextCandidateOptions(opts, floorContext, quality, kvPlacement, slots)
-			s, err := computeResolvedStrategy(caps, model, candidate)
-			if err != nil || s == nil || !s.ResidentLayers {
-				continue
-			}
-			s.ContextAuto = true
-			s.ContextFitTier = "layer-resident"
-			s.ContextFitEvidence = fmt.Sprintf("the smallest automatic context; the cards keep %.0f%% of the unmeasured compute reserve and the first launch measures it", s.residentComputeScale*100)
-			fmt.Fprintf(os.Stderr, "[placement] context fit: %d tokens, %d slot(s), KV %s on %s (%s; %s)\n",
-				s.ContextSize, strategySlots(s), s.KVType, s.KVPlacement, s.ContextFitTier, s.ContextFitEvidence)
-			return s
-		}
-	}
-	return nil
 }
 
 // buildResidentLayers turns a whole-layer plan into the strategy: a layer
