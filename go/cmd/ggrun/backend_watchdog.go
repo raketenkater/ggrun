@@ -199,6 +199,19 @@ func servingDeviceLost(text string) string {
 // session; a device that keeps failing needs a person, not a loop.
 const maxDeviceLostRestarts = 3
 
+// deviceLostRestartAllowed reports whether one more restart after a lost
+// device is allowed when done restarts already ran in this session.
+func deviceLostRestartAllowed(done int) bool {
+	return done < maxDeviceLostRestarts
+}
+
+// deviceLostNoReleaseMessage is printed when the stopped backend or its memory
+// did not come back in time: a reset card can keep reporting its memory as used,
+// and loading again on top of it would fail or overlap two large processes.
+func deviceLostNoReleaseMessage(device string, wait time.Duration) string {
+	return fmt.Sprintf("GPU device %s was lost, and the stopped backend's process or memory was not released within %s, so ggrun does not load the model again; exiting. Check the kernel log (dmesg) for a GPU reset.", device, wait)
+}
+
 // deviceLostNotice is the plain notice printed before such a restart.
 func deviceLostNotice(device string, restart, max int) string {
 	return fmt.Sprintf("GPU device %s was lost while serving (a GPU reset). A lost device does not come back inside the running backend, "+

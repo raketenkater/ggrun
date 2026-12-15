@@ -192,7 +192,7 @@ func TestServingWatchDropsTheSampleOfASurvivedFailure(t *testing.T) {
 // process kept running, but every later request failed and it aborted later.
 const vulkanDeviceLost = "111.30.620.215 E ggml_vulkan: device lost on Vulkan3\n" +
 	"111.30.624.807 E srv  update_slots: decode() failed: vk::Queue::submit: ErrorDeviceLost\n" +
-	"111.30.624.814 E srv    send_error: task id = 18520, error: decode() failed: vk::Queue::submit: ErrorDeviceLost\n"
+	"111.30.624.814 E srv    send_error: task id = 12, error: decode() failed: vk::Queue::submit: ErrorDeviceLost\n"
 
 func TestServingDeviceLostNamesTheDevice(t *testing.T) {
 	cases := map[string]string{
@@ -238,6 +238,31 @@ func TestServingWatchStopsABackendThatLostADevice(t *testing.T) {
 	defer mu.Unlock()
 	if lost != "Vulkan3" {
 		t.Fatalf("onDeviceLost got %q, want Vulkan3", lost)
+	}
+}
+
+// The restarts after a lost device are bounded: three are allowed, the fourth
+// lost device ends the session.
+func TestDeviceLostRestartsAreBounded(t *testing.T) {
+	for done := 0; done < maxDeviceLostRestarts; done++ {
+		if !deviceLostRestartAllowed(done) {
+			t.Fatalf("restart after %d earlier restart(s) refused", done)
+		}
+	}
+	if maxDeviceLostRestarts != 3 || deviceLostRestartAllowed(maxDeviceLostRestarts) || deviceLostRestartAllowed(maxDeviceLostRestarts+1) {
+		t.Fatalf("restarts must stop after %d (max %d)", 3, maxDeviceLostRestarts)
+	}
+}
+
+func TestDeviceLostNoReleaseMessageNamesTheLostDevice(t *testing.T) {
+	msg := deviceLostNoReleaseMessage("Vulkan3", time.Minute)
+	for _, want := range []string{"Vulkan3 was lost", "not released within 1m0s", "exiting", "dmesg"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message %q lacks %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "support expert") {
+		t.Errorf("message %q names the advisor path", msg)
 	}
 }
 

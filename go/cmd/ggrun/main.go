@@ -8166,7 +8166,7 @@ func cmdLaunch(args []string) {
 		}
 
 		if deviceLost != "" {
-			if deviceLostRestarts >= maxDeviceLostRestarts {
+			if !deviceLostRestartAllowed(deviceLostRestarts) {
 				claudeAuto.stop()
 				fmt.Fprintf(os.Stderr, "[launch] GPU device %s was lost after %d backend restart(s) for a lost device — giving up. Check the kernel log (dmesg) for a GPU reset.\n", deviceLost, deviceLostRestarts)
 				os.Exit(1)
@@ -8177,7 +8177,7 @@ func cmdLaunch(args []string) {
 			// the killed backend held the whole placement: load again only once its memory is back
 			if err := stopFailedLaunchBeforeAdvisor(p, resourceBaseline, failedStartReleaseWait); err != nil {
 				claudeAuto.stop()
-				fmt.Fprintf(os.Stderr, "[launch] cannot restart after the lost device: %v\n", err)
+				fmt.Fprintf(os.Stderr, "[launch] %s\n", deviceLostNoReleaseMessage(deviceLost, failedStartReleaseWait))
 				os.Exit(1)
 			}
 			relaunch(strategy, serverArgs)
