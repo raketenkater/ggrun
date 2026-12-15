@@ -56,6 +56,10 @@ type GPU struct {
 	MemBandwidthMBps int    `json:"mem_bandwidth_mbps,omitempty"`
 	PCIBusID         string `json:"pci_bus_id,omitempty"`
 	ComputeCap       string `json:"compute_cap,omitempty"`
+	// VRAMHeldBackMB is the VRAM margin ApplyVRAMHeadroom took out of
+	// VRAMTotalMB. Planning sees the smaller total; evidence recorded for
+	// the card is keyed by its own total (VRAMTotalMB + VRAMHeldBackMB).
+	VRAMHeldBackMB int `json:"-"`
 }
 
 // RAMInfo represents system memory.
@@ -659,6 +663,7 @@ func ApplyVRAMHeadroom(caps *Capabilities, headroomMB int) *Capabilities {
 	copy(out.GPUs, caps.GPUs)
 	for i := range out.GPUs {
 		out.GPUs[i].VRAMTotalMB -= shares[i]
+		out.GPUs[i].VRAMHeldBackMB += shares[i]
 	}
 	return &out
 }
