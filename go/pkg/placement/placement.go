@@ -7520,6 +7520,7 @@ func bandwidthRatioClass(gpus []detect.GPU) string {
 //
 // Fit/measurement keys (.probe, system_*.cache) must not use this; they use
 // gpuIdentityHash's content directly and nothing they store depends on the link.
+//
 // gpuSignatureHash keys saved plans (.place). A plan depends on the margin it
 // was made under, so this key keeps the margin-reduced totals.
 func gpuSignatureHash(gpus []detect.GPU) string {

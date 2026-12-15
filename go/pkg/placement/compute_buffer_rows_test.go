@@ -178,3 +178,53 @@ func TestVRAMMarginKeepsEvidenceKeys(t *testing.T) {
 		t.Fatalf("the card-keyed probe does not win over the margin-keyed one: %+v", pc)
 	}
 }
+
+// The ledger charges a card measured without layers the largest measured
+// graph once a plan gives it layers, and keeps that graph unmeasured; while
+// the card stays expert-only its own row stands.
+func TestLedgerChargesANonOwnerRowAsOwnerWhenGivenLayers(t *testing.T) {
+	dir := t.TempDir()
+	model := &ModelProfile{Path: "models/Ledger-Model.gguf", Basename: "Ledger-Model", NumLayers: 48, HiddenSize: 2560, IsMoE: true, TotalSizeMB: 30000}
+	gpus := []detect.GPU{{Index: 0, VRAMTotalMB: 32768}, {Index: 1, VRAMTotalMB: 32768}, {Index: 2, VRAMTotalMB: 32768}}
+	compute := map[int]int{0: 900, 1: 300, 2: 900}
+	if err := writeProbeCacheForModel(dir, model, 32768, 2048, "q5_1", "gpu", "llama", gpus, 1, compute, nil, nil, 0,
+		probeMeasurements{ComputeBufEvidence: "live-allocated", ComputeNonOwner: launchRoles(compute, map[int]bool{1: true})}); err != nil {
+		t.Fatal(err)
+	}
+	caps := &detect.Capabilities{GPUs: gpus, RAM: detect.RAMInfo{TotalMB: 131072, FreeMB: 131072}, CPU: detect.CPUInfo{Cores: 16}}
+	opts := Options{CacheDir: dir, BackendTag: "llama", BackendCacheTag: "llama", RequireMeasuredBuffers: true}
+	plan := func(split []float64, ledger []GPULedgerEntry) *Strategy {
+		return &Strategy{Type: MoEOffload, ContextSize: 32768, UBatchSize: 2048, KVQuality: "q5_1", KVPlacement: "gpu",
+			Parallel: 1, TensorSplit: split, VRAMLedger: ledger}
+	}
+	device := func(l ResourceLedger) DeviceResourceLedger {
+		for _, d := range l.Devices {
+			if d.GPU == 1 {
+				return d
+			}
+		}
+		t.Fatal("no ledger row for card 1")
+		return DeviceResourceLedger{}
+	}
+	missing := func(l ResourceLedger) bool {
+		for _, g := range l.MissingComputeGPUs {
+			if g == 1 {
+				return true
+			}
+		}
+		return false
+	}
+
+	owner := BuildResourceLedger(caps, model, plan([]float64{0.4, 0.3, 0.3}, nil), opts)
+	expert := BuildResourceLedger(caps, model, plan([]float64{0.5, 0, 0.5}, []GPULedgerEntry{{GPU: 1, ExpertLayers: 3, ExpertOnly: true}}), opts)
+	if !missing(owner) {
+		t.Errorf("card 1 given layers counts its expert-only row as measured")
+	}
+	if missing(expert) {
+		t.Errorf("card 1 kept expert-only lost its own measured row")
+	}
+	if device(owner).GraphMB-device(expert).GraphMB != 900-300 {
+		t.Errorf("card 1 graph: %d as owner, %d as expert-only; want the owner charged 900 and the expert card 300",
+			device(owner).GraphMB, device(expert).GraphMB)
+	}
+}
