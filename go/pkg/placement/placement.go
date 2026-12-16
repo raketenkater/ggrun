@@ -690,6 +690,10 @@ type CompanionReservation struct {
 	// AllowCPU permits placing the companion on CPU when no GPU fits. When false,
 	// a companion that fits nowhere is an error, not a silent CPU fallback.
 	AllowCPU bool
+	// Joint seats the companion as part of the main model's fit: the planner
+	// tries it on each card of GPUPreference (every card when empty), plans
+	// the model around it, and keeps the plan it costs least (jointseat.go).
+	Joint bool
 }
 
 // DenseCPUOffloadPromptFunc is the hook a launcher installs so placement can
@@ -783,6 +787,9 @@ type Options struct {
 	// residentShortGPUs are the cards a measured deficit penalised; they
 	// keep the launched plan's compute reserve (ReplanAfterOOM).
 	residentShortGPUs map[int]bool
+	// quietContextFit leaves the context-fit lines to the caller: the joint
+	// companion seat search prints only the plan it keeps.
+	quietContextFit bool
 	// ExplicitPlacement records that the user placed tensors by hand (a
 	// tensor split, tensor overrides or CPU expert layers among the backend
 	// arguments, or a mixed-mode hand placement); the whole-layer planner
@@ -1220,6 +1227,9 @@ func Compute(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Str
 	if err := knownGPUState(caps); err != nil {
 		return nil, err
 	}
+	if jointCompanionIndex(opts.Companions) >= 0 {
+		return computeWithJointSeat(caps, model, opts)
+	}
 	if model != nil && model.SparseLookupBytes > 0 && opts.sparseLookupPolicy == "" {
 		return computeSparseLookup(caps, model, opts)
 	}
@@ -1255,6 +1265,20 @@ func Compute(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Str
 	}
 
 	return computeAutomaticContextStrategy(caps, model, opts)
+}
+
+// printContextFit tells the user the automatic context and, for a lean
+// whole-layer plan, how much of the cold compute reserve it keeps.
+func printContextFit(final *Strategy) {
+	if final.ContextFitTier == "layer-resident-lean" {
+		fmt.Fprintf(os.Stderr, "[placement] whole layers at %d tokens: every card keeps %.0f%% of the unmeasured compute reserve; the first launch measures it\n",
+			final.ContextSize, final.residentComputeScale*100)
+	}
+	fmt.Fprintf(os.Stderr,
+		"[placement] context fit: %d tokens, %d slot(s), KV %s on %s (%s; %s)\n",
+		final.ContextSize, strategySlots(final), final.KVType,
+		final.KVPlacement, final.ContextFitTier, final.ContextFitEvidence,
+	)
 }
 
 func computeAutomaticContextStrategy(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Strategy, error) {
@@ -1332,19 +1356,13 @@ func computeAutomaticContextStrategy(caps *detect.Capabilities, model *ModelProf
 						}
 					}
 
-					if tier.name == "layer-resident-lean" {
-						fmt.Fprintf(os.Stderr, "[placement] whole layers at %d tokens: every card keeps %.0f%% of the unmeasured compute reserve; the first launch measures it\n",
-							final.ContextSize, final.residentComputeScale*100)
-					}
 					final.ContextAuto = true
 					final.ContextFitTier = tier.name
 					final.ContextFitRejected = result.rejectedContext
 					final.ContextFitEvidence = result.rejectionEvidence
-					fmt.Fprintf(os.Stderr,
-						"[placement] context fit: %d tokens, %d slot(s), KV %s on %s (%s; %s)\n",
-						final.ContextSize, strategySlots(final), final.KVType,
-						final.KVPlacement, final.ContextFitTier, final.ContextFitEvidence,
-					)
+					if !opts.quietContextFit {
+						printContextFit(final)
+					}
 					return final, nil
 				}
 			}

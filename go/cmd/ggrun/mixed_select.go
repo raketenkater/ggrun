@@ -400,10 +400,10 @@ func resolveMixedSelectors(req *launchRequest, caps *detect.Capabilities, displa
 		}
 	}
 	req.vendorSelection = sel
-	if req.ClaudeCode && !req.ClaudeReviewerDisabled && !singleAMDMixedReviewer(req) {
+	if req.ClaudeCode && !req.ClaudeReviewerDisabled && !mixedQwen2BReviewer(req) {
 		if req.ClaudeReviewerOverride != "" {
 			req.vendorSelection = nil
-			return "", fmt.Errorf("--gpus %s: the separate Claude Code reviewer is placed on the NVIDIA GPUs by index; the mixed-vendor mode supports --claude-reviewer qwen2b on a single AMD card, otherwise use --claude-reviewer off", flag)
+			return "", fmt.Errorf("--gpus %s: the mixed-vendor mode runs the separate Claude Code reviewer only as --claude-reviewer qwen2b; otherwise use --claude-reviewer off", flag)
 		}
 		// Not asked for by name (a TUI or remote-server launch): reviews go
 		// through the main model, as with --claude-reviewer off.
@@ -426,16 +426,28 @@ func joinNotes(a, b string) string {
 	return a + "; " + b
 }
 
-// singleAMDMixedReviewer reports a mixed launch on one AMD card that asked for
-// the small Qwen3.5-2B reviewer: it shares that card through the selection's
-// own Vulkan device (claude_auto.go).
-func singleAMDMixedReviewer(req *launchRequest) bool {
+// mixedQwen2BReviewer reports a mixed launch that asked for the small
+// Qwen3.5-2B reviewer. The planner seats it on one of the selected cards
+// together with the model's fit, and it runs there through the selection's
+// own Vulkan devices (claude_auto.go).
+func mixedQwen2BReviewer(req *launchRequest) bool {
 	if req == nil {
 		return false
 	}
 	sel := req.vendorSelection
-	return req.ClaudeReviewerOverride == claudeReviewerQwen2B && sel != nil && sel.Mixed &&
-		len(sel.Devices) == 1 && sel.Devices[0].Display.Vendor == "amd"
+	return req.ClaudeReviewerOverride == claudeReviewerQwen2B && sel != nil && sel.Mixed && len(sel.Devices) > 0
+}
+
+// mixedReviewerSeats lists the selected cards the reviewer may sit on, by
+// their launch GPU index; cards the backend has not listed yet are left out.
+func mixedReviewerSeats(sel *vendorSelection) []int {
+	var seats []int
+	for _, d := range sel.Devices {
+		if d.Host >= 0 && d.Row != "" {
+			seats = append(seats, d.Host)
+		}
+	}
+	return seats
 }
 
 // applyMixedSelection resolves the mixed selection on the launch's backend:
