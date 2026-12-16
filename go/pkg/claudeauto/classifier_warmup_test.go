@@ -296,3 +296,44 @@ func TestCloseStopsWarmup(t *testing.T) {
 		t.Fatal("warm-up still running after Close")
 	}
 }
+
+func TestWarmupRestored(t *testing.T) {
+	cases := map[string]bool{
+		`{"usage":{"input_tokens":64,"cache_read_input_tokens":31000,"output_tokens":1}}`: true,
+		`{"usage":{"input_tokens":31064,"cache_read_input_tokens":0,"output_tokens":1}}`:  false,
+		`{"usage":{"input_tokens":20000,"cache_read_input_tokens":11000}}`:                false,
+		`{"usage":{"input_tokens":1,"output_tokens":1}}`:                                  false,
+		`not json`: false,
+	}
+	for body, want := range cases {
+		if got := warmupRestored([]byte(body)); got != want {
+			t.Errorf("warmupRestored(%s) = %v, want %v", body, got, want)
+		}
+	}
+}
+
+func TestWarmupAttemptReportsRestore(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"type":"message","role":"assistant","content":[{"type":"text","text":"x"}],"usage":{"input_tokens":64,"cache_read_input_tokens":31000,"output_tokens":1}}`, true},
+		{okBody, false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		router, _, _ := warmRouter(t, srv.URL)
+		w := router.warm.Load()
+		payload := []byte(`{"model":"` + MainAlias + `","max_tokens":1,"system":"s","messages":[{"role":"user","content":"` + warmupText + `"}]}`)
+		err, _, restored := router.warmupAttempt(t.Context(), w, payload)
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if restored != tc.want {
+			t.Errorf("restored = %v, want %v for %s", restored, tc.want, tc.body)
+		}
+	}
+}

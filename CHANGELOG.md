@@ -4,6 +4,7 @@
 
 ### Added
 
+- Backends that offer `--prompt-cache-dir` keep their prompt cache in a folder per model and backend under the ggrun cache, so cached prompts survive a restart, and the Auto check warm-up reports when it was restored from there. Folders of other models and backends are removed at launch after 30 days unused or beyond 8 GiB in total; `GGRUN_PROMPT_CACHE_DIR=off` opts out.
 - `install.sh` and `install.ps1` also install `ggrun-client` from its checksummed release; `--no-client`, `-NoClient` or `LLM_INSTALL_CLIENT=skip` opts out.
 - Opt-in lookup-table staging (`NGRAM_STAGING=auto|always`, `NGRAM_STAGE_DIR`, Linux): a split model's lookup-table shard is copied once to a persistent directory on a fast disk and served from there; a verified marker makes later launches reuse it, and the dry run prints the decision without copying.
 - After the server is ready, the launch prints the main compute graph's node and split counts from the backend log.

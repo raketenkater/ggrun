@@ -306,8 +306,14 @@ func (r *Router) runWarmup(w *classifierWarmup, payload []byte) {
 			last = ctx.Err()
 			break
 		}
-		err, preempted := r.warmupAttempt(ctx, w, payload)
+		err, preempted, restored := r.warmupAttempt(ctx, w, payload)
 		if err == nil {
+			if restored {
+				// A backend with a prompt-cache folder kept the instructions
+				// across the restart: nothing had to be read again.
+				fmt.Fprintf(os.Stderr, "[claude-code] Auto check instructions restored from the backend's prompt cache in %.0fs\n", time.Since(start).Seconds())
+				return
+			}
 			fmt.Fprintf(os.Stderr, "[claude-code] Auto check instructions warmed in %.0fs (first check after a restart stays fast)\n", time.Since(start).Seconds())
 			return
 		}
@@ -325,7 +331,24 @@ func (r *Router) runWarmup(w *classifierWarmup, payload []byte) {
 	fmt.Fprintf(os.Stderr, "[claude-code] Auto check warm-up stopped: %v\n", last)
 }
 
-func (r *Router) warmupAttempt(ctx context.Context, w *classifierWarmup, payload []byte) (error, bool) {
+// warmupRestored reports whether a warm-up response says the backend served
+// almost the whole prompt from its cache. Right after a start that can only be
+// a cache the backend kept across the restart.
+func warmupRestored(body []byte) bool {
+	var resp struct {
+		Usage struct {
+			Input     int `json:"input_tokens"`
+			CacheRead int `json:"cache_read_input_tokens"`
+		} `json:"usage"`
+	}
+	if json.Unmarshal(body, &resp) != nil {
+		return false
+	}
+	u := resp.Usage
+	return u.CacheRead > 0 && u.Input >= 0 && u.CacheRead >= 9*u.Input
+}
+
+func (r *Router) warmupAttempt(ctx context.Context, w *classifierWarmup, payload []byte) (error, bool, bool) {
 	actx, cancel := context.WithTimeout(ctx, warmupAttemptTimeout)
 	defer cancel()
 	w.pmu.Lock()
@@ -338,21 +361,27 @@ func (r *Router) warmupAttempt(ctx context.Context, w *classifierWarmup, payload
 	}()
 	req, err := http.NewRequestWithContext(actx, http.MethodPost, r.URL()+"/v1/messages", bytes.NewReader(payload))
 	if err != nil {
-		return err, false
+		return err, false, false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(warmupHeader, "1")
 	req.Header.Set("User-Agent", warmupUserAgent)
+	restored := false
 	resp, err := http.DefaultClient.Do(req)
 	if err == nil {
-		_, err = io.Copy(io.Discard, resp.Body)
+		var body []byte
+		body, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err == nil {
+			_, err = io.Copy(io.Discard, resp.Body)
+		}
 		resp.Body.Close()
 		if err == nil && resp.StatusCode != http.StatusOK {
 			err = fmt.Errorf("HTTP %d", resp.StatusCode)
 		}
+		restored = err == nil && warmupRestored(body)
 	}
 	w.pmu.Lock()
 	preempted := w.preempted
 	w.pmu.Unlock()
-	return err, preempted
+	return err, preempted, restored
 }
