@@ -177,6 +177,48 @@ func servingFatalLine(text string) string {
 // text begins with something else.
 var servingFatalRe = regexp.MustCompile(`^(?:\d+\.\d+\.\d+\.\d+ [A-Z] )?(?:(?:\S+:\d+: )?(?:CUDA error|GGML_ASSERT\(|GGML_ABORT|ggml_abort|terminate called|Segmentation fault)|\S+\.(?:c|cc|cpp|cu|cuh|h|hpp):\d+: \S)`)
 
+// deviceLostRe is the line a Vulkan backend prints when the driver reports a
+// lost device (a GPU reset, for example after a job ran past the driver's time
+// limit). The process keeps running, but the device never comes back inside
+// it: later requests fail and the server aborts on a later check. Anchored
+// like servingFatalRe, so a logged prompt cannot match.
+var deviceLostRe = regexp.MustCompile(`^(?:\d+\.\d+\.\d+\.\d+ [A-Z] )?ggml_vulkan: device lost on (\S+)`)
+
+// servingDeviceLost returns the device named by the first lost-device line in
+// text, or "".
+func servingDeviceLost(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if m := deviceLostRe.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+// maxDeviceLostRestarts bounds the backend restarts after a lost device in one
+// session; a device that keeps failing needs a person, not a loop.
+const maxDeviceLostRestarts = 3
+
+// deviceLostRestartAllowed reports whether one more restart after a lost
+// device is allowed when done restarts already ran in this session.
+func deviceLostRestartAllowed(done int) bool {
+	return done < maxDeviceLostRestarts
+}
+
+// deviceLostNoReleaseMessage is printed when the stopped backend or its memory
+// did not come back in time: a reset card can keep reporting its memory as used,
+// and loading again on top of it would fail or overlap two large processes.
+func deviceLostNoReleaseMessage(device string, wait time.Duration) string {
+	return fmt.Sprintf("GPU device %s was lost, and the stopped backend's process or memory was not released within %s, so ggrun does not load the model again; exiting. Check the kernel log (dmesg) for a GPU reset.", device, wait)
+}
+
+// deviceLostNotice is the plain notice printed before such a restart.
+func deviceLostNotice(device string, restart, max int) string {
+	return fmt.Sprintf("GPU device %s was lost while serving (a GPU reset). A lost device does not come back inside the running backend, "+
+		"so ggrun restarts it with the same placement (restart %d of at most %d). The request that was running failed; the client can send it again.",
+		device, restart, max)
+}
+
 // servingBackend is what the serving watch needs from a running backend.
 type servingBackend interface {
 	IsRunning() bool
@@ -200,6 +242,9 @@ type servingWatch struct {
 	// whatever onFatal sampled describes a failure the backend survived, not a
 	// later one it dies of between ticks.
 	onRecover func()
+	// onDeviceLost, when set, runs when the backend reports a lost GPU device;
+	// the backend is then stopped and the watch returns as a crash.
+	onDeviceLost func(device string)
 }
 
 var defaultServingWatch = servingWatch{interval: 2 * time.Second, probeTimeout: 5 * time.Second, confirmAfter: 20 * time.Second}
@@ -238,6 +283,14 @@ func waitForShutdownCrashOrWedge(b servingBackend, sigCh <-chan os.Signal, healt
 		}
 		if len(carry) > 4096 {
 			carry = carry[len(carry)-4096:]
+		}
+		if device := servingDeviceLost(text); device != "" {
+			fmt.Fprintf(os.Stderr, "[launch] backend lost GPU device %s; stopping it\n", device)
+			if w.onDeviceLost != nil {
+				w.onDeviceLost(device)
+			}
+			b.Kill()
+			return true
 		}
 		if fatal == "" {
 			if fatal = servingFatalLine(text); fatal == "" {

@@ -38,6 +38,7 @@
 
 ### Fixed
 
+- A backend that reports a lost GPU device while serving (Vulkan `device lost`) is stopped and restarted with the same placement, with a notice, instead of failing every later request until it aborts; at most three such restarts per session.
 - Mixed-vendor and AMD-selected launches record the compute buffers their Vulkan or ROCm devices report, kept apart from CUDA launches of the same build; a launch placed by the mixed split flags records none.
 - A launch's recorded compute buffers now note which cards owned no layers, so a later plan can tell a partial graph from a layer owner's.
 - Dry run: with a mixed-mode placement flag, extra `argv` lines give each card's memory under the server argv's own `-ts`/`-ot` (the table still shows the planner's base plan), and `planner` lines show the compute reserve the planner held beyond the table's graph column, labelled estimated or measured.

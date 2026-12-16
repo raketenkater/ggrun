@@ -8089,11 +8089,14 @@ func cmdLaunch(args []string) {
 	// comment in placement.go) well after loading clean and passing health.
 	const maxRuntimeOOMRetries = 2
 	runtimeOOMRetries := 0
+	deviceLostRestarts := 0
 	for {
 		failedFree = nil
 		watch := defaultServingWatch
 		watch.onFatal = func() { failedFree = failedBackendFreeVRAM(runtimeGrowthCaps(caps, runtimeCaps)) }
 		watch.onRecover = func() { failedFree = nil }
+		deviceLost := ""
+		watch.onDeviceLost = func(device string) { deviceLost = device }
 		crashed := waitForShutdownCrashOrWedge(processWatch{p}, sigCh, backendBaseURL(req)+"/health", watch)
 		// File what this backend measured before any crash handling reads the
 		// reserve, so an abort's estimate can supersede it.
@@ -8102,6 +8105,83 @@ func cmdLaunch(args []string) {
 			remoteService.stopping()
 			fmt.Fprintln(os.Stderr, "\n[launch] Shutting down...")
 			break
+		}
+
+		// relaunch starts the backend again with the given placement, verifies it
+		// and resumes serving; it exits the process when that fails.
+		relaunch := func(nextStrategy *placement.Strategy, nextArgs []string) {
+			fmt.Printf("[launch] %s\n", displayCommand(nextArgs))
+			newP, newStrategy, newArgs, err := startLaunchWithCUDAOOMRecoveryState(req, cfg, model, nextStrategy, be, caps, nextArgs, relaunchAdmissionWindow(model), launchRecovery)
+			if err != nil {
+				claudeAuto.stop()
+				fmt.Fprintf(os.Stderr, "[launch] relaunch failed: %v\n", err)
+				os.Exit(1)
+			}
+			if newP.LogBuf != nil {
+				recordMeasuredLaunchProbes(req, cfg, model, newStrategy, be, runtimeCaps, newP.LogBuf.String(), baselineVRAM, serverProcessPID(newP))
+				noteBackendLoadedVRAM(serverProcessPID(newP))
+			}
+			failedFree = nil
+			if err := runWatchingBackend(processWatch{newP}, backendBaseURL(req)+"/health", verifyWatch, func() error {
+				return verifyAndActivateLaunch(req, cfg, model, be, runtimeCaps, newStrategy, newArgs, claudeRouterURL, processWatch{newP})
+			}); err != nil {
+				_ = newP.Stop()
+				claudeAuto.stop()
+				fmt.Fprintf(os.Stderr, "[launch] recovered placement failed lifecycle verification: %v\n", err)
+				learned := false
+				if newP.LogBuf != nil {
+					if msg, ok, recorded := learnVerificationOOM(req, cfg, model, be, caps, runtimeCaps, newStrategy, newArgs, newP.LogBuf.String(), failedFree); ok {
+						fmt.Fprintf(os.Stderr, "[launch] %s\n", msg)
+						learned = recorded
+					}
+				}
+				relaunchAfterVerificationOOM(req, learned, newP, resourceBaseline, func() {
+					if ok {
+						libhub.Cleanup(hubDir)
+					}
+				})
+				os.Exit(1)
+			}
+			if newP.LogBuf != nil {
+				if recordLiveCheckpointEvidence(req, cfg, model, newStrategy, be, runtimeCaps, newP.LogBuf.String()) {
+					saveVerifiedConfigForLaunch(cfg, req, model, be, runtimeCaps, newStrategy, newArgs)
+				}
+			}
+			resizeScopeToMeasuredFootprint(req, runtimeCaps, newStrategy, newP)
+			p, strategy, serverArgs = newP, newStrategy, newArgs
+			printMainGraphSplits(p)
+			if p != nil && p.Cmd != nil && p.Cmd.Process != nil {
+				recordMixedServer(req, cfg.CacheDir, p.Cmd.Process.Pid, mixedBaseline)
+			}
+			if err := remoteService.activate(req, model, strategy, be, claudeAuto, serverArgs, remoteProgressLog(p)); err != nil {
+				_ = p.Stop()
+				claudeAuto.stop()
+				fmt.Fprintln(os.Stderr, "Error updating remote gateway:", err)
+				os.Exit(1)
+			}
+			fmt.Printf("[launch] Server running on port %d (PID %d)\n", req.Port, p.Cmd.Process.Pid)
+			fmt.Println("[launch] Press Ctrl+C to stop")
+			growth = startServingGrowthRecorder(cfg.CacheDir, model, strategy, scopedProbeBackendTagForStrategy(req, model, be, strategy),
+				runtimeGrowthCaps(caps, runtimeCaps), visibleToPhysical, serverProcessPID(p))
+		}
+
+		if deviceLost != "" {
+			if !deviceLostRestartAllowed(deviceLostRestarts) {
+				claudeAuto.stop()
+				fmt.Fprintf(os.Stderr, "[launch] GPU device %s was lost after %d backend restart(s) for a lost device — giving up. Check the kernel log (dmesg) for a GPU reset.\n", deviceLost, deviceLostRestarts)
+				os.Exit(1)
+			}
+			deviceLostRestarts++
+			remoteService.recovering()
+			fmt.Fprintf(os.Stderr, "[launch] %s\n", deviceLostNotice(deviceLost, deviceLostRestarts, maxDeviceLostRestarts))
+			// the killed backend held the whole placement: load again only once its memory is back
+			if err := stopFailedLaunchBeforeAdvisor(p, resourceBaseline, failedStartReleaseWait); err != nil {
+				claudeAuto.stop()
+				fmt.Fprintf(os.Stderr, "[launch] %s\n", deviceLostNoReleaseMessage(deviceLost, failedStartReleaseWait))
+				os.Exit(1)
+			}
+			relaunch(strategy, serverArgs)
+			continue
 		}
 
 		logData := ""
@@ -8177,59 +8257,7 @@ func cmdLaunch(args []string) {
 			fmt.Fprintf(os.Stderr, "[launch] re-plan after runtime OOM failed: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("[launch] %s\n", displayCommand(nextArgs))
-		newP, newStrategy, newArgs, err := startLaunchWithCUDAOOMRecoveryState(req, cfg, model, nextStrategy, be, caps, nextArgs, relaunchAdmissionWindow(model), launchRecovery)
-		if err != nil {
-			claudeAuto.stop()
-			fmt.Fprintf(os.Stderr, "[launch] relaunch after runtime OOM failed: %v\n", err)
-			os.Exit(1)
-		}
-		if newP.LogBuf != nil {
-			recordMeasuredLaunchProbes(req, cfg, model, newStrategy, be, runtimeCaps, newP.LogBuf.String(), baselineVRAM, serverProcessPID(newP))
-			noteBackendLoadedVRAM(serverProcessPID(newP))
-		}
-		failedFree = nil
-		if err := runWatchingBackend(processWatch{newP}, backendBaseURL(req)+"/health", verifyWatch, func() error {
-			return verifyAndActivateLaunch(req, cfg, model, be, runtimeCaps, newStrategy, newArgs, claudeRouterURL, processWatch{newP})
-		}); err != nil {
-			_ = newP.Stop()
-			claudeAuto.stop()
-			fmt.Fprintf(os.Stderr, "[launch] recovered placement failed lifecycle verification: %v\n", err)
-			learned := false
-			if newP.LogBuf != nil {
-				if msg, ok, recorded := learnVerificationOOM(req, cfg, model, be, caps, runtimeCaps, newStrategy, newArgs, newP.LogBuf.String(), failedFree); ok {
-					fmt.Fprintf(os.Stderr, "[launch] %s\n", msg)
-					learned = recorded
-				}
-			}
-			relaunchAfterVerificationOOM(req, learned, newP, resourceBaseline, func() {
-				if ok {
-					libhub.Cleanup(hubDir)
-				}
-			})
-			os.Exit(1)
-		}
-		if newP.LogBuf != nil {
-			if recordLiveCheckpointEvidence(req, cfg, model, newStrategy, be, runtimeCaps, newP.LogBuf.String()) {
-				saveVerifiedConfigForLaunch(cfg, req, model, be, runtimeCaps, newStrategy, newArgs)
-			}
-		}
-		resizeScopeToMeasuredFootprint(req, runtimeCaps, newStrategy, newP)
-		p, strategy, serverArgs = newP, newStrategy, newArgs
-		printMainGraphSplits(p)
-		if p != nil && p.Cmd != nil && p.Cmd.Process != nil {
-			recordMixedServer(req, cfg.CacheDir, p.Cmd.Process.Pid, mixedBaseline)
-		}
-		if err := remoteService.activate(req, model, strategy, be, claudeAuto, serverArgs, remoteProgressLog(p)); err != nil {
-			_ = p.Stop()
-			claudeAuto.stop()
-			fmt.Fprintln(os.Stderr, "Error updating remote gateway:", err)
-			os.Exit(1)
-		}
-		fmt.Printf("[launch] Server running on port %d (PID %d)\n", req.Port, p.Cmd.Process.Pid)
-		fmt.Println("[launch] Press Ctrl+C to stop")
-		growth = startServingGrowthRecorder(cfg.CacheDir, model, strategy, scopedProbeBackendTagForStrategy(req, model, be, strategy),
-			runtimeGrowthCaps(caps, runtimeCaps), visibleToPhysical, serverProcessPID(p))
+		relaunch(nextStrategy, nextArgs)
 	}
 
 	done := make(chan struct{})
