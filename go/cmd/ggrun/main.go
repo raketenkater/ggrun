@@ -3538,6 +3538,7 @@ func buildLaunchServerArgs(req *launchRequest, cfg *config.Config, be *backendIn
 	serverArgs = claudeCodeCacheArgs(serverArgs, req.ClaudeCode, be.Help, claudeCodeShiftableContext(model, strategy))
 	serverArgs = claudeCodeProgressServerArgs(serverArgs, req.ClaudeCode, be.Help)
 	serverArgs = backendVerbosityArgs(serverArgs, be.Help, be.IsIK)
+	serverArgs = promptCacheDirArgs(serverArgs, be.Help, cfg.CacheDir, serverModel, be.Path)
 	serverArgs = applyRequestDisabledBackendFlags(serverArgs, req)
 	return bindFitToGuard(serverArgs, req, cfg.CacheDir, be, caps, strategy)
 }
@@ -4647,6 +4648,9 @@ func hostReclaimCeilingMB(req *launchRequest, caps *detect.Capabilities) int {
 
 func startLaunchProcess(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, serverArgs []string, limit loadLimit) (*server.Process, error) {
 	ensureAMDComputeProfile(req, os.Stderr) // planned and admitted: the first production start
+	if cfg != nil {
+		prunePromptCacheDirs(serverArgs, cfg.CacheDir, time.Now())
+	}
 	timeout, startOpts := limit.startOptions(backendStartOptions(req, caps, be, hostExpertPinningEnv(be, serverArgs), serverArgs))
 	startOpts.LazyRanges = lazyLoadRanges(be, serverArgs, model)
 	if req.ClaudeCode {
