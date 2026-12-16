@@ -433,3 +433,23 @@ func TestResidentCalibrationChallengersKeepExpertsOnTheCards(t *testing.T) {
 		t.Fatalf("challengers %v, want %v", names, want)
 	}
 }
+
+// The automatic context of a whole-layer plan keeps the KV cache on the cards,
+// also when a seated helper leaves less room than the context cap needs.
+func TestResidentAutoContextKeepsKVOnTheCards(t *testing.T) {
+	for _, seatMB := range []int{0, 3000} {
+		caps, model, opts := residentTestCaps(4), residentTestModel(), residentTestOptions(t)
+		model.ContextSize, model.CTXTrain = 262144, 262144
+		opts.ContextSize, opts.KVPlacement, opts.KVQuality = 0, "auto", "auto"
+		if seatMB > 0 {
+			opts.Companions = []CompanionReservation{{Name: "helper", VRAMMB: seatMB, GPUPreference: []int{0}}}
+		}
+		s, err := Compute(caps, model, opts)
+		if err != nil {
+			t.Fatalf("seat %d: compute: %v", seatMB, err)
+		}
+		if s.ResidentLayers && s.KVPlacement != "gpu" {
+			t.Fatalf("seat %d: whole layers at %d tokens with the KV cache on %s", seatMB, s.ContextSize, s.KVPlacement)
+		}
+	}
+}

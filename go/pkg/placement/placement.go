@@ -1519,18 +1519,19 @@ func autoContextTiers(caps *detect.Capabilities, model *ModelProfile, opts Optio
 	// An MoE that fits as whole resident layers takes the largest context at
 	// which every card keeps its full cold compute reserve, then the largest
 	// at which it keeps the reserve of a run without the pipeline schedule,
-	// before any tier that would move experts to the CPU.
+	// before any tier that would move experts to the CPU. Both keep the KV
+	// cache on the cards: the class is the model fully in VRAM.
 	if residentLayerCandidate(caps, model, opts) {
 		layerResident := autoContextTier{
 			name: "layer-resident",
 			accepts: func(s *Strategy) bool {
-				return s != nil && s.ResidentLayers && s.residentComputeScale >= 1
+				return s != nil && s.ResidentLayers && s.KVPlacement == "gpu" && s.residentComputeScale >= 1
 			},
 		}
 		layerResidentLean := autoContextTier{
 			name: "layer-resident-lean",
 			accepts: func(s *Strategy) bool {
-				return s != nil && s.ResidentLayers && s.residentComputeScale >= residentMinComputeScale
+				return s != nil && s.ResidentLayers && s.KVPlacement == "gpu" && s.residentComputeScale >= residentMinComputeScale
 			},
 		}
 		return []autoContextTier{layerResident, layerResidentLean, gpuResident, resident, lastResort}
