@@ -26,6 +26,7 @@
 
 ### Changed
 
+- An MoE model whose layers and experts fit the GPUs is now placed as whole layers per card, with exact layer boundaries and no tensor overrides; recovery from a memory shortfall moves a layer boundary or shrinks the context and never moves its experts to the CPU.
 - Go 1.27.5 (standard-library security fixes).
 - Load progress: a MoE model over 100 GiB gets 60 minutes without load progress instead of 30, lazily mapped lookup tables no longer count toward the bytes to read, and the backend's resident growth shows on the progress line and counts as load activity, so a load that re-reads evicted cached pages is not reported as stalled.
 - A model start now fails only after its load stops making progress (page cache of the model file, reads, scope page faults, backend output) for the size-scaled startup limit, instead of at a fixed limit; the allocation probe shows the same progress line, symlinked model paths are tracked, and `HEALTH_TIMEOUT` (seconds), when set, is a hard total limit per start.

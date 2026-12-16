@@ -244,6 +244,13 @@ type Strategy struct {
 	// because it changes the KV size every later stage prices, not just the
 	// flag that gets emitted.
 	SWAFull bool `json:"swa_full,omitempty"`
+	// ResidentLayers marks a whole-layer resident MoE plan (wholelayer.go):
+	// every block with its experts on one card, TensorSplit in slot units with
+	// half-slot cuts, no tensor overrides and no CPU experts.
+	ResidentLayers bool `json:"resident_layers,omitempty"`
+	// residentComputeScale is the share of the cold compute reserve the
+	// whole-layer cut kept on every card (1 = all of it).
+	residentComputeScale float64
 	// ContextAllocationMB/Evidence expose exact, launch-scoped backend evidence
 	// when it replaced the architecture estimate. They are diagnostic fields;
 	// the emitted flags remain unchanged.
@@ -767,7 +774,25 @@ type Options struct {
 	SparseLookupLazy       string
 	// sparseLookupPolicy is resolved inside Compute for one candidate pass.
 	sparseLookupPolicy SparseLookupPolicy
-	SamplingProfile    string // default, greedy, recommended, or a hash of explicit sampling overrides
+	// residentLayers scopes this pass's evidence to a whole-layer resident
+	// plan (ResidentLayersScopedTag); set once the plan is in that class.
+	residentLayers bool
+	// ResidentFrom is the launched whole-layer plan a re-plan starts from:
+	// its cut moves as few blocks as it can. Launch recovery sets it.
+	ResidentFrom *Strategy
+	// residentShortGPUs are the cards a measured deficit penalised; they
+	// keep the launched plan's compute reserve (ReplanAfterOOM).
+	residentShortGPUs map[int]bool
+	// ExplicitPlacement records that the user placed tensors by hand (a
+	// tensor split, tensor overrides or CPU expert layers among the backend
+	// arguments, or a mixed-mode hand placement); the whole-layer planner
+	// then stays out.
+	ExplicitPlacement bool
+	// RequireResidentLayers keeps a model that was planned as whole resident
+	// layers in that class: when it no longer fits that way the plan fails
+	// instead of moving experts to the CPU. Launch recovery sets it.
+	RequireResidentLayers bool
+	SamplingProfile       string // default, greedy, recommended, or a hash of explicit sampling overrides
 	// WorkloadProfile scopes placement and probe evidence to scheduler semantics
 	// that can change the effective slot, batch, or cache behavior. An empty
 	// value preserves the legacy generic-serving cache namespace; callers that
@@ -942,8 +967,8 @@ func backendCacheTag(opts Options) string {
 	if tag == "" {
 		tag = opts.BackendTag
 	}
-	return SparseLookupScopedTag(ScopedBackendFeatureTag(ScopedBackendCacheTag(tag, opts.WorkloadProfile), opts.SWAFull),
-		opts.sparseLookupPolicy)
+	return ResidentLayersScopedTag(SparseLookupScopedTag(ScopedBackendFeatureTag(ScopedBackendCacheTag(tag, opts.WorkloadProfile), opts.SWAFull),
+		opts.sparseLookupPolicy), opts.residentLayers)
 }
 
 // ScopedBackendFeatureTag isolates allocation evidence that changes when a
@@ -1245,7 +1270,7 @@ func computeAutomaticContextStrategy(caps *detect.Capabilities, model *ModelProf
 	}
 	placements := autoContextPlacementCandidates(caps, opts)
 	shapes := autoContextParallelShapes(opts, floorContext, capContext)
-	tiers := autoContextTiers(caps, opts)
+	tiers := autoContextTiers(caps, model, opts)
 
 	var firstAdmissionErr error
 	for _, tier := range tiers {
@@ -1307,6 +1332,10 @@ func computeAutomaticContextStrategy(caps *detect.Capabilities, model *ModelProf
 						}
 					}
 
+					if tier.name == "layer-resident-lean" {
+						fmt.Fprintf(os.Stderr, "[placement] whole layers at %d tokens: every card keeps %.0f%% of the unmeasured compute reserve; the first launch measures it\n",
+							final.ContextSize, final.residentComputeScale*100)
+					}
 					final.ContextAuto = true
 					final.ContextFitTier = tier.name
 					final.ContextFitRejected = result.rejectedContext
@@ -1464,7 +1493,7 @@ func autoContextPlacementCandidates(caps *detect.Capabilities, opts Options) []s
 	}
 }
 
-func autoContextTiers(caps *detect.Capabilities, opts Options) []autoContextTier {
+func autoContextTiers(caps *detect.Capabilities, model *ModelProfile, opts Options) []autoContextTier {
 	resident := autoContextTier{
 		name: "memory-resident",
 		accepts: func(s *Strategy) bool {
@@ -1486,6 +1515,26 @@ func autoContextTiers(caps *detect.Capabilities, opts Options) []autoContextTier
 			return s != nil && s.KVPlacement == "gpu" && !s.MMapRequired &&
 				s.Type != DenseCPUOffload && s.Type != CPUOnly
 		},
+	}
+	// An MoE that fits as whole resident layers takes the largest context at
+	// which every card keeps its full cold compute reserve, then the largest
+	// at which it keeps the reserve of a run without the pipeline schedule,
+	// before any tier that would move experts to the CPU. Both keep the KV
+	// cache on the cards: the class is the model fully in VRAM.
+	if residentLayerCandidate(caps, model, opts) {
+		layerResident := autoContextTier{
+			name: "layer-resident",
+			accepts: func(s *Strategy) bool {
+				return s != nil && s.ResidentLayers && s.KVPlacement == "gpu" && s.residentComputeScale >= 1
+			},
+		}
+		layerResidentLean := autoContextTier{
+			name: "layer-resident-lean",
+			accepts: func(s *Strategy) bool {
+				return s != nil && s.ResidentLayers && s.KVPlacement == "gpu" && s.residentComputeScale >= residentMinComputeScale
+			},
+		}
+		return []autoContextTier{layerResident, layerResidentLean, gpuResident, resident, lastResort}
 	}
 	return []autoContextTier{gpuResident, resident, lastResort}
 }
@@ -1995,6 +2044,23 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 		LoadMeasuredPromptCache(opts.CacheDir, model, s, backendCacheTag(opts), caps.GPUs)
 	}
 
+	// An MoE whose blocks fit the cards whole, experts included, is placed as
+	// whole layers (wholelayer.go). The class is decided before any saved plan
+	// is reused: a saved expert offload must not bring CPU experts back, and
+	// the class keeps its own evidence scope from here on.
+	// A model that one card holds by the single-GPU rule stays on one card:
+	// spreading it would only add hops, split KV and compute buffers.
+	singleCard := chooseStrategy(caps, model, s, totalSizeMB, kvTotalMB, opts) == SingleGPU
+	var resident *residentLayerPlan
+	residentWhy := "one card holds the model"
+	if !singleCard {
+		resident, residentWhy = planResidentLayers(caps, model, s, kvTotalMB, opts)
+	}
+	if resident == nil && !singleCard && opts.RequireResidentLayers {
+		return nil, fmt.Errorf("the model no longer fits as whole layers on the cards (%s); its experts are not moved to the CPU", residentWhy)
+	}
+	opts.residentLayers = resident != nil
+
 	// Persist/reuse this exact placement under a key that includes kv placement,
 	// ctx, ubatch, backend, and the GPU set — computed from the now-resolved
 	// strategy so the launcher (save) and this load agree byte-for-byte.
@@ -2011,7 +2077,7 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 			placeFile = s.PlacementCachePath
 		}
 	}
-	if opts.SkipPlacementCache || opts.SkipCachedConfig {
+	if opts.SkipPlacementCache || opts.SkipCachedConfig || resident != nil {
 		placeFile = ""
 	}
 	// Verified-config reuse: start directly from a full config that previously
@@ -2040,6 +2106,10 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 				if restored != nil && !sparseLookupRecordMatches(restored, model, opts) {
 					fmt.Fprintf(os.Stderr, "[verified] saved config holds the lookup tier as %q, not %q; re-planning\n",
 						restored.SparseLookupPolicy, opts.sparseLookupPolicy)
+					restored = nil
+				}
+				if restored != nil && resident != nil && !restored.ResidentLayers {
+					fmt.Fprintln(os.Stderr, "[verified] saved config places experts apart from their layers; re-planning as whole layers")
 					restored = nil
 				}
 				if restored != nil {
@@ -2187,6 +2257,11 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 		}
 	}
 
+	if resident != nil {
+		s = buildResidentLayers(s, caps, model, resident, totalSizeMB, kvTotalMB, opts)
+		return finishResolvedStrategy(s, caps, model, totalSizeMB, kvTotalMB, opts), nil
+	}
+
 	// Strategy selection
 	strategy := chooseStrategy(caps, model, s, totalSizeMB, kvTotalMB, opts)
 	s.Type = strategy
@@ -2253,20 +2328,21 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 		}
 	}
 
-	// Compute CRAM (prompt cache)
+	return finishResolvedStrategy(s, caps, model, totalSizeMB, kvTotalMB, opts), nil
+}
+
+// finishResolvedStrategy sizes the prompt cache and sets the host and flash
+// attention of a freshly built strategy.
+func finishResolvedStrategy(s *Strategy, caps *detect.Capabilities, model *ModelProfile, totalSizeMB, kvTotalMB int, opts Options) *Strategy {
 	if !opts.SkipCachedConfig {
 		LoadMeasuredPromptCache(opts.CacheDir, model, s, backendCacheTag(opts), caps.GPUs)
 	}
 	applyRuntimeCachePolicy(model, s, caps, totalSizeMB, kvTotalMB, opts)
-
-	// Default host
 	if s.Host == "" {
 		s.Host = "127.0.0.1"
 	}
-
 	s.FlashAttention = defaultFlashAttention(model, opts, s.KVPlacement)
-
-	return s, nil
+	return s
 }
 
 // resolveKVQuality applies architecture/backend correctness rules before the
@@ -4456,6 +4532,26 @@ func ReplanAfterOOM(caps *detect.Capabilities, model *ModelProfile, opts Options
 	o := opts
 	o.SkipPlacementCache = true // derive fresh, don't reload the placement that OOM'd
 	o.CacheFile = ""
+	// A model planned as whole resident layers stays in that class: the
+	// penalty moves a layer boundary or shrinks the context, never experts to
+	// the CPU.
+	// Without the launched plan from the caller, one extra Compute on the
+	// unpenalised cards finds it. Its error is ignored on purpose: no base plan
+	// simply means no whole-layer class to keep.
+	if o.ResidentFrom == nil && residentLayerCandidate(caps, model, o) {
+		if base, err := Compute(caps, model, o); err == nil && base != nil && base.ResidentLayers {
+			o.ResidentFrom = base
+		}
+	}
+	if o.ResidentFrom != nil && o.ResidentFrom.ResidentLayers {
+		o.RequireResidentLayers = true
+		o.residentShortGPUs = map[int]bool{}
+		for gpu, p := range penaltyMB {
+			if p > 0 {
+				o.residentShortGPUs[gpu] = true
+			}
+		}
+	}
 	return Compute(&c2, model, o)
 }
 

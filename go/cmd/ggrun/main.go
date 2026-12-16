@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1823,11 +1824,43 @@ func scopedProbeBackendTagForStrategy(req *launchRequest, model *placement.Model
 	tag := placement.ScopedBackendCacheTag(probeEvidenceCacheTag(be), workload)
 	swaFull := req != nil && hasArg(req.ExtraArgs, "--swa-full")
 	policy := placement.SparseLookupPolicy("")
+	resident := false
 	if strategy != nil {
 		swaFull = strategy.SWAFull
 		policy = strategy.SparseLookupPolicy
+		resident = strategy.ResidentLayers
 	}
-	return placement.SparseLookupScopedTag(placement.ScopedBackendFeatureTag(tag, swaFull), policy)
+	return placement.ResidentLayersScopedTag(placement.SparseLookupScopedTag(placement.ScopedBackendFeatureTag(tag, swaFull), policy), resident)
+}
+
+// dropArgPairs removes every flag of names together with its value.
+func dropArgPairs(args []string, names ...string) []string {
+	out := args[:0]
+	for i := 0; i < len(args); i++ {
+		if slices.Contains(names, args[i]) && i+1 < len(args) {
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return out
+}
+
+// userPlacedTensors reports a hand placement among the backend arguments or
+// the mixed-mode placement flags. The planner's own whole-layer class then
+// stays out: an explicit placement is a constraint, not a starting point.
+func userPlacedTensors(req *launchRequest) bool {
+	if req == nil {
+		return false
+	}
+	for _, a := range req.ExtraArgs {
+		for _, flag := range []string{"-ot", "--override-tensor", "-ncmoe", "--n-cpu-moe", "-cmoe", "--cpu-moe", "-ts", "--tensor-split", "-sm", "--split-mode"} {
+			if a == flag || strings.HasPrefix(a, flag+"=") {
+				return true
+			}
+		}
+	}
+	return req.mixedSplitFlags().any()
 }
 
 // resolveKVCacheTypeFlags turns llama.cpp's direct K/V flags into one planned
@@ -3172,6 +3205,12 @@ func warnIfContextForcesOffload(caps *detect.Capabilities, model *placement.Mode
 	if err != nil || fitPlan == nil || fitPlan.ContextSize <= 0 {
 		return
 	}
+	// A whole-layer model's automatic context is bounded by its unmeasured
+	// compute reserve, not by where KV stops fitting; a longer typed context
+	// keeps KV on the cards and admission prices it.
+	if fitPlan.ResidentLayers {
+		return
+	}
 	if opts.ContextSize <= fitPlan.ContextSize {
 		return
 	}
@@ -3249,6 +3288,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		// which on Laguna is the difference between 13.8 GB and 54.0 GB of KV
 		// and therefore between fitting and not fitting.
 		SWAFull:            hasArg(req.ExtraArgs, "--swa-full"),
+		ExplicitPlacement:  userPlacedTensors(req),
 		BatchSize:          req.BatchSize,
 		UBatchSize:         req.UBatchSize,
 		BatchSizeExplicit:  req.BatchSizeSet,
@@ -9158,6 +9198,11 @@ func claudeCodeAutocompactPct(serverArgs []string, actualCtx int) int {
 // values, preserving every other flag (extras, warmup, backend dialect, etc.).
 func patchPlacementArgs(args []string, s *placement.Strategy) []string {
 	out := append([]string(nil), args...)
+	if s != nil && s.ResidentLayers {
+		// A whole-layer plan has no overrides and no CPU expert layers; the
+		// ones a previous plan put in this argv must go, not stay beside it.
+		out = dropArgPairs(out, "-ot", "--override-tensor", "-ncmoe", "--n-cpu-moe")
+	}
 	set := func(name, val string) {
 		if val == "" {
 			return

@@ -714,3 +714,17 @@ func TestSparseLookupObservationSummaryStaysUnknown(t *testing.T) {
 		}
 	}
 }
+
+// Every evidence writer scopes a whole-layer plan's rows exactly as
+// placement's readers do, and leaves other plans' namespace alone.
+func TestEvidenceTagScopesWholeLayerPlans(t *testing.T) {
+	be := reviewedLazyBackend()
+	base := scopedProbeBackendTagForStrategy(nil, nil, be, &placement.Strategy{})
+	resident := scopedProbeBackendTagForStrategy(nil, nil, be, &placement.Strategy{ResidentLayers: true})
+	if strings.Contains(base, "layers=") {
+		t.Fatalf("override plans keep their namespace: %q", base)
+	}
+	if resident != placement.ResidentLayersScopedTag(base, true) || resident == base {
+		t.Fatalf("whole-layer writer tag %q, want %q", resident, placement.ResidentLayersScopedTag(base, true))
+	}
+}

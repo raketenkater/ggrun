@@ -380,6 +380,11 @@ func estimatedModelShares(model *ModelProfile, s *Strategy, gpus []detect.GPU, t
 		return out
 	}
 	shares := normalizedStrategySplit(s, n)
+	if s.ResidentLayers && model != nil {
+		if exact, ok := residentDeviceWeightMB(model, s, n); ok {
+			return exact
+		}
+	}
 	if s.Type == MultiGPUDense && model != nil && model.ByteWeightedLayerSplit &&
 		(s.SplitMode == "" || strings.EqualFold(s.SplitMode, "layer")) {
 		// A byte-weighted backend places whole blocks by its own walk, and each

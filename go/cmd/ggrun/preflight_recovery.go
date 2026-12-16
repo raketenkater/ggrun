@@ -70,6 +70,9 @@ type launchMemoryRecovery struct {
 	// The derate ladder then restarts from a lower rung every time and the
 	// replan budget runs out before it can converge.
 	derivedNCPUMoE int
+	// residentPlan is the latest whole-layer plan this launch built; every
+	// re-plan then keeps the experts with their layers and starts from its cut.
+	residentPlan *placement.Strategy
 	// pricedContext is the lowest context a priced rejection asked for when
 	// one-granule steps could not cover its deficit within the whole re-plan
 	// budget. Nanbeige4.2 missed by ~950 MiB per round on CUDA1 while each
@@ -168,6 +171,9 @@ func (r *launchMemoryRecovery) observeExpertResidency(strategy *placement.Strate
 	}
 	if strategy.NCPUMoE > r.derivedNCPUMoE {
 		r.derivedNCPUMoE = strategy.NCPUMoE
+	}
+	if strategy.ResidentLayers {
+		r.residentPlan = strategy
 	}
 }
 
@@ -507,6 +513,10 @@ func (r *launchMemoryRecovery) automaticContextCeiling() int {
 // context. ubatch is pinned the same way recoverPreflightOOM pins it, so a
 // recompute cannot undo a derating this launch had to make.
 func boundByProvenLimits(opts placement.Options, r *launchMemoryRecovery) placement.Options {
+	if r != nil && r.residentPlan != nil {
+		opts.RequireResidentLayers = true
+		opts.ResidentFrom = r.residentPlan
+	}
 	if ceiling := r.automaticContextCeiling(); ceiling > 0 &&
 		(opts.AutoContextMax <= 0 || ceiling < opts.AutoContextMax) {
 		opts.AutoContextMax = ceiling
@@ -1341,6 +1351,10 @@ func recomputeAutomaticContextRecovery(req *launchRequest, cfg *config.Config, m
 	opts.SkipPlacementCache = true
 	opts.CacheFile = ""
 	opts.VerifiedConfigScopeKey = ""
+	if current.ResidentLayers {
+		opts.RequireResidentLayers = true
+		opts.ResidentFrom = current
+	}
 	var next *placement.Strategy
 	var err error
 	if outcome.IsKVCache && len(oomPenalty) > 0 {

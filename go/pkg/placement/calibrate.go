@@ -510,7 +510,24 @@ type batchPair struct {
 // candidate whose KV placement differs from the request is returned, whichever
 // generator produced it.
 func CalibrationCandidates(caps *detect.Capabilities, model *ModelProfile, base *Strategy, opts Options) []CalibrationCandidate {
-	return holdExplicitKVPlacement(generateCalibrationCandidates(caps, model, base, opts), opts)
+	return holdResidentLayers(holdExplicitKVPlacement(generateCalibrationCandidates(caps, model, base, opts), opts), base)
+}
+
+// holdResidentLayers drops every challenger of a whole-layer base that moves
+// experts off the cards: the class never offloads experts by itself, and a
+// challenger is chosen by the optimizer, not the user.
+func holdResidentLayers(candidates []CalibrationCandidate, base *Strategy) []CalibrationCandidate {
+	if base == nil || !base.ResidentLayers || len(candidates) < 2 {
+		return candidates
+	}
+	out := candidates[:1]
+	for _, candidate := range candidates[1:] {
+		s := candidate.Strategy
+		if s != nil && s.NCPUMoE == 0 && s.OTString == "" && s.Type != CPUOnly && s.Type != DenseCPUOffload && s.Type != MoEOffload {
+			out = append(out, candidate)
+		}
+	}
+	return out
 }
 
 // explicitKVPlacement returns the requested KV placement when it constrains the
@@ -1280,6 +1297,8 @@ func denseTopologyCandidates(caps *detect.Capabilities, model *ModelProfile, bas
 		candidate.PlacementPolicy = "single"
 		candidate.NCPUMoE = 0
 		candidate.OTString = ""
+		// One card runs no pipeline schedule: not the whole-layer evidence scope.
+		candidate.ResidentLayers = false
 		candidate.VRAMLedger = nil
 		candidate.MMap = false
 		candidate.MMapRequired = false

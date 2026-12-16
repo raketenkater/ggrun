@@ -41,7 +41,8 @@ type VerifiedConfig struct {
 	NCPUMoE        int             `json:"n_cpu_moe,omitempty"`       // MoEOffload
 	TensorSplit    []float64       `json:"tensor_split,omitempty"`    // MultiGPUDense (+ MoE)
 	SplitMode      string          `json:"split_mode,omitempty"`
-	MainGPU        int             `json:"main_gpu,omitempty"` // SingleGPU/MultiGPUDense
+	ResidentLayers bool            `json:"resident_layers,omitempty"` // MultiGPUDense whole-layer MoE
+	MainGPU        int             `json:"main_gpu,omitempty"`        // SingleGPU/MultiGPUDense
 
 	// Runtime knobs that change the emitted flags (buildLaunchServerArgs)
 	ContextSize        int    `json:"context_size"`
@@ -226,6 +227,7 @@ func VerifiedToStrategy(vc *VerifiedConfig, opts Options, caps *detect.Capabilit
 		SparseLookupFlag:         vc.SparseLookupFlag,
 		FlashAttention:           vc.FlashAttention,
 		SWAFull:                  vc.SWAFull,
+		ResidentLayers:           vc.ResidentLayers,
 		CRAM:                     vc.CRAM,
 		MaxCheckpoints:           vc.MaxCheckpoints,
 		MeasuredCheckpointMB:     vc.MeasuredCheckpointMB,
@@ -379,6 +381,7 @@ func VerifiedConfigToRecord(scopeKey, modelBasename string, s *Strategy, backend
 		SparseLookupFlag:         s.SparseLookupFlag,
 		FlashAttention:           s.FlashAttention,
 		SWAFull:                  s.SWAFull,
+		ResidentLayers:           s.ResidentLayers,
 		CRAM:                     s.CRAM,
 		CRAMSet:                  true,
 		MaxCheckpoints:           s.MaxCheckpoints,

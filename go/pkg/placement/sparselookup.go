@@ -169,6 +169,10 @@ func sparseLookupModelView(model *ModelProfile, policy SparseLookupPolicy) *Mode
 // read policy-scoped evidence. Options that already carry a policy are
 // Compute's own and are returned unchanged, so the view is never applied twice.
 func strategyAccounting(model *ModelProfile, s *Strategy, opts Options) (*ModelProfile, Options) {
+	if s != nil && s.ResidentLayers {
+		// A whole-layer plan reads the evidence of its own scope.
+		opts.residentLayers = true
+	}
 	if model == nil || s == nil || s.SparseLookupPolicy == "" || opts.sparseLookupPolicy != "" {
 		return model, opts
 	}

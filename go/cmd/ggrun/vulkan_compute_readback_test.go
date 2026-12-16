@@ -24,6 +24,8 @@ var readbackMeasured = map[int]int{0: 2555, 1: 404, 2: 404}
 
 // readbackModel is a 48-block MoE whose cold graph estimate at -ub 2048
 // (hidden x blocks x 42 B x ubatch) is several times the measured buffers.
+// Its blocks do not fit the three cards whole, so it is planned as an expert
+// offload, the plan these tests read compute rows back into.
 func readbackModel(dir string) *placement.ModelProfile {
 	const n = 48
 	m := &placement.ModelProfile{
@@ -35,7 +37,7 @@ func readbackModel(dir string) *placement.ModelProfile {
 		VocabSize: 151936, OutputBytes: 400 << 20, TokenEmbdBytes: 400 << 20,
 	}
 	for il := 0; il < n; il++ {
-		nonExpert, routed, shexp := int64(100<<20), int64(1150<<20), int64(50<<20)
+		nonExpert, routed, shexp := int64(100<<20), int64(1850<<20), int64(50<<20)
 		m.NonExpertLayerBytes = append(m.NonExpertLayerBytes, nonExpert)
 		m.RoutedExpertLayerBytes = append(m.RoutedExpertLayerBytes, routed)
 		m.ShexpLayerBytes = append(m.ShexpLayerBytes, shexp)
