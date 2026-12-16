@@ -437,6 +437,13 @@ func startClaudeAutoReviewer(req *launchRequest, cfg *config.Config, caps *detec
 			}
 		}
 		if !found {
+			if !hasCompanionPlacement(companionPlacements, profile.Name) {
+				// The plan reserved no seat: no card holds it beside the
+				// model. Self-check, as with --claude-reviewer off.
+				req.ClaudeReviewerDisabled = true
+				fmt.Printf("[claude-code] %s has no VRAM seat beside the model on the selected cards; reviews use the main model\n", profile.DisplayName)
+				return nil, nil
+			}
 			return nil, fmt.Errorf("Qwen3.5-2B has no reserved seat on any selected card (%s)", sel.Flag)
 		}
 		if sel.VisKey != vulkanVisibleDevicesKey || sel.VisValue == "" || mixedDevice.Row == "" {
@@ -575,6 +582,15 @@ func pinMixedReviewerSeat(req *launchRequest, gpu int) {
 	pinned := *req.ReviewerReservation
 	pinned.GPUPreference, pinned.Joint = []int{gpu}, false
 	req.ReviewerReservation = &pinned
+}
+
+func hasCompanionPlacement(companions []placement.CompanionPlacement, name string) bool {
+	for _, seat := range companions {
+		if seat.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func hasReviewerSeat(companions []placement.CompanionPlacement, name string, gpu int) bool {

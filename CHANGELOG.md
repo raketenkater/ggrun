@@ -4,7 +4,7 @@
 
 ### Added
 
-- The mixed-vendor mode now runs `--claude-reviewer qwen2b` beside a model spread over several cards: the reviewer's card is chosen together with the model's placement and kept for later re-plans.
+- The mixed-vendor mode now runs `--claude-reviewer qwen2b` beside a model spread over several cards: the reviewer's card is chosen together with the model's placement and kept for later re-plans. When no card holds it beside the model with the model's experts and KV cache on the cards, the launch prints a notice and reviews use the main model.
 - `install.sh` and `install.ps1` also install `ggrun-client` from its checksummed release; `--no-client`, `-NoClient` or `LLM_INSTALL_CLIENT=skip` opts out.
 - Opt-in lookup-table staging (`NGRAM_STAGING=auto|always`, `NGRAM_STAGE_DIR`, Linux): a split model's lookup-table shard is copied once to a persistent directory on a fast disk and served from there; a verified marker makes later launches reuse it, and the dry run prints the decision without copying.
 - After the server is ready, the launch prints the main compute graph's node and split counts from the backend log.

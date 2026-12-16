@@ -49,6 +49,17 @@ func (a jointSeatScore) better(b jointSeatScore) bool {
 	return a.seatSlack > b.seatSlack
 }
 
+// jointScoreOf is a plan's score before the seat's slack is known.
+func jointScoreOf(s *Strategy) jointSeatScore {
+	return jointSeatScore{
+		gpuKV:      s.KVPlacement != "cpu",
+		context:    s.ContextSize,
+		gpuExperts: s.NCPUMoE == 0 && !strings.Contains(strings.ToUpper(s.OTString), "=CPU"),
+		reserve:    s.residentComputeScale,
+		seatSlack:  -1 << 30,
+	}
+}
+
 func computeWithJointSeat(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Strategy, error) {
 	idx := jointCompanionIndex(opts.Companions)
 	seat := opts.Companions[idx]
@@ -104,13 +115,7 @@ func computeWithJointSeat(caps *detect.Capabilities, model *ModelProfile, opts O
 		if !seated {
 			continue
 		}
-		score := jointSeatScore{
-			gpuKV:      s.KVPlacement != "cpu",
-			context:    s.ContextSize,
-			gpuExperts: s.NCPUMoE == 0 && !strings.Contains(strings.ToUpper(s.OTString), "=CPU"),
-			reserve:    s.residentComputeScale,
-			seatSlack:  -1 << 30,
-		}
+		score := jointScoreOf(s)
 		for _, d := range BuildResourceLedger(caps, model, s, o).Devices {
 			if d.GPU == runtimeOf(gpu) {
 				score.seatSlack = d.SlackMB
@@ -118,6 +123,24 @@ func computeWithJointSeat(caps *detect.Capabilities, model *ModelProfile, opts O
 		}
 		if best == nil || score.better(bestScore) {
 			best, bestScore = s, score
+		}
+	}
+	// A seat is reserved only beside a plan that keeps the model's experts
+	// and KV cache on the cards as well as the plan without it does; else the
+	// model is planned alone and the launch serves without the companion
+	// (the Claude Code reviewer: reviews go through the main model).
+	alone := opts
+	alone.quietContextFit = true
+	alone.Companions = append(append([]CompanionReservation(nil), opts.Companions[:idx]...), opts.Companions[idx+1:]...)
+	if best == nil || !bestScore.gpuKV || !bestScore.gpuExperts {
+		if unseated, err := Compute(caps, model, alone); err == nil && unseated != nil {
+			u := jointScoreOf(unseated)
+			if best == nil || u.gpuKV && !bestScore.gpuKV || u.gpuExperts && !bestScore.gpuExperts {
+				if !opts.quietContextFit {
+					fmt.Printf("[placement] no card seats %s (%d MB) beside the model with its experts and KV cache on the cards; planned without it\n", name, seat.VRAMMB)
+				}
+				best = unseated
+			}
 		}
 	}
 	if best == nil {
