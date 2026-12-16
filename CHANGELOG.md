@@ -4,6 +4,7 @@
 
 ### Added
 
+- The Claude gateway request log records where each request first differs from the previous one on its conversation (`diff_*` fields: byte offset and field path, no content).
 - `install.sh` and `install.ps1` also install `ggrun-client` from its checksummed release; `--no-client`, `-NoClient` or `LLM_INSTALL_CLIENT=skip` opts out.
 - Opt-in lookup-table staging (`NGRAM_STAGING=auto|always`, `NGRAM_STAGE_DIR`, Linux): a split model's lookup-table shard is copied once to a persistent directory on a fast disk and served from there; a verified marker makes later launches reuse it, and the dry run prints the decision without copying.
 - After the server is ready, the launch prints the main compute graph's node and split counts from the backend log.
