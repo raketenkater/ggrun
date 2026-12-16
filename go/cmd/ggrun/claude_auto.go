@@ -206,7 +206,7 @@ func resolveClaudeCompanionProfile(req *launchRequest, cacheDir string) *claudeC
 	// --claude-reviewer qwen2b forces the small/light Qwen3.5-2B review-only
 	// profile (the cheap safety-review lane). It is the one role with no worker
 	// duty: only the classifier/security-monitor lane targets the small reviewer.
-	forceSmall := singleAMDMixedReviewer(req) || (!envOverride && override == claudeReviewerQwen2B)
+	forceSmall := mixedQwen2BReviewer(req) || (!envOverride && override == claudeReviewerQwen2B)
 	// auto (the default) and --claude-reviewer qwen both resolve to the Qwen3.5-4B
 	// worker/reviewer: the big/fast dense companion that handles BOTH the
 	// safety-review calls and the cheap-tier worker calls (the user's measured
@@ -284,11 +284,14 @@ func claudeReviewerReservation(req *launchRequest, caps *detect.Capabilities, ca
 	// against 2600 reserved -- and it overshoots on the least valuable GPU by
 	// design, which is where withheld VRAM is worth the most.
 	profile := resolveClaudeCompanionProfile(req, cacheDir)
-	if singleAMDMixedReviewer(req) {
+	if mixedQwen2BReviewer(req) {
+		// The seat is part of the model's fit: the planner tries each selected
+		// card and keeps the plan that gives the model the most.
 		return &placement.CompanionReservation{
 			Name:          profile.Name,
 			VRAMMB:        profile.ReservationVRAMMB,
-			GPUPreference: []int{req.vendorSelection.Devices[0].Host},
+			GPUPreference: mixedReviewerSeats(req.vendorSelection),
+			Joint:         true,
 		}
 	}
 	vramMB := profile.ReservationVRAMMB
@@ -423,13 +426,27 @@ func startClaudeAutoReviewer(req *launchRequest, cfg *config.Config, caps *detec
 		modelDir = cfg.ModelDir
 	}
 	profile := resolveClaudeCompanionProfile(req, cacheDir)
-	mixedReviewer := singleAMDMixedReviewer(req)
+	mixedReviewer := mixedQwen2BReviewer(req)
 	var mixedDevice vendorDevice
 	if mixedReviewer {
 		sel := req.vendorSelection
-		mixedDevice = sel.Devices[0]
-		if sel.VisKey != vulkanVisibleDevicesKey || sel.VisValue == "" || mixedDevice.Row == "" ||
-			!hasReviewerSeat(companionPlacements, profile.Name, mixedDevice.Host) {
+		found := false
+		for _, d := range sel.Devices {
+			if d.Host >= 0 && hasReviewerSeat(companionPlacements, profile.Name, d.Host) {
+				mixedDevice, found = d, true
+			}
+		}
+		if !found {
+			if !hasCompanionPlacement(companionPlacements, profile.Name) {
+				// The plan reserved no seat: no card holds it beside the
+				// model. Self-check, as with --claude-reviewer off.
+				req.ClaudeReviewerDisabled, req.ReviewerReservation = true, nil
+				fmt.Printf("[claude-code] %s has no VRAM seat beside the model on the selected cards; reviews use the main model\n", profile.DisplayName)
+				return nil, nil
+			}
+			return nil, fmt.Errorf("Qwen3.5-2B has no reserved seat on any selected card (%s)", sel.Flag)
+		}
+		if sel.VisKey != vulkanVisibleDevicesKey || sel.VisValue == "" || mixedDevice.Row == "" {
 			return nil, fmt.Errorf("Qwen3.5-2B needs a verified Vulkan device and reserved VRAM on %s", mixedDevice.Display.Address)
 		}
 	}
@@ -518,6 +535,7 @@ func startClaudeAutoReviewer(req *launchRequest, cfg *config.Config, caps *detec
 			location := fmt.Sprintf("GPU %d", gpu)
 			if mixedReviewer {
 				location = device + " at " + mixedDevice.Display.Address
+				pinMixedReviewerSeat(req, gpu)
 			} else {
 				seatReviewerAtMeasurement(req, recordReviewerVRAM(cfg, p, profile))
 			}
@@ -552,6 +570,27 @@ func startClaudeAutoReviewer(req *launchRequest, cfg *config.Config, caps *detec
 	}
 	fmt.Printf("[claude-code] Auto worker/reviewer ready on CPU (PID %d, %s, ctx %dk)\n", p.Cmd.Process.Pid, profile.DisplayName, profile.reviewerContextTokens()/1024)
 	return &claudeAutoRuntime{reviewer: p, reviewerLog: logCloser, reviewerPort: port, reviewerGPU: -1, companion: profile}, nil
+}
+
+// pinMixedReviewerSeat fixes the running reviewer's card for every later
+// re-plan: recovery and restarts plan the model around it instead of
+// searching for a seat again.
+func pinMixedReviewerSeat(req *launchRequest, gpu int) {
+	if req == nil || req.ReviewerReservation == nil {
+		return
+	}
+	pinned := *req.ReviewerReservation
+	pinned.GPUPreference, pinned.Joint = []int{gpu}, false
+	req.ReviewerReservation = &pinned
+}
+
+func hasCompanionPlacement(companions []placement.CompanionPlacement, name string) bool {
+	for _, seat := range companions {
+		if seat.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func hasReviewerSeat(companions []placement.CompanionPlacement, name string, gpu int) bool {

@@ -692,3 +692,51 @@ func fileExistsForTest(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
 }
+
+// With several cards the qwen2b reviewer is no longer refused: its seat is
+// planned jointly over every selected card, a start needs the seat the plan
+// chose, and the running reviewer's card is pinned for later re-plans.
+func TestMixedQwen2BReviewerSeatsOnAnySelectedCard(t *testing.T) {
+	t.Setenv(detect.MixedVendorEnv, "1")
+	t.Setenv("GGRUN_CLAUDE_AUTO_REVIEWER", "1")
+	req := mxReq(t, "pci:"+mxNV+",pci:"+mxAMD1+",pci:"+mxAMD2)
+	req.ClaudeCode, req.ClaudeReviewerDisabled, req.ClaudeReviewerOverride = true, false, claudeReviewerQwen2B
+	if _, err := resolveGPUSelectors(req, mxCaps(), mxDisplays); err != nil {
+		t.Fatalf("three cards with qwen2b refused: %v", err)
+	}
+	var seen []string
+	caps, _, err := applyVendorSelection(req, &backendInfo{Path: req.ServerBin}, mxCaps(), vendorListers{Mixed: mxListers(&seen)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.ClaudeReviewerDisabled {
+		t.Fatal("the reviewer was switched off")
+	}
+	reserve := claudeReviewerReservation(req, caps, "")
+	if reserve == nil || !reserve.Joint || reserve.Name != claudeSmallReviewerCompanionName || reserve.AllowCPU ||
+		fmt.Sprint(reserve.GPUPreference) != "[0 1 2]" {
+		t.Fatalf("reviewer reservation = %+v", reserve)
+	}
+	req.ReviewerReservation = reserve
+	elsewhere := []placement.CompanionPlacement{{Name: reserve.Name, GPU: 7}}
+	if _, err := startClaudeAutoReviewer(req, nil, caps, elsewhere); err == nil || !strings.Contains(err.Error(), "no reserved seat") {
+		t.Fatalf("a seat outside the selection returned %v", err)
+	}
+	// The plan reserved no seat (no card holds it beside the model): the
+	// launch goes on with reviews through the main model.
+	unseated := *req
+	if rt, err := startClaudeAutoReviewer(&unseated, nil, caps, nil); err != nil || rt != nil || !unseated.ClaudeReviewerDisabled || unseated.ReviewerReservation != nil {
+		t.Fatalf("no seat in the plan: runtime %v err %v reviewer off %v", rt, err, unseated.ClaudeReviewerDisabled)
+	}
+	pinMixedReviewerSeat(req, 2)
+	if r := req.ReviewerReservation; r.Joint || fmt.Sprint(r.GPUPreference) != "[2]" || r.VRAMMB != reserve.VRAMMB {
+		t.Fatalf("pinned reservation = %+v", r)
+	}
+
+	// Another reviewer name is still refused in the mixed mode.
+	other := mxReq(t, "pci:"+mxAMD1+",pci:"+mxAMD2)
+	other.ClaudeCode, other.ClaudeReviewerDisabled, other.ClaudeReviewerOverride = true, false, "qwen"
+	if _, err := resolveGPUSelectors(other, mxCaps(), mxDisplays); err == nil || !strings.Contains(err.Error(), "--claude-reviewer qwen2b") {
+		t.Fatalf("--claude-reviewer qwen in mixed mode returned %v", err)
+	}
+}
