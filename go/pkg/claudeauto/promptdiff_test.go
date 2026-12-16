@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -174,7 +175,20 @@ func TestPromptDiffMalformedBodiesReturn(t *testing.T) {
 func FuzzDiffPrompt(f *testing.F) {
 	f.Add([]byte(`{"messages":[1]}`), []byte(`{"messages":[}}`))
 	f.Add(pdBody("s", []string{"a"}, []string{"m"}), pdBody("S", []string{"a"}, []string{"m", "n"}))
-	f.Fuzz(func(t *testing.T, a, b []byte) { diffPrompt(a, b, "conversation") })
+	pathOK := regexp.MustCompile(`^([a-z_]+|\*)?((\.([a-z_]+|\*))|(\[[0-9]+\]))*$`)
+	f.Fuzz(func(t *testing.T, a, b []byte) {
+		d := diffPrompt(a, b, "conversation")
+		for _, p := range []string{d.Path, d.PromptPath} {
+			if !pathOK.MatchString(p) {
+				t.Fatalf("path %q is not schema names and indexes only", p)
+			}
+		}
+		for _, o := range []*int64{d.Offset, d.PromptOffset} {
+			if o != nil && (*o < 0 || *o > int64(len(a)+len(b))) {
+				t.Fatalf("offset %d outside the bodies", *o)
+			}
+		}
+	})
 }
 
 // system comes before tools in the order used for the second path.

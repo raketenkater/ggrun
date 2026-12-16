@@ -28,9 +28,10 @@ const (
 // so the previous request on the same route and kind is used instead), and
 // "none" for the first request. Offset is the first differing byte of the body
 // and Path the field holding it in the current request (the array or object
-// itself when the current request ends or has a gap there); PromptOffset and PromptPath are the same for
-// the first difference in prompt order (tools, system, messages, then the
-// rest), which is the order a backend renders and caches in.
+// itself when the current request ends or has a gap there). PromptOffset and
+// PromptPath are the same for the first difference taken in the order system,
+// tools, messages, then the other fields: the usual template order, a hint
+// only, because the real order depends on the template.
 type PromptDiff struct {
 	Base         string `json:"base"`
 	PrevBytes    int64  `json:"prev_bytes,omitempty"`
