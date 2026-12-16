@@ -671,6 +671,7 @@ type Router struct {
 	mainQueued    atomic.Int64
 	watch         classifierWatch
 	metrics       *metricsSink
+	prompts       *promptTracker // nil unless metrics are enabled
 	warm          atomic.Pointer[classifierWarmup]
 	mainInflight  atomic.Int64  // non-warm-up requests inside serve() on the main route
 	queueWait     time.Duration // GGRUN_QUEUE_WAIT_SECONDS; 0 leaves the wait to the client
@@ -1110,6 +1111,7 @@ func (r *Router) record(route string, body []byte, start time.Time, queue time.D
 			rec.Verdict = classifierVerdictFor(metered.status, metered.Header(), metered.captured.Bytes(), severityVariantRequest(body))
 		}
 	}
+	rec.applyDiff(r.prompts.observe(rec.Conversation, route, meta.kind, body))
 	r.metrics.record(rec)
 }
 
