@@ -440,7 +440,7 @@ func startClaudeAutoReviewer(req *launchRequest, cfg *config.Config, caps *detec
 			if !hasCompanionPlacement(companionPlacements, profile.Name) {
 				// The plan reserved no seat: no card holds it beside the
 				// model. Self-check, as with --claude-reviewer off.
-				req.ClaudeReviewerDisabled = true
+				req.ClaudeReviewerDisabled, req.ReviewerReservation = true, nil
 				fmt.Printf("[claude-code] %s has no VRAM seat beside the model on the selected cards; reviews use the main model\n", profile.DisplayName)
 				return nil, nil
 			}

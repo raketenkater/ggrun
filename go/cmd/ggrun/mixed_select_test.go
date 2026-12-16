@@ -725,7 +725,7 @@ func TestMixedQwen2BReviewerSeatsOnAnySelectedCard(t *testing.T) {
 	// The plan reserved no seat (no card holds it beside the model): the
 	// launch goes on with reviews through the main model.
 	unseated := *req
-	if rt, err := startClaudeAutoReviewer(&unseated, nil, caps, nil); err != nil || rt != nil || !unseated.ClaudeReviewerDisabled {
+	if rt, err := startClaudeAutoReviewer(&unseated, nil, caps, nil); err != nil || rt != nil || !unseated.ClaudeReviewerDisabled || unseated.ReviewerReservation != nil {
 		t.Fatalf("no seat in the plan: runtime %v err %v reviewer off %v", rt, err, unseated.ClaudeReviewerDisabled)
 	}
 	pinMixedReviewerSeat(req, 2)
