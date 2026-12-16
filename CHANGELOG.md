@@ -38,6 +38,7 @@
 
 ### Fixed
 
+- `ggrun dry-run` runs the launch's memory preflight on the argv it prints and shows the per-device result; it exits 1 when the preflight fails closed or when an argv pinned by the `--mixed-*` split flags does not fit as printed. It starts no server and writes no measurements.
 - A backend that reports a lost GPU device while serving (Vulkan `device lost`) is stopped and restarted with the same placement, with a notice, instead of failing every later request until it aborts; at most three such restarts per session.
 - Mixed-vendor and AMD-selected launches record the compute buffers their Vulkan or ROCm devices report, kept apart from CUDA launches of the same build; a launch placed by the mixed split flags records none.
 - A launch's recorded compute buffers now note which cards owned no layers, so a later plan can tell a partial graph from a layer owner's.

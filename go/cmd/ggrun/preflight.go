@@ -97,6 +97,8 @@ type preflightOutcome struct {
 	DeviceComputeMB int
 	// DeviceContextMB is the oracle's KV/context row for the failed device.
 	DeviceContextMB int
+	// Summary is the per-device arithmetic the fit verdict was made on.
+	Summary string
 }
 
 const memoryEvidenceSchemaVersion = memprobe.SchemaVersion
@@ -1553,6 +1555,10 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 	allocationProbe := false
 	var targetDevs []preflightDevice
 	var fitStderr string
+	if fitBin == "" && cfg.DryRun {
+		outcome.ProbeUnavailable = "the backend has no " + backends.FitParamsTool + " memory oracle beside it; a launch measures this argv with a contained model load, which a dry run does not start"
+		return outcome
+	}
 	if fitBin == "" {
 		allocationProbe = true
 		evidence, err := runGuardedAllocationPreflight(req, be, cfg, caps, model, serverArgs)
@@ -1585,6 +1591,10 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 			ArgvHash: argvHash(serverArgs), ElapsedSec: time.Since(oracleStarted).Seconds(), Outcome: oracleOutcome, Reason: oracleReason})
 		if err != nil && gated {
 			outcome.Err = admissionUnknown(fmt.Errorf("%s memory cannot be proven: the selected backend's memory oracle failed (%v), and the contained allocation probe cannot measure %s devices; fix the oracle error, or unset GGRUN_EXPERIMENTAL_AMD for the unchecked path", admissionRowPrefix(be), err, admissionRowPrefix(be)))
+			return outcome
+		}
+		if err != nil && cfg.DryRun {
+			outcome.ProbeUnavailable = fmt.Sprintf("the backend's memory oracle failed (%v); a launch measures this argv with a contained model load, which a dry run does not start", err)
 			return outcome
 		}
 		if err != nil {
@@ -1661,7 +1671,7 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 	var rows *admissionRows
 	if gated {
 		var rowsErr error
-		rows, rowsErr = buildAdmissionRows(be, caps, inventory, cfg.BaselineServing)
+		rows, rowsErr = buildAdmissionRows(be, caps, inventory, cfg.BaselineServing, cfg.OwnServerHeldMB)
 		if rowsErr == nil {
 			rows.marginByGPU = mixedAdmissionMarginsMB(req, caps)
 			// Each oracle run prints rows for the devices its own argv
@@ -1698,7 +1708,7 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 			outcome.Err = admissionUnknown(rowsErr)
 			return outcome
 		}
-		fmt.Fprintf(os.Stderr, "[launch] admission rows: %s\n", rows.summary())
+		fmt.Fprintf(os.Stderr, "%s admission rows: %s\n", cfg.tag(), rows.summary())
 	}
 	if !allocationProbe && isEmbeddedMainlineMTP(strategy) {
 		reservation, reserveErr := embeddedMTPPreflightReservationRows(rows, model, strategy, targetDevs)
@@ -1722,7 +1732,7 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 	// BEFORE checking fit, regardless of outcome. A re-plan below
 	// (ReplanAfterOOM -> Compute) must see these real numbers immediately, not
 	// the first-launch formulas that produced this (possibly wrong) strategy.
-	if model != nil && strategy != nil {
+	if model != nil && strategy != nil && !cfg.DryRun {
 		computeByGPU := map[int]int{}
 		allocation := placement.MeasuredAllocation{
 			Evidence:          string(outcome.Evidence.Level),
@@ -1789,9 +1799,12 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 			return outcome
 		}
 	}
+	outcome.Summary = summary
 	if deficit > 0 {
-		fmt.Fprintf(os.Stderr, "[launch] preflight: placement does not fit (%s) - re-planning before load\n", summary)
-		if fitBin != "" && model != nil && model.IsMoE && strategy != nil {
+		if !cfg.DryRun {
+			fmt.Fprintf(os.Stderr, "[launch] preflight: placement does not fit (%s) - re-planning before load\n", summary)
+		}
+		if fitBin != "" && model != nil && model.IsMoE && strategy != nil && !cfg.DryRun {
 			// The re-plan below may fall through pkg/placement's ubatch-fit
 			// ladder (maximizeMoEGPUFitByUBatch). Without this, a ladder rung
 			// that was never measured here falls back to the first-launch
@@ -1811,7 +1824,9 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 		}
 		return outcome
 	}
-	fmt.Printf("[launch] preflight: placement fits (%s)\n", summary)
+	if !cfg.DryRun {
+		fmt.Printf("[launch] preflight: placement fits (%s)\n", summary)
+	}
 	outcome.CompanionRejected = companionRejected
 	return outcome
 }
@@ -2170,6 +2185,23 @@ type configForPreflight struct {
 	// baseline still holds its memory. Gated rows then cannot use live
 	// readings, and a device left without one makes the outcome inconclusive.
 	BaselineServing bool
+	// DryRun runs the launch's check on the dry run's argv and changes
+	// nothing: no contained model load (an argv without a working oracle is
+	// reported unavailable), no evidence written, no ubatch ladder measured.
+	DryRun bool
+	// OwnServerHeldMB is the VRAM our own running server holds per card (PCI
+	// address), which the dry run's plan counts as free
+	// (planAroundOwnMixedServer). The gated rows add it to their live readings
+	// so the check prices the same free memory the plan did.
+	OwnServerHeldMB map[string]int
+}
+
+// tag is the console prefix of the preflight's lines.
+func (c *configForPreflight) tag() string {
+	if c != nil && c.DryRun {
+		return "[dry-run]"
+	}
+	return "[launch]"
 }
 
 // allocationProbeStartOptions gives the contained probe the limit of its
