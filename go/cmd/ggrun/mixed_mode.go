@@ -599,6 +599,20 @@ func liveMixedServerRecord(cacheDir string, startTime func(int) string) *mixedSe
 	return &rec
 }
 
+// heldByPCI is the record's held VRAM per card (PCI address).
+func (r *mixedServerRecord) heldByPCI() map[string]int {
+	if r == nil {
+		return nil
+	}
+	out := make(map[string]int, len(r.Cards))
+	for _, c := range r.Cards {
+		if c.HeldMB > 0 {
+			out[c.PCI] = c.HeldMB
+		}
+	}
+	return out
+}
+
 // planAroundOwnMixedServer lowers each selected card's used memory by what our
 // own running server holds there, for the dry run's plan, and returns one
 // line per card with the arithmetic.
