@@ -7471,6 +7471,7 @@ func cmdLaunch(args []string) {
 		fmt.Fprintf(os.Stderr, "Error parsing model: %v\n", err)
 		os.Exit(1)
 	}
+	warnModelCompatibility(model)
 	staged, stageErr := stageLookupTables(cfg, req.ModelPath, model, false, defaultNgramStageEnv(os.Stdout), func(line string) { fmt.Println(line) })
 	if stageErr != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", stageErr)
@@ -7487,6 +7488,9 @@ func cmdLaunch(args []string) {
 	launchPort := req.Port
 	if launchPort <= 0 {
 		launchPort = cfg.Port
+	}
+	if w := exposedHostWarning(req.Host, launchPort, req.ExtraArgs, os.Getenv); w != "" {
+		fmt.Fprintln(os.Stderr, w)
 	}
 	if !waitForPredecessorPort(req.Host, launchPort, 75*time.Second, os.Stderr) {
 		fmt.Fprintf(os.Stderr, "[launch] port %d is still occupied after 75s; continuing, but placement may see its VRAM as used and the bind may fail\n", launchPort)

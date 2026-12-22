@@ -558,7 +558,7 @@ func TestCommandsDoNotPlanThemselves(t *testing.T) {
 		"claudeReviewerReservation": true, "placementOptionsFromRequest": true, "placementOptionsFromRequestCaps": true,
 		"placement.Compute": true, "claudeCodeSlotAdjust": true, "applyCalibrationDecision": true,
 		"resumeContextPlan": true, "containHostMemory": true, "confirmRequiredMMap": true,
-		"recoverPreviousClaudeRuntimeOOM": true, "validateAndRepairBackendArgs": true, "exposedHostWarning": true,
+		"recoverPreviousClaudeRuntimeOOM": true, "validateAndRepairBackendArgs": true,
 	}
 	for _, c := range []struct {
 		fn, plan  string
@@ -682,5 +682,67 @@ func TestWithStdoutOnStderrRestoresStdout(t *testing.T) {
 	}
 	if got, want := read(errOut), "direct stdout line\nstdout note\nstderr note\nrefusal path line\nbefore panic\n"; got != want {
 		t.Errorf("stderr = %q, want %q", got, want)
+	}
+}
+
+// A launch can copy a lookup table and wait minutes for the previous server.
+// Its warnings about the request come before that, and only once.
+func TestLaunchWarnsBeforeItWaits(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := map[string]token.Pos{}
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "cmdLaunch" {
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok && at[id.Name] == token.NoPos {
+					at[id.Name] = id.Pos()
+				}
+				return true
+			})
+		}
+	}
+	for _, order := range [][2]string{
+		{"warnModelCompatibility", "stageLookupTables"},
+		{"exposedHostWarning", "waitForPredecessorPort"},
+		{"exposedHostWarning", "waitForPendingRelease"},
+	} {
+		if at[order[0]] == token.NoPos || at[order[1]] == token.NoPos || at[order[0]] > at[order[1]] {
+			t.Errorf("cmdLaunch does not call %s before %s", order[0], order[1])
+		}
+	}
+
+	for _, launch := range []bool{false, true} {
+		req, model := planLaunchFixture(t, "gpu24", "dense-small", "--host", "0.0.0.0")
+		model.Name, model.ModelArch, model.KeyLengthMLA, model.RopeDim = "DeepSeek V4 Flash", "deepseek2", 1, 1
+		var warned int
+		in := planInputs{
+			Policy: planPolicy{Launch: launch},
+			Detect: func() (*detect.Capabilities, error) { return &detect.Capabilities{}, nil },
+			Model:  func(string) (*placement.ModelProfile, error) { return model, nil },
+			ResolveBackend: func(*launchRequest, *placement.ModelProfile, *detect.Capabilities) *backendInfo {
+				return nil // both warnings come before the backend
+			},
+			Note: func(n planNote) {
+				if n.Text == exposedHostWarning(req.Host, req.Port, req.ExtraArgs, os.Getenv)+"\n" {
+					warned++
+				}
+			},
+		}
+		req.GPUsFlag, req.InventoryPath = "", ""
+		captured := planLaunchCapture(t)
+		_, planErr := planLaunch(req, in)
+		_, stderr := captured()
+		if planErr == nil {
+			t.Fatal("a plan without a backend")
+		}
+		want := 1
+		if launch {
+			want = 0
+		}
+		if got := strings.Count(stderr, "tagged as deepseek2"); warned != want || got != want {
+			t.Errorf("launch=%v: planLaunch gave the host warning %d times and the model warning %d times, want %d", launch, warned, got, want)
+		}
 	}
 }

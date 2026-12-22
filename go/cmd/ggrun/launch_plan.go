@@ -36,7 +36,9 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	if note == nil {
 		note = func(planNote) {}
 	}
-	if w := exposedHostWarning(req.Host, req.Port, req.ExtraArgs, os.Getenv); w != "" {
+	// cmdLaunch prints this and warnModelCompatibility itself, before the staging
+	// copy and the waits for the previous server.
+	if w := exposedHostWarning(req.Host, req.Port, req.ExtraArgs, os.Getenv); w != "" && !in.Policy.Launch {
 		note(planNote{Stream: planStderr, Text: w + "\n"})
 	}
 
@@ -109,10 +111,10 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	if err != nil {
 		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error parsing model: %v", err), Err: err}
 	}
-	warnModelCompatibility(model)
 	if in.Policy.Launch {
 		req.stagedModelPath = in.Staged
 	} else {
+		warnModelCompatibility(model)
 		// The launch's staging decision, planned only: a dry run copies nothing.
 		staged, stageErr := stageLookupTables(cfg, req.ModelPath, model, true, defaultNgramStageEnv(nil), func(line string) {
 			note(planNote{Stream: planStderr, Text: line + "\n"})
