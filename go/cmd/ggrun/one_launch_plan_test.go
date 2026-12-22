@@ -93,6 +93,8 @@ var (
 	oneLaunchAMD6     = oneLaunchHost{devices: []string{"ROCm0", "ROCm1", "ROCm2", "ROCm3", "ROCm4", "ROCm5"}}
 	oneLaunchAMD6Lazy = oneLaunchHost{devices: oneLaunchAMD6.devices, contract: true}
 	oneLaunchReserved = oneLaunchHost{devices: oneLaunchAMD6.devices, reserved: true}
+	// The host of the card-subset cases, its cards selected by RESERVED_GPUS.
+	oneLaunchReservedLazy = oneLaunchHost{devices: oneLaunchAMD6.devices, contract: true, reserved: true}
 )
 
 // oneLaunchInputs is a dry run's request and inputs on the simulated host, with
@@ -324,6 +326,10 @@ func TestOneLaunchPlan(t *testing.T) {
 		{"amd/moe-ngram/card-subset/default-planner", amdPlanMoENgram, oneLaunchAMD6Lazy, 28000, true, "all"},
 		{"reserved/moe-lookup", amdPlanMoELookup, oneLaunchReserved, 5000, true, ""},
 		{"reserved/dense-27b", amdPlanDense27B, oneLaunchReserved, 600, false, ""},
+		{"reserved/moe-ngram/loader-contract", amdPlanMoENgram, oneLaunchReservedLazy, 600, true, ""},
+		{"reserved/moe-ngram/card-subset", amdPlanMoENgram, oneLaunchReservedLazy, 600, true, "ROCm0,ROCm1,ROCm4"},
+		{"reserved/moe-ngram/card-subset/less-context", amdPlanMoENgram, oneLaunchReservedLazy, 25370, true, "ROCm0,ROCm1,ROCm4"},
+		{"reserved/moe-ngram/card-subset/default-planner", amdPlanMoENgram, oneLaunchReservedLazy, 28000, true, "all"},
 	} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.name}}, func(t *testing.T) {
 			if c.subset != "" {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,8 @@ type reservedHost struct {
 	root   string            // sysfs
 	smi    string            // folder of the nvidia-smi script, first on PATH
 	uuids  map[string]string // NVIDIA card address -> UUID, what nvidia-smi says
-	server string            // AMD_LLAMA_SERVER: a script that knows the architecture of the test model
+	server string            // AMD_LLAMA_SERVER: a script that knows the architectures of the test models
+	model  func() *placement.ModelProfile
 }
 
 // newReservedHost builds the host with these NVIDIA cards. GGRUN_EXPERIMENTAL_AMD
@@ -46,7 +48,7 @@ func newReservedHost(t *testing.T, uuids map[string]string) *reservedHost {
 	undo := detect.EnableAMD() // so that the test's end restores the switch
 	undo()
 	t.Cleanup(undo)
-	h := &reservedHost{root: fakeMI50Sysfs(t, len(amdPlanLinks), true), smi: t.TempDir(), uuids: uuids}
+	h := &reservedHost{root: fakeMI50Sysfs(t, len(amdPlanLinks), true), smi: t.TempDir(), uuids: uuids, model: amdPlanDense27B}
 	for _, address := range []string{synthNV0, synthNV1} {
 		if _, ok := uuids[address]; !ok {
 			if err := os.RemoveAll(filepath.Join(h.root, "sys", "bus", "pci", "devices", address)); err != nil {
@@ -62,7 +64,7 @@ func newReservedHost(t *testing.T, uuids map[string]string) *reservedHost {
 	t.Setenv("PATH", h.smi+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	h.server = filepath.Join(t.TempDir(), "llama-server")
-	if err := os.WriteFile(h.server, []byte("#!/bin/sh\necho '--flag  help'\nexit 0\n\x00"+amdPlanDense27B().ModelArch+"\x00\n"), 0o755); err != nil {
+	if err := os.WriteFile(h.server, []byte("#!/bin/sh\necho '--flag  help'\nexit 0\n\x00"+amdPlanDense27B().ModelArch+"\x00"+amdPlanMoENgram().ModelArch+"\x00\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("LLM_RESERVED_GPUS", reservedUUID)
@@ -171,7 +173,7 @@ type reservedPlan struct {
 
 func (h *reservedHost) plan(t *testing.T, change func(*launchRequest, *planInputs), args ...string) reservedPlan {
 	t.Helper()
-	model := amdPlanDense27B()
+	model := h.model()
 	req, err := parseLaunchArgs(append([]string{model.Path}, args...))
 	if err != nil {
 		t.Fatal(err)
@@ -650,64 +652,179 @@ func TestReservedGPUsRefuseAHIPBuildWithVulkan(t *testing.T) {
 	}
 }
 
+// keys are what a launch on this host files its records under, and its plan.
+// change is plan's.
+func (h *reservedHost) keys(t *testing.T, change func(*launchRequest, *planInputs), args ...string) (map[string]string, reservedPlan) {
+	t.Helper()
+	keepHIPLaunch(t)
+	goldenPlanUnsetenv(t, "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL")
+	var prefix string
+	got := h.plan(t, func(req *launchRequest, in *planInputs) {
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.ProfilePolicyIdentity = requestedLaunchPolicyIdentity(req, h.model()) // as cmdLaunch does
+		in.AMDHost = nil
+		if change != nil {
+			change(req, in)
+		}
+		*in = launchOrderInputs(t, t.Name(), *in, req, cfg, &prefix)
+	}, args...)
+	if got.err != "" {
+		t.Fatalf("%v: %s", args, got.err)
+	}
+	if len(got.cards) > 0 {
+		defer detect.EnableAMD()() // stays on in a launch; h.plan switched it off
+	}
+	runtimeCaps, _ := runtimeGPUCapabilities(got.Caps, got.Req)
+	verified := verifiedConfigScopeKey(got.Req, got.Model, got.Backend, got.Caps)
+	return map[string]string{
+		"policy identity": got.Req.ProfilePolicyIdentity,
+		"profile scope":   launchProfileScope(got.Req, got.Model, got.Backend, runtimeCaps),
+		"verified config": verified,
+		"verified record": placement.VerifiedScopeKeyFor(verified, got.Strategy),
+		"evidence":        scopedProbeBackendTagForStrategy(got.Req, got.Model, got.Backend, got.Strategy),
+		"calibration":     calibrationScopeKey(got.Req, got.Model, got.Backend, got.Caps, got.Strategy),
+		"log":             claudeLaunchLogScope(got.Req, got.Model, got.Backend, got.ServerArgv),
+		"argv":            strings.Join(got.ServerArgv, " "),
+		// The parts of the measured buffers' file name (probeCachePath).
+		"measured buffers": fmt.Sprint(got.Strategy.ContextSize, got.Strategy.UBatchSize, got.Strategy.KVQuality, got.Strategy.KVPlacement, got.Strategy.Parallel, got.Backend.Tag, runtimeCaps.GPUs),
+		"visible devices":  prefix,
+	}, got
+}
+
+// compareKeys wants the default launch's keys to be the typed launch's.
+func compareKeys(t *testing.T, name string, byDefault, typed map[string]string) {
+	t.Helper()
+	for key, want := range typed {
+		if want == "" || byDefault[key] != want {
+			t.Errorf("%s, %s:\n%s\ntyped:\n%s", name, key, byDefault[key], want)
+		}
+	}
+}
+
 // What a launch saves is found by the same launch again, however its cards were
 // chosen: every key of the default selection is the typed launch's.
 func TestReservedGPUsDefaultHasTheTypedLaunchsKeys(t *testing.T) {
 	launchOrderTestEnv(t)
 	goldenPlanStubLiveVRAM(t)
-	model := amdPlanDense27B()
-	keys := func(h *reservedHost, args ...string) map[string]string {
-		t.Helper()
-		keepHIPLaunch(t)
-		goldenPlanUnsetenv(t, "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL")
-		var prefix string
-		got := h.plan(t, func(req *launchRequest, in *planInputs) {
-			cfg, err := config.Load()
-			if err != nil {
-				t.Fatal(err)
-			}
-			req.ProfilePolicyIdentity = requestedLaunchPolicyIdentity(req, model) // as cmdLaunch does
-			in.AMDHost = nil
-			*in = launchOrderInputs(t, t.Name(), *in, req, cfg, &prefix)
-		}, args...)
-		if got.err != "" {
-			t.Fatalf("%v: %s", args, got.err)
-		}
-		if len(got.cards) > 0 {
-			defer detect.EnableAMD()() // stays on in a launch; h.plan switched it off
-		}
-		runtimeCaps, _ := runtimeGPUCapabilities(got.Caps, got.Req)
-		return map[string]string{
-			"policy identity": got.Req.ProfilePolicyIdentity,
-			"profile scope":   launchProfileScope(got.Req, got.Model, got.Backend, runtimeCaps),
-			"verified config": verifiedConfigScopeKey(got.Req, got.Model, got.Backend, got.Caps),
-			"calibration":     calibrationScopeKey(got.Req, got.Model, got.Backend, got.Caps, got.Strategy),
-			"log":             claudeLaunchLogScope(got.Req, got.Model, got.Backend, got.ServerArgv),
-			"argv":            strings.Join(got.ServerArgv, " "),
-			// The parts of the measured buffers' file name (probeCachePath).
-			"measured buffers": fmt.Sprint(got.Strategy.ContextSize, got.Strategy.UBatchSize, got.Strategy.KVQuality, got.Strategy.KVPlacement, got.Strategy.Parallel, got.Backend.Tag, runtimeCaps.GPUs),
-			"visible devices":  prefix,
-		}
-	}
-	compare := func(name string, byDefault, typed map[string]string) {
-		t.Helper()
-		for key, want := range typed {
-			if want == "" || byDefault[key] != want {
-				t.Errorf("%s, %s:\n%s\ntyped:\n%s", name, key, byDefault[key], want)
-			}
-		}
-	}
 	h := newReservedHost(t, map[string]string{synthNV0: reservedUUID})
-	byDefault := keys(h)
+	byDefault, _ := h.keys(t, nil)
 	t.Run("AMD", func(t *testing.T) {
 		selectorsOn(t)
-		compare("AMD cards", byDefault, keys(h, "--gpus", "pci:"+strings.Join(allMI50Addresses(), ",pci:"), "--server-bin", h.server))
+		typed, _ := h.keys(t, nil, "--gpus", "pci:"+strings.Join(allMI50Addresses(), ",pci:"), "--server-bin", h.server)
+		compareKeys(t, "AMD cards", byDefault, typed)
 	})
 	h = newReservedHost(t, map[string]string{synthNV0: reservedUUID, synthNV1: otherUUID})
-	compare("NVIDIA cards", keys(h), keys(h, "--gpus", "1"))
+	byDefault, _ = h.keys(t, nil)
+	typed, _ := h.keys(t, nil, "--gpus", "1")
+	compareKeys(t, "NVIDIA cards", byDefault, typed)
 	t.Setenv("LLM_RESERVED_GPUS", "")
-	if every := keys(h); every["policy identity"] == keys(h, "--gpus", "1")["policy identity"] {
+	every, _ := h.keys(t, nil)
+	if typed, _ = h.keys(t, nil, "--gpus", "1"); every["policy identity"] == typed["policy identity"] {
 		t.Error("without a reservation the identity names cards")
+	}
+}
+
+// The card-subset planner chooses among all the cards a reservation leaves and
+// no other. Its --device names are the visible cards', and its records are the
+// typed launch's.
+func TestReservedGPUsWithTheCardSubsetPlanner(t *testing.T) {
+	launchOrderTestEnv(t)
+	goldenPlanStubLiveVRAM(t)
+	amd := allMI50Addresses()
+	kept, left := amd[0], amd[1:] // links x8, x4, x4, x16, x1
+	saved := amdPlanLayoutResult("layer", []int{16, 8, 4, 4}, []float64{12.5, 12, 12, 12.5}, 400, 25)
+	for _, c := range []struct {
+		name    string
+		vulkan  bool
+		off     bool // without GGRUN_PLANNER
+		results []placement.LayoutResult
+		device  string
+		cards   []string
+	}{
+		{name: "HIP", device: "ROCm0,ROCm1,ROCm3", cards: []string{left[0], left[1], left[3]}},
+		{name: "HIP, saved result", results: []placement.LayoutResult{saved}, device: "ROCm3,ROCm0,ROCm1,ROCm2", cards: []string{left[3], left[0], left[1], left[2]}},
+		{name: "HIP, switch off", off: true},
+		{name: "Vulkan", vulkan: true, device: "Vulkan0,Vulkan1,Vulkan3", cards: []string{left[0], left[1], left[3]}},
+		{name: "Vulkan, switch off", vulkan: true, off: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newReservedHost(t, map[string]string{synthNV0: reservedUUID})
+			h.model = amdPlanMoENgram
+			t.Setenv("LLM_RESERVED_GPUS", reservedUUID+",pci:"+kept)
+			cache := t.TempDir()
+			t.Setenv("LLM_CACHE_DIR", cache)
+			for _, result := range c.results {
+				saveLayoutResult(t, cache, result)
+			}
+			if !c.off {
+				t.Setenv("GGRUN_PLANNER", "subset")
+			}
+			// The loader's order is not the slots' order.
+			loader := newVulkanCards(h, "", amd[5], synthNV0, amd[1], amd[0], amd[2], amd[4], amd[3])
+			listing := func(_ *launchRequest, in *planInputs) {
+				if c.vulkan {
+					in.Mixed = mixedListers{VulkanInfo: loader.summary, NvidiaUUIDs: detect.NVIDIAUUIDs,
+						ListVulkanUnder: func(_, visible string) (string, error) { return loader.output(visible, true), nil }}
+					in.ListVulkan = func(string) ([]listedDevice, error) { return loader.defaultListing(), nil }
+					in.ListVulkanUnder = in.Mixed.ListVulkanUnder
+					in.ListUnderEnv = func(string, []string) (string, error) { return loader.output("", false), nil }
+				}
+			}
+			byDefault, got := h.keys(t, listing)
+			var offered []string
+			for _, g := range ownCards(got.Req, got.Caps).GPUs {
+				offered = append(offered, g.PCIBusID)
+			}
+			if !slices.Equal(got.cards, left) || !slices.Equal(offered, left) {
+				t.Fatalf("selected %v, the planner got %v, want %v", got.cards, offered, left)
+			}
+			if device := argValue(got.ServerArgv, "--device"); device != c.device {
+				t.Errorf("--device %q, want %q", device, c.device)
+			}
+			if on := strings.Contains(got.Strategy.LayoutNote, fmt.Sprintf("of %d cards", len(left))); on == c.off {
+				t.Errorf("layout note %q", got.Strategy.LayoutNote)
+			}
+			// The cards the backend shows, in its numbering.
+			_, value, _ := strings.Cut(byDefault["visible devices"], "=")
+			value, _, _ = strings.Cut(value, " (unset ")
+			var visible []string
+			for _, id := range strings.Split(value, ",") {
+				if raw, err := strconv.Atoi(id); c.vulkan && err == nil {
+					visible = append(visible, loader.addresses[raw])
+				}
+				for _, d := range got.Req.vendorSelection.Devices {
+					if rocm, ok := rocmDeviceID(d.Display.KFDUniqueID); !c.vulkan && ok && rocm == id {
+						visible = append(visible, d.Display.Address)
+					}
+				}
+			}
+			if !slices.Equal(visible, left) {
+				t.Fatalf("%s shows %v, want %v", byDefault["visible devices"], visible, left)
+			}
+			var used []string
+			for i, dev := range got.Strategy.Devices {
+				number := strings.TrimLeft(strings.Split(c.device, ",")[i], "ROCmVulkan")
+				k, err := strconv.Atoi(number)
+				if err != nil || visible[k] != offered[dev] {
+					t.Errorf("device %d is planned for %s, --device names %s", i, offered[dev], visible[k])
+				}
+				used = append(used, visible[k])
+			}
+			if !slices.Equal(used, c.cards) {
+				t.Errorf("the plan uses %v, want %v", used, c.cards)
+			}
+			selectorsOn(t)
+			typed, _ := h.keys(t, listing, "--gpus", "pci:"+strings.Join(left, ",pci:"), "--server-bin", h.server)
+			if c.vulkan {
+				// A typed selection is matched by order, so it can show other
+				// cards when the loader's order differs; the plan is the same.
+				delete(typed, "visible devices")
+			}
+			compareKeys(t, c.name, byDefault, typed)
+		})
 	}
 }
 
