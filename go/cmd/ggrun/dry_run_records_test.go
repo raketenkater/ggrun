@@ -119,3 +119,47 @@ func TestDryRunTakesTheLaunchsRecoverySteps(t *testing.T) {
 		}
 	})
 }
+
+// A file or directory the user cannot read must not stop a dry run, and bulk
+// data stays out of the private copy.
+func TestCopyRecordsSkipsWhatItCannotUse(t *testing.T) {
+	from, to := t.TempDir(), filepath.Join(t.TempDir(), "copy")
+	for name, size := range map[string]int64{"a.probe": 3, "sub/b.json": 3, "big.bin": scratchRecordsMaxBytes + 1, "locked/c.json": 3, "secret.json": 3} {
+		path := filepath.Join(from, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(path, size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"a.probe", "sub/b.json"}
+	if err := os.Chmod(filepath.Join(from, "secret.json"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(from, "locked"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(from, "locked"), 0o700) })
+	if _, err := os.ReadFile(filepath.Join(from, "secret.json")); err == nil {
+		t.Skip("this user or system reads files without permission")
+	}
+	if err := copyRecords(from, to); err != nil {
+		t.Fatal(err)
+	}
+	got := dirContents(t, to)
+	for _, name := range want {
+		if _, ok := got[filepath.Join(to, filepath.FromSlash(name))]; !ok {
+			t.Errorf("%s was not copied", name)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("copied %d files, want %v", len(got), want)
+	}
+	if err := copyRecords(filepath.Join(from, "missing"), to); err != nil {
+		t.Errorf("a cache that does not exist yet: %v", err)
+	}
+}

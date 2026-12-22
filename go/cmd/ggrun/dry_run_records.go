@@ -66,16 +66,18 @@ func (p *launchPlan) discardScratch() {
 	p.scratch, p.scratchDir = nil, ""
 }
 
+// copyRecords copies the evidence files below from. What cannot be read is left
+// out: a launch could not read it either.
 func copyRecords(from, to string) error {
 	if err := os.MkdirAll(to, 0o700); err != nil || from == "" {
 		return err
 	}
 	return filepath.WalkDir(from, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
 			}
-			return err
+			return nil
 		}
 		rel, err := filepath.Rel(from, path)
 		if err != nil || rel == "." {
@@ -92,14 +94,11 @@ func copyRecords(from, to string) error {
 	})
 }
 
-// copyRecord copies one file; a missing one is not an error.
+// copyRecord copies one file; one that is missing or unreadable is skipped.
 func copyRecord(from, to string) error {
 	data, err := os.ReadFile(from)
-	if os.IsNotExist(err) {
-		return nil
-	}
 	if err != nil {
-		return err
+		return nil
 	}
 	if err := os.WriteFile(to, data, 0o600); err != nil {
 		return err
