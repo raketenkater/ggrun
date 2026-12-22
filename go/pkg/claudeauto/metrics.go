@@ -87,6 +87,18 @@ type RequestRecord struct {
 	// and requests in service when this request arrived.
 	QueuedAtArrival    int64 `json:"queued_at_arrival"`
 	InServiceAtArrival int64 `json:"in_service_at_arrival"`
+
+	// Where this request first differs from the previous one (see PromptDiff):
+	// byte offsets and schema field paths only, never content. DiffBase is
+	// empty when no comparison ran; offsets are -1 when there is no difference
+	// to point at.
+	DiffBase        string `json:"diff_base,omitempty"`
+	DiffPrevBytes   int64  `json:"diff_prev_bytes,omitempty"`
+	DiffIdentical   bool   `json:"diff_identical,omitempty"`
+	DiffOffset      int64  `json:"diff_offset"`
+	DiffPath        string `json:"diff_path,omitempty"`
+	DiffOrderOffset int64  `json:"diff_order_offset"`
+	DiffOrderPath   string `json:"diff_order_path,omitempty"`
 }
 
 const (
@@ -396,6 +408,7 @@ func (r *Router) EnableMetrics(path string) error {
 		_ = f.Chmod(0o600)
 	}
 	r.metrics = &metricsSink{out: f, closer: f}
+	r.prompts = newPromptTracker()
 	return nil
 }
 
