@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/raketenkater/ggrun/pkg/backends"
-	"github.com/raketenkater/ggrun/pkg/boundexec"
 	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/placement"
@@ -35,7 +34,7 @@ import (
 //     tensor split (one Meta() device, no per-card rows), are refused;
 //   - calibration is off (its measurements are CUDA-only so far) and each card
 //     keeps a 2 GiB margin unless --vram-headroom is given;
-//   - host checks from the config run before the launch (mixedHostChecks);
+//   - the RAM check from the config runs before the launch (mixedHostChecks);
 //   - the daemon refuses the mode (it has no card mapping).
 // Nothing here names a host path, service, GPU index or model.
 
@@ -240,42 +239,6 @@ func mixedFitToolCheck(req *launchRequest, be *backendInfo, model *placement.Mod
 		be.Path, backends.FitParamsTool, backends.FitParamsTool, filepath.Dir(be.Path))
 }
 
-// tensorSplitRequested reports a backend argv or environment that asks for
-// split mode tensor: the backend then loads every card as one Meta() device,
-// which has no per-card memory rows.
-func tensorSplitRequested(args []string, environ []string) bool {
-	argvSet := false
-	for i, a := range args {
-		key, val, eq := strings.Cut(a, "=")
-		if key != "-sm" && key != "--split-mode" {
-			continue
-		}
-		if !eq {
-			if i+1 >= len(args) {
-				continue
-			}
-			val = args[i+1]
-		}
-		argvSet = true
-		if strings.EqualFold(strings.TrimSpace(val), "tensor") {
-			return true
-		}
-	}
-	if argvSet {
-		// The argv wins over LLAMA_ARG_SPLIT_MODE.
-		return false
-	}
-	for _, kv := range environ {
-		if key, val, ok := strings.Cut(kv, "="); ok && key == "LLAMA_ARG_SPLIT_MODE" && strings.EqualFold(strings.TrimSpace(val), "tensor") {
-			return true
-		}
-	}
-	return false
-}
-
-// errTensorSplitUnadmitted is the refusal of tensor split on the gated path.
-var errTensorSplitUnadmitted = errors.New("split mode tensor loads every card as one Meta() device, which has no per-card memory rows, so its Vulkan memory cannot be admitted; use layer split (drop -sm/--split-mode tensor and LLAMA_ARG_SPLIT_MODE=tensor)")
-
 // mixedTensorSplitCheck refuses tensor split in the mode at plan time.
 func mixedTensorSplitCheck(req *launchRequest, args []string) error {
 	if req == nil || !req.MixedVendorVulkan || !tensorSplitRequested(args, os.Environ()) {
@@ -292,61 +255,40 @@ func mixedDaemonRefusal(cfg *config.Config) error {
 	return nil
 }
 
-// mixedHostChecks are the refusals before a mixed launch, each with its fix.
-// Every check is off while its config key is empty or zero. Root is the
-// filesystem root of /proc and /sys (tests use a fake tree).
+// mixedHostChecks are the mode's own refusals before a launch, each with its
+// fix; the checks of the AMD cards themselves run in every AMD launch
+// (amd_guard.go). Every check is off while its config key is empty.
 type mixedHostChecks struct {
-	Root       string
-	FanService string
-	FanActive  func(service string) (bool, error)
 	RequireRAM bool
 	RAMFix     string
 	WaiverFile string
 	MemInfo    func() (string, error)
 	BootID     func() (string, error)
-	QueueHold  string
-	MaxCapW    int
-	BusyMiB    int
-	// Thermal holds the watchdog's temperature stops: a card at or above one
-	// is refused at the start (its MaxCapW is unused; the cap is MaxCapW).
-	Thermal mixedThermalLimits
 }
-
-// mixedBusyMiB is the VRAM use above which a chosen AMD card counts as used
-// by another process (an idle card shows a few MiB).
-const mixedBusyMiB = 512
 
 func mixedHostChecksFromConfig(cfg *config.Config) mixedHostChecks {
 	c := mixedHostChecks{
-		Root: "/",
-		FanActive: func(service string) (bool, error) {
-			out, err := boundexec.Output(10*time.Second, "systemctl", "is-active", service)
-			if strings.TrimSpace(string(out)) == "active" {
-				return true, nil
-			}
-			if len(out) > 0 {
-				return false, nil
-			}
-			return false, err
-		},
 		MemInfo: func() (string, error) { b, err := os.ReadFile("/proc/meminfo"); return string(b), err },
 		BootID: func() (string, error) {
 			b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 			return strings.TrimSpace(string(b)), err
 		},
-		BusyMiB: mixedBusyMiB,
 	}
 	if cfg != nil {
-		c.FanService = strings.TrimSpace(cfg.MixedFanService)
 		c.RequireRAM = cfg.MixedRequireRAMOffline
 		c.RAMFix = strings.TrimSpace(cfg.MixedRAMOfflineFix)
 		c.WaiverFile = strings.TrimSpace(cfg.MixedRAMWaiverFile)
-		c.QueueHold = strings.TrimSpace(cfg.MixedQueueHoldFile)
-		c.MaxCapW = cfg.MixedPowerCapW
-		c.Thermal = mixedThermalLimitsFromConfig(cfg)
-		c.Thermal.MaxCapW = 0
 	}
 	return c
+}
+
+// mixedBusyFix is the fix MIXED_QUEUE_HOLD_FILE adds to a busy card's refusal.
+func mixedBusyFix(cfg *config.Config) string {
+	hold := strings.TrimSpace(cfg.MixedQueueHoldFile)
+	if hold == "" {
+		return ""
+	}
+	return "touch " + hold + " (MIXED_QUEUE_HOLD_FILE) and wait for the queue's running job to end"
 }
 
 func hardwareCorruptedKB(meminfo string) (int, bool) {
@@ -362,35 +304,11 @@ func hardwareCorruptedKB(meminfo string) (int, bool) {
 	return 0, false
 }
 
-// mixedSelectedAMDCards are the PCI addresses of the selection's AMD cards.
-func mixedSelectedAMDCards(req *launchRequest) []string {
-	if req == nil || req.vendorSelection == nil || !req.vendorSelection.Mixed {
-		return nil
-	}
-	var out []string
-	for _, d := range req.vendorSelection.Devices {
-		if d.Display.Vendor == "amd" {
-			out = append(out, d.Display.Address)
-		}
-	}
-	return out
-}
-
-// run checks the host and every chosen AMD card. The first failure refuses
-// the launch with its fix. Without an AMD card nothing is checked.
+// run checks the host. The first failure refuses the launch with its fix.
+// Without an AMD card nothing is checked.
 func (c mixedHostChecks) run(cards []string) error {
 	if len(cards) == 0 {
 		return nil
-	}
-	if c.FanService != "" && c.FanActive != nil {
-		ok, err := c.FanActive(c.FanService)
-		if !ok {
-			why := "inactive"
-			if err != nil {
-				why = err.Error()
-			}
-			return fmt.Errorf("refusing: the fan service %s (MIXED_FAN_SERVICE) is %s; fix: sudo systemctl start %s (check: systemctl is-active %s)", c.FanService, why, c.FanService, c.FanService)
-		}
 	}
 	if c.RequireRAM && c.MemInfo != nil {
 		info, err := c.MemInfo()
@@ -404,35 +322,6 @@ func (c mixedHostChecks) run(cards []string) error {
 				fix = "offline the known-bad memory pages"
 			}
 			return fmt.Errorf("refusing: HardwareCorrupted is 0 kB, so the known-bad memory pages are in use again since the boot (MIXED_REQUIRE_RAM_OFFLINE); fix: %s, then check grep HardwareCorrupted /proc/meminfo", fix)
-		}
-	}
-	for _, pci := range cards {
-		dir := filepath.Join(c.Root, "sys", "bus", "pci", "devices", pci)
-		if c.MaxCapW > 0 {
-			hwmon, capUW, err := readAMDPowerCap(dir)
-			if err != nil {
-				return fmt.Errorf("refusing: %s power cap is unreadable (%v; MIXED_POWER_CAP_W=%d); fix: check the card is present (lspci -s %s) and its driver is amdgpu", pci, err, c.MaxCapW, pci)
-			}
-			if capUW > c.MaxCapW*1000000 {
-				return fmt.Errorf("refusing: %s power cap is %s W, above MIXED_POWER_CAP_W=%d W; fix: echo %d | sudo tee %s/power1_cap", pci, watts(capUW), c.MaxCapW, c.MaxCapW*1000000, hwmon)
-			}
-		}
-		used, err := readSysfsInt(filepath.Join(dir, "mem_info_vram_used"))
-		if err != nil {
-			return fmt.Errorf("refusing: %s VRAM use is unreadable (mem_info_vram_used)", pci)
-		}
-		if mib := int(used >> 20); mib > c.BusyMiB {
-			fix := "stop what uses the card"
-			if c.QueueHold != "" {
-				fix = "touch " + c.QueueHold + " (MIXED_QUEUE_HOLD_FILE) and wait for the queue's running job to end, or " + fix
-			}
-			return fmt.Errorf("refusing: %s already has %d MiB in use by another process; fix: %s; check with cat /sys/bus/pci/devices/%s/mem_info_vram_used", pci, mib, fix, pci)
-		}
-	}
-	if t := c.Thermal; t.temps() {
-		t.MaxCapW = 0 // checked above, with its fix
-		if _, err := mixedCheckCards(c.Root, cards, t); err != nil {
-			return fmt.Errorf("refusing: %v (MIXED_JUNCTION_STOP_C, MIXED_JUNCTION_CRIT_MARGIN_C, MIXED_MEM_STOP_C); fix: let the card cool down and check its fans", err)
 		}
 	}
 	return nil
@@ -455,35 +344,6 @@ func (c mixedHostChecks) waived() bool {
 	return false
 }
 
-func readSysfsInt(path string) (int64, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0, err
-	}
-	return strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-}
-
-// readAMDPowerCap reads power1_cap (microwatts) from the card's hwmon
-// directory.
-func readAMDPowerCap(dir string) (string, int, error) {
-	dirs, _ := filepath.Glob(filepath.Join(dir, "hwmon", "hwmon*"))
-	for _, d := range dirs {
-		v, err := readSysfsInt(filepath.Join(d, "power1_cap"))
-		if err == nil && v > 0 {
-			return d, int(v), nil
-		}
-	}
-	return "", 0, fmt.Errorf("no hwmon power1_cap")
-}
-
-// watts prints a power value in microwatts.
-func watts(uw int) string {
-	if uw%1000000 == 0 {
-		return strconv.Itoa(uw / 1000000)
-	}
-	return strconv.FormatFloat(float64(uw)/1e6, 'f', 1, 64)
-}
-
 // Our own running server, for the dry run (NOTES: plan without free cards).
 // A mixed launch records, once its server is ready, how much memory that
 // server added on each card. A dry run while that server still runs plans
@@ -503,26 +363,6 @@ type mixedServerRecord struct {
 type mixedHeldCard struct {
 	PCI    string `json:"pci"`
 	HeldMB int    `json:"held_mib"`
-}
-
-// procStartTime is field 22 of /proc/<pid>/stat, or "" when the process is
-// gone or a zombie. It tells the server from a later process with its PID.
-func procStartTime(pid int) string {
-	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
-	if err != nil {
-		return ""
-	}
-	s := string(data)
-	end := strings.LastIndexByte(s, ')')
-	if end < 0 {
-		return ""
-	}
-	f := strings.Fields(s[end+1:])
-	// f[0] is the state (field 3); field 22 is f[19].
-	if len(f) < 20 || f[0] == "Z" {
-		return ""
-	}
-	return f[19]
 }
 
 // mixedCardUsedMB reads one selected card's used memory now: nvidia-smi for an
@@ -670,7 +510,7 @@ func inheritedServerEnv(environ, serverArgs []string, own map[string]bool) []str
 }
 
 // mixedLaunchChecks are the mode's refusals once the selection is resolved:
-// the fit tool beside the server, no tensor split, and the host checks.
+// the fit tool beside the server, no tensor split, and the RAM check.
 func mixedLaunchChecks(req *launchRequest, be *backendInfo, model *placement.ModelProfile, host mixedHostChecks) error {
 	if req == nil || !req.MixedVendorVulkan {
 		return nil
@@ -681,7 +521,7 @@ func mixedLaunchChecks(req *launchRequest, be *backendInfo, model *placement.Mod
 	if err := mixedTensorSplitCheck(req, req.ExtraArgs); err != nil {
 		return err
 	}
-	return host.run(mixedSelectedAMDCards(req))
+	return host.run(amdSelectedCards(req))
 }
 
 // launchOwnEnvKeys are the variables ggrun itself sets or unsets for the
@@ -712,39 +552,3 @@ func printInheritedServerEnv(label string, req *launchRequest, be *backendInfo, 
 		fmt.Fprintf(os.Stderr, "[%s] inherited environment that reaches the server and the fit tool: %s\n", label, strings.Join(env, " "))
 	}
 }
-
-// planDeviceLabeler names a plan's memory row the way the backend does. The
-// ledgers number devices as the backend sees them (the -ot and --device names
-// use the same index): backend-visible index v is the v-th card of the sorted
-// --gpus list, whose selection row (Vulkan1, ROCm0) is the name; without a
-// selection row it is the dialect prefix with v. nil for the CUDA-family
-// dialects, whose lines keep CUDA<index>.
-func planDeviceLabeler(req *launchRequest, be *backendInfo) func(int) string {
-	prefix := admissionRowPrefix(be)
-	if prefix == "" {
-		return nil
-	}
-	rows := map[int]string{}
-	if req != nil && req.vendorSelection != nil {
-		for _, d := range req.vendorSelection.Devices {
-			if d.Row != "" {
-				rows[d.Host] = d.Row
-			}
-		}
-	}
-	var hosts []int
-	if req != nil && strings.TrimSpace(req.GPUsFlag) != "" {
-		hosts, _ = parseGPUIndices(req.GPUsFlag) // sorted, as runtimeGPUCapabilities numbers them
-	}
-	return func(visible int) string {
-		if visible >= 0 && visible < len(hosts) {
-			if row, ok := rows[hosts[visible]]; ok {
-				return row
-			}
-		}
-		return prefix + strconv.Itoa(visible)
-	}
-}
-
-// cudaDeviceLabel is the label of the CUDA-family dialects.
-func cudaDeviceLabel(gpu int) string { return "CUDA" + strconv.Itoa(gpu) }

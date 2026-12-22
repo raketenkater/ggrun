@@ -146,13 +146,10 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 			if mixErr := prepareMixedSplit(req, model, caps, mixedNote); mixErr != nil {
 				return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", mixErr), Err: mixErr}
 			}
-			mixedNote(mixedWatchdogPlanNote(mixedSelectedAMDCards(req), mixedThermalLimitsFromConfig(cfg)))
 			// Host checks read the state now: shown, never a dry-run refusal.
 			if in.MixedHost != nil {
-				if hostErr := in.MixedHost(cfg).run(mixedSelectedAMDCards(req)); hostErr != nil {
+				if hostErr := in.MixedHost(cfg).run(amdSelectedCards(req)); hostErr != nil {
 					mixedNote("a launch now would stop at the host checks: " + hostErr.Error())
-				} else if len(mixedSelectedAMDCards(req)) > 0 {
-					mixedNote("host checks pass")
 				}
 			}
 			if in.ProcStartTime != nil {
@@ -170,6 +167,15 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		// up the same calibration and verified-config keys.
 		// Silent: the launch prints the switch note.
 		planAMDComputeProfile(req, be, in.AMDProfileRoot, cfg.CacheDir, io.Discard)
+	}
+	if in.AMDHost != nil && !fromInventory {
+		lines, amdErr := in.AMDHost(cfg).dryRun(req, caps, be)
+		for _, line := range lines {
+			note(planNote{Stream: planStderr, Text: "[dry-run] " + line + "\n"})
+		}
+		if amdErr != nil {
+			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: a launch would refuse to start: %v", amdErr), Err: amdErr}
+		}
 	}
 	// Match cmdLaunch exactly: Claude Auto's helper consumes VRAM before the
 	// main model is packed. Without this reservation a dry-run can claim one
@@ -480,6 +486,10 @@ type planInputs struct {
 	// ListDevices is the backend's default device listing, for
 	// refineVulkanDialect; nil skips that step.
 	ListDevices func(path string) (string, error)
+	// AMDHost builds the checks of the launch's AMD cards from the config; nil
+	// skips them. Only cmdDryRun sets it: a launch runs them in
+	// installAMDGuard, so dryRunPlanInputs leaves it nil.
+	AMDHost func(*config.Config) amdHostChecks
 	// MixedHost builds the mixed-vendor host checks from the config; the dry
 	// run shows their result. nil skips them.
 	MixedHost func(*config.Config) mixedHostChecks

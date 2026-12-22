@@ -17,28 +17,35 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/server"
 )
 
-// The mixed-vendor mode's thermal and power watchdog (opt-in: it runs only
-// in the mode, with an AMD card selected and at least one limit configured,
-// mixed_thermal.go).
+// The watchdog of the AMD temperature stop (amd_guard.go): it runs in every
+// launch with an AMD card to watch.
 //
 // Every backend start of the launch gets its own watchdog process: this
-// binary re-executed as __mixed-watchdog, in its own process group, so it
+// binary re-executed as __amd-watchdog, in its own process group, so it
 // outlives a Ctrl-C or a crash of ggrun for as long as the backend lives.
-// Once a second it reads each selected AMD card's watched hwmon sensors and
-// stops the backend when a reading reaches a stop, a watched sensor cannot be
-// read, or the power cap is above the limit. It stops only the process ggrun
-// started and the server behind it (by PID and start time, never by name):
-// SIGINT, then SIGTERM, then SIGKILL, a grace period apart. Before that it
-// writes a trip file, so ggrun starts no further backend in this launch.
+// Once a second it reads each AMD card's watched hwmon sensors and stops the
+// backend when a reading reaches a stop, a watched sensor cannot be read or
+// does not answer, or the power cap is above the limit; a card the driver has
+// suspended is off and only read again. It stops only the process ggrun started
+// and the server behind it (by PID and start time, never by name): SIGINT,
+// then SIGTERM, then SIGKILL, a grace period apart. Before that it writes a
+// trip file, so ggrun starts no further backend in this launch.
 //
-// ggrun's side (mixedGuard) refuses each start while a card is at or above a
+// ggrun's side (amdGuard) refuses each start while a card is at or above a
 // stop or a trip happened, and stops the backend (its whole scope) when the
 // watchdog fails to arm or ends while the backend runs.
 
-const mixedStopGrace = 10 * time.Second
+// amdStopGrace is short because the default stop is the critical temperature.
+// llama-server ends at once on a second signal. A hot or unreadable card gets
+// amdHotStopGrace, so its server is killed at most 4 s after the reading.
+const (
+	amdStopGrace    = 5 * time.Second
+	amdHotStopGrace = 2 * time.Second
+)
 
 // procExe is /proc/<pid>/exe, or "" when the process is gone.
 func procExe(pid int) string {
@@ -85,10 +92,10 @@ func procChildren() map[int][]int {
 	return out
 }
 
-// mixedWrapperExes are the launch wrappers the started pid may be: the
+// wrapperExes are the launch wrappers the started pid may be: the
 // ggrun-scope-watch shell, env, setsid, systemd-run. The server runs as one
 // of their descendants.
-var mixedWrapperExes = map[string]bool{"sh": true, "dash": true, "bash": true, "env": true, "setsid": true, "systemd-run": true, "nice": true, "taskset": true}
+var wrapperExes = map[string]bool{"sh": true, "dash": true, "bash": true, "env": true, "setsid": true, "systemd-run": true, "nice": true, "taskset": true}
 
 // resolveBackendPID finds the server behind the started pid. The pid itself
 // is the server once its exe is no wrapper (env, systemd-run and setsid exec
@@ -101,7 +108,7 @@ func resolveBackendPID(pid int) (server int, final bool) {
 	if exe == "" {
 		return 0, false
 	}
-	if !mixedWrapperExes[filepath.Base(exe)] {
+	if !wrapperExes[filepath.Base(exe)] {
 		return pid, true
 	}
 	children := procChildren()
@@ -111,7 +118,7 @@ func resolveBackendPID(pid int) (server int, final bool) {
 		queue = queue[1:]
 		if _, sid, ok := procStat(p); ok && sid == p {
 			e := procExe(p)
-			return p, e != "" && !mixedWrapperExes[filepath.Base(e)]
+			return p, e != "" && !wrapperExes[filepath.Base(e)]
 		}
 		queue = append(queue, children[p]...)
 	}
@@ -149,7 +156,7 @@ type watchdogConfig struct {
 	PID      int
 	Cards    []string
 	Root     string
-	Limits   mixedThermalLimits
+	Limits   amdLimits
 	Interval time.Duration
 	Grace    time.Duration
 	Log      io.Writer
@@ -205,7 +212,14 @@ func runWatchdog(cfg watchdogConfig) int {
 	serverAlive := func() bool { return server != 0 && procStartTime(server) == serverStart }
 	trip := func(code int, why string) int {
 		if cfg.TripFile != "" {
-			_ = os.WriteFile(cfg.TripFile, []byte(why+"\n"), 0o644)
+			// Without the file ggrun still learns of the stop from the exit code.
+			if err := os.WriteFile(cfg.TripFile, []byte(why+"\n"), 0o644); err != nil {
+				logf("trip file: %v", err)
+			}
+		}
+		grace := cfg.Grace
+		if code == wdExitTemp || code == wdExitUnreadable {
+			grace = min(grace, amdHotStopGrace)
 		}
 		resolve()
 		if server == 0 && pending != 0 && procStartTime(pending) == pendingStart {
@@ -219,11 +233,11 @@ func runWatchdog(cfg watchdogConfig) int {
 		logf("STOP: %s: stopping server pid %d (started pid %d)", why, target, cfg.PID)
 		how := "already gone"
 		if server != 0 {
-			how = stopByPID(server, serverStart, cfg.Grace)
+			how = stopByPID(server, serverStart, grace)
 			logf("server pid %d: %s", server, how)
 		}
 		if wrapperAlive() {
-			wh := stopByPID(cfg.PID, start, cfg.Grace)
+			wh := stopByPID(cfg.PID, start, grace)
 			logf("started pid %d: %s", cfg.PID, wh)
 			if server == 0 {
 				how = wh
@@ -232,7 +246,7 @@ func runWatchdog(cfg watchdogConfig) int {
 		logf("backend pid %d ended by %s", target, how)
 		return code
 	}
-	cards, err := mixedCheckCards(cfg.Root, cfg.Cards, cfg.Limits)
+	cards, err := amdCheckCards(cfg.Root, cfg.Cards, cfg.Limits)
 	if err != nil {
 		return trip(wdExitRefused, "watchdog cannot arm: "+err.Error())
 	}
@@ -244,6 +258,7 @@ func runWatchdog(cfg watchdogConfig) int {
 		cfg.Armed()
 	}
 	wrapperGoneLogged := false
+	sleeping := map[string]bool{}
 	for tick := 0; ; tick++ {
 		resolve()
 		w, sv := wrapperAlive(), serverAlive()
@@ -266,12 +281,24 @@ func runWatchdog(cfg watchdogConfig) int {
 			logf("started pid %d is gone; still watching server pid %d", cfg.PID, server)
 		}
 		for _, c := range cards {
-			r, err := c.read()
+			var r amdReading
+			asleep, err := amdPersist(cfg.Root, c.PCI, func() (err error) { r, err = c.read(); return err })
+			if asleep != sleeping[c.PCI] {
+				sleeping[c.PCI] = asleep
+				logf("%s suspended: %v", c.PCI, asleep)
+			}
+			if asleep {
+				continue
+			}
 			if err != nil {
 				return trip(wdExitUnreadable, "sensors unreadable: "+err.Error())
 			}
 			if tick%10 == 0 {
-				logf("%s junction %d mem %d C cap %s W", c.PCI, r.Junction, r.Mem, watts(r.CapUW))
+				line := fmt.Sprintf("%s junction %d mem %d C", c.PCI, r.Junction, r.Mem)
+				if c.CapW > 0 {
+					line += " cap " + watts(r.CapUW) + " W"
+				}
+				logf("%s", line)
 			}
 			if why, code := c.verdict(r); why != "" {
 				return trip(code, why)
@@ -286,28 +313,28 @@ type multiFlag []string
 func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
-// mixedWatchdogMain is the hidden subcommand. --sysfs-root, --interval and
+// amdWatchdogMain is the hidden subcommand. --sysfs-root, --interval and
 // --grace exist for the dry-run script and the tests; the launch passes the
 // limits and the cards.
-func mixedWatchdogMain(args []string) int {
-	fs := flag.NewFlagSet(mixedWatchdogCommand, flag.ContinueOnError)
+func amdWatchdogMain(args []string) int {
+	fs := flag.NewFlagSet(amdWatchdogCommand, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	pid := fs.Int("pid", 0, "backend pid")
 	var cards multiFlag
 	fs.Var(&cards, "card", "PCI address of a watched card (repeat)")
-	var l mixedThermalLimits
+	var l amdLimits
 	fs.IntVar(&l.JunctionStopC, "junction-stop", 0, "junction stop in C")
 	fs.IntVar(&l.JunctionCritMarginC, "junction-crit-margin", 0, "stop this far below each card's temp2_crit")
 	fs.IntVar(&l.MemStopC, "mem-stop", 0, "memory stop in C")
 	fs.IntVar(&l.MaxCapW, "max-cap-w", 0, "highest allowed power cap in W")
 	root := fs.String("sysfs-root", "/", "file-system root of /sys (tests)")
 	interval := fs.Duration("interval", time.Second, "reading interval")
-	grace := fs.Duration("grace", mixedStopGrace, "time between stop signals")
+	grace := fs.Duration("grace", amdStopGrace, "time between stop signals")
 	logPath := fs.String("log", "", "log file")
 	tripFile := fs.String("trip-file", "", "written before a stop")
 	startTime := fs.String("start", "", "start time of --pid as ggrun read it (/proc/<pid>/stat field 22)")
 	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(os.Stderr, "ggrun %s: %v (internal command of ggrun launch)\n", mixedWatchdogCommand, err)
+		fmt.Fprintf(os.Stderr, "ggrun %s: %v (internal command of ggrun launch)\n", amdWatchdogCommand, err)
 		return wdExitRefused
 	}
 	var log io.Writer = io.Discard
@@ -318,8 +345,8 @@ func mixedWatchdogMain(args []string) int {
 			log = f
 		}
 	}
-	if *pid <= 0 || len(cards) == 0 || !l.on() {
-		fmt.Fprintln(log, "watchdog: --pid, at least one --card and one limit are required")
+	if *pid <= 0 || len(cards) == 0 {
+		fmt.Fprintln(log, "watchdog: --pid and at least one --card are required")
 		return wdExitRefused
 	}
 	return runWatchdog(watchdogConfig{
@@ -331,20 +358,19 @@ func mixedWatchdogMain(args []string) int {
 	})
 }
 
-// runMixedWatchdog runs the hidden subcommand and exits; any other argv
+// runAMDWatchdog runs the hidden subcommand and exits; any other argv
 // returns at once.
-func runMixedWatchdog(args []string) {
-	if len(args) > 0 && args[0] == mixedWatchdogCommand {
-		os.Exit(mixedWatchdogMain(args[1:]))
+func runAMDWatchdog(args []string) {
+	if len(args) > 0 && args[0] == amdWatchdogCommand {
+		os.Exit(amdWatchdogMain(args[1:]))
 	}
 }
 
-// mixedGuard is ggrun's side: the start check, one watchdog per backend
+// amdGuard is ggrun's side: the start check, one watchdog per backend
 // start, and the sticky stop.
-type mixedGuard struct {
+type amdGuard struct {
 	cards    []string
-	limits   mixedThermalLimits
-	root     string
+	host     amdHostChecks
 	exe      string
 	tripFile string
 	logDir   string
@@ -356,9 +382,66 @@ type mixedGuard struct {
 	stopped     string // why no further backend may start
 	// watchdogPID is the last watchdog started (for the log and the tests).
 	watchdogPID int
+	watched     []amdWatched
 }
 
-func (g *mixedGuard) stop(why string) {
+// amdWatched is a backend with its watchdog; reported closes once ggrun
+// has taken in the watchdog's exit code.
+type amdWatched struct {
+	pid      int
+	start    string
+	reported chan struct{}
+}
+
+// launchAMDGuard is this process's guard; nil when no AMD card is watched.
+var launchAMDGuard *amdGuard
+
+// amdStopReason says why the temperature stop ended a backend of this process
+// or lets no further one start, or "".
+func amdStopReason() string {
+	if launchAMDGuard == nil {
+		return ""
+	}
+	return launchAMDGuard.stopReason()
+}
+
+// stopReason reads the trip file and the watchdogs' exit codes. The watchdog
+// of an ended backend is given time to exit, because its code is the only
+// trace of a trip whose file could not be written.
+func (g *amdGuard) stopReason() string {
+	known := func() string {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.stopped != "" {
+			return g.stopped
+		}
+		if data, err := os.ReadFile(g.tripFile); err == nil {
+			return "the watchdog stopped a backend of this launch: " + strings.TrimSpace(string(data))
+		}
+		return ""
+	}
+	if why := known(); why != "" {
+		return why
+	}
+	g.mu.Lock()
+	watched := append([]amdWatched(nil), g.watched...)
+	g.mu.Unlock()
+	timeout := time.After(g.armWait)
+	for _, b := range watched {
+		if procStartTime(b.pid) == b.start {
+			continue // still running, and watched
+		}
+		select {
+		case <-b.reported:
+		case <-timeout:
+			g.stop(fmt.Sprintf("the watchdog of backend pid %d did not end within %s of its backend", b.pid, g.armWait))
+			return known()
+		}
+	}
+	return known()
+}
+
+func (g *amdGuard) stop(why string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.stopped == "" {
@@ -367,37 +450,31 @@ func (g *mixedGuard) stop(why string) {
 }
 
 // preStart is server.PreStartCheck.
-func (g *mixedGuard) preStart() error {
-	g.mu.Lock()
-	why := g.stopped
-	g.mu.Unlock()
-	if why != "" {
-		return fmt.Errorf("mixed mode: no further backend starts after: %s", why)
+func (g *amdGuard) preStart() error {
+	if why := g.stopReason(); why != "" {
+		return fmt.Errorf("AMD temperature stop: no further backend starts after: %s", why)
 	}
-	if data, err := os.ReadFile(g.tripFile); err == nil {
-		return fmt.Errorf("mixed mode: the watchdog stopped a backend of this launch: %s", strings.TrimSpace(string(data)))
-	}
-	if _, err := mixedCheckCards(g.root, g.cards, g.limits); err != nil {
-		return fmt.Errorf("mixed mode: refusing to start: %w", err)
+	if err := g.host.startCheck(g.cards); err != nil {
+		return fmt.Errorf("AMD temperature stop: refusing to start: %w", err)
 	}
 	return nil
 }
 
 // start is server.StartGuard: it arms a watchdog for p or fails, and
 // server.StartWithTimeoutToOptions then stops p.
-func (g *mixedGuard) start(p *server.Process) error {
+func (g *amdGuard) start(p *server.Process) error {
 	pid := p.Cmd.Process.Pid
 	start := procStartTime(pid)
 	if err := g.startWatchdog(p, pid, start); err != nil {
 		g.stop("watchdog failed to arm: " + err.Error())
-		return fmt.Errorf("mixed mode: the watchdog did not arm: %w", err)
+		return fmt.Errorf("AMD temperature stop: the watchdog did not arm: %w", err)
 	}
 	return nil
 }
 
-func (g *mixedGuard) startWatchdog(p *server.Process, pid int, start string) error {
-	logPath := filepath.Join(g.logDir, fmt.Sprintf("mixed-watchdog-%d.log", pid))
-	args := []string{mixedWatchdogCommand, "--pid", strconv.Itoa(pid), "--log", logPath, "--trip-file", g.tripFile}
+func (g *amdGuard) startWatchdog(p *server.Process, pid int, start string) error {
+	logPath := filepath.Join(g.logDir, fmt.Sprintf("amd-watchdog-%d.log", pid))
+	args := []string{amdWatchdogCommand, "--pid", strconv.Itoa(pid), "--log", logPath, "--trip-file", g.tripFile}
 	if start != "" {
 		args = append(args, "--start", start)
 	}
@@ -407,13 +484,13 @@ func (g *mixedGuard) startWatchdog(p *server.Process, pid int, start string) err
 	for _, f := range []struct {
 		name string
 		v    int
-	}{{"--junction-stop", g.limits.JunctionStopC}, {"--junction-crit-margin", g.limits.JunctionCritMarginC}, {"--mem-stop", g.limits.MemStopC}, {"--max-cap-w", g.limits.MaxCapW}} {
+	}{{"--junction-stop", g.host.Limits.JunctionStopC}, {"--junction-crit-margin", g.host.Limits.JunctionCritMarginC}, {"--mem-stop", g.host.Limits.MemStopC}, {"--max-cap-w", g.host.Limits.MaxCapW}} {
 		if f.v > 0 {
 			args = append(args, f.name, strconv.Itoa(f.v))
 		}
 	}
-	if g.root != "/" {
-		args = append(args, "--sysfs-root", g.root)
+	if g.host.Root != "/" {
+		args = append(args, "--sysfs-root", g.host.Root)
 	}
 	cmd := exec.Command(g.exe, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -432,18 +509,21 @@ func (g *mixedGuard) startWatchdog(p *server.Process, pid int, start string) err
 	select {
 	case ok := <-armed:
 		if !ok {
-			_ = cmd.Wait()
+			go cmd.Wait()
 			return fmt.Errorf("it exited before arming (log %s)", logPath)
 		}
 	case <-time.After(g.armWait):
+		// Not waited for: a watchdog inside a hung read cannot exit.
 		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		go cmd.Wait()
 		return fmt.Errorf("no answer within %s (log %s)", g.armWait, logPath)
 	}
 	g.mu.Lock()
 	g.watchdogPID = cmd.Process.Pid
+	reported := make(chan struct{})
+	g.watched = append(g.watched, amdWatched{pid, start, reported})
 	g.mu.Unlock()
-	fmt.Fprintf(os.Stderr, "[mixed] watchdog pid %d armed for backend pid %d (/proc/%d/exe = %s) on %s (log %s)\n", cmd.Process.Pid, pid, pid, procExe(pid), strings.Join(g.cards, ", "), logPath)
+	fmt.Fprintf(os.Stderr, "[launch] AMD temperature stop: watchdog pid %d armed for backend pid %d (/proc/%d/exe = %s) on %s (log %s)\n", cmd.Process.Pid, pid, pid, procExe(pid), strings.Join(g.cards, ", "), logPath)
 	go func() {
 		err := cmd.Wait()
 		code := 0
@@ -456,12 +536,13 @@ func (g *mixedGuard) startWatchdog(p *server.Process, pid int, start string) err
 				why = fmt.Sprintf("the watchdog stopped backend pid %d: %s (log %s)", pid, strings.TrimSpace(string(data)), logPath)
 			}
 			g.stop(why)
-			fmt.Fprintf(os.Stderr, "[mixed] %s\n", why)
+			fmt.Fprintf(os.Stderr, "[launch] AMD temperature stop: %s\n", why)
 		}
+		close(reported)
 		if start != "" && procStartTime(pid) == start {
 			why := fmt.Sprintf("the watchdog of backend pid %d ended (exit %d) while the backend runs", pid, code)
 			g.stop(why)
-			fmt.Fprintf(os.Stderr, "[mixed] %s: stopping the backend\n", why)
+			fmt.Fprintf(os.Stderr, "[launch] AMD temperature stop: %s: stopping the backend\n", why)
 			if g.stopBackend != nil {
 				g.stopBackend(p)
 			} else {
@@ -472,21 +553,21 @@ func (g *mixedGuard) startWatchdog(p *server.Process, pid int, start string) err
 	return nil
 }
 
-// mixedTripFile is the trip file of one ggrun launch, named by its pid and
+// amdTripFile is the trip file of one ggrun launch, named by its pid and
 // start time so a later launch that reuses the pid never reads it.
-func mixedTripFile(dir string, pid int, start string) string {
-	return filepath.Join(dir, fmt.Sprintf("mixed-trip-%d-%s", pid, start))
+func amdTripFile(dir string, pid int, start string) string {
+	return filepath.Join(dir, fmt.Sprintf("amd-trip-%d-%s", pid, start))
 }
 
 // removeStaleTripFiles deletes the trip files of launches that have ended
 // (their pid no longer runs with the recorded start time). The file of a
 // running launch stays: it keeps that launch's stop sticky.
 func removeStaleTripFiles(dir string) {
-	names, _ := filepath.Glob(filepath.Join(dir, "mixed-trip-*"))
+	names, _ := filepath.Glob(filepath.Join(dir, "amd-trip-*"))
 	for _, name := range names {
 		var pid int
 		var start string
-		rest := strings.TrimPrefix(filepath.Base(name), "mixed-trip-")
+		rest := strings.TrimPrefix(filepath.Base(name), "amd-trip-")
 		i := strings.IndexByte(rest, '-')
 		if i > 0 {
 			pid, _ = strconv.Atoi(rest[:i])
@@ -499,43 +580,45 @@ func removeStaleTripFiles(dir string) {
 	}
 }
 
-// installMixedGuard arms the watchdog for a mixed launch with an AMD card
-// and at least one configured limit, and sets the server's start hooks.
-// ggrun stops a backend whose watchdog ends while ggrun runs; a watchdog
-// killed after ggrun has exited leaves the server unwatched.
-// Without either it leaves the hooks nil: today's launch. It refuses the
-// launch when a card fails the start check.
-func installMixedGuard(req *launchRequest, limits mixedThermalLimits, logDir string) error {
-	cards := mixedSelectedAMDCards(req)
-	if req == nil || !req.MixedVendorVulkan || len(cards) == 0 {
-		return nil
+// installAMDGuard checks the launch's AMD cards and sets the server's start
+// hooks, so every backend start is checked and gets a watchdog. ggrun stops a
+// backend whose watchdog ends while ggrun runs; a watchdog killed after ggrun
+// has exited leaves the server unwatched. A launch without an AMD card leaves
+// the hooks nil and prints nothing.
+func installAMDGuard(req *launchRequest, caps *detect.Capabilities, be *backendInfo, host amdHostChecks, logDir string) error {
+	w := host.watch(req, caps, be)
+	if w.Note != "" {
+		fmt.Fprintf(os.Stderr, "[launch] %s\n", w.Note)
 	}
-	if !limits.on() {
-		fmt.Fprintln(os.Stderr, "[mixed] watchdog off: no MIXED_JUNCTION_STOP_C, MIXED_JUNCTION_CRIT_MARGIN_C, MIXED_MEM_STOP_C or MIXED_POWER_CAP_W is set")
+	if len(w.Cards) == 0 {
 		return nil
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("mixed mode: cannot find this binary to start the watchdog: %w", err)
+		return fmt.Errorf("AMD temperature stop: cannot find this binary to start the watchdog: %w", err)
 	}
 	if logDir == "" {
 		logDir = os.TempDir()
 	}
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
-		return fmt.Errorf("mixed mode: watchdog log directory: %w", err)
+		return fmt.Errorf("AMD temperature stop: watchdog log directory: %w", err)
 	}
-	g := &mixedGuard{cards: cards, limits: limits, root: "/", exe: exe, logDir: logDir, armWait: 10 * time.Second,
-		tripFile: mixedTripFile(logDir, os.Getpid(), procStartTime(os.Getpid()))}
+	g := &amdGuard{cards: w.Cards, host: host, exe: exe, logDir: logDir, armWait: 10 * time.Second,
+		tripFile: amdTripFile(logDir, os.Getpid(), procStartTime(os.Getpid()))}
 	removeStaleTripFiles(logDir)
+	rotateGgrunLogs(logDir, logRetainPerKind)
 	if err := g.preStart(); err != nil {
 		return err
 	}
-	parsed, _ := mixedCheckCards(g.root, cards, limits)
-	var lines []string
-	for _, c := range parsed {
-		lines = append(lines, c.describe())
+	if err := host.busyCheck(w); err != nil {
+		return fmt.Errorf("AMD temperature stop: refusing to start: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "[mixed] watchdog on %s; each backend start is checked and watched once a second, and stopped by its own PID on a trip\n", strings.Join(lines, "; "))
+	cards, _, err := amdReadCards(host.Root, w.Cards, host.Limits)
+	if err != nil {
+		return fmt.Errorf("AMD temperature stop: refusing to start: %w", err)
+	}
+	fmt.Fprintf(os.Stderr, "[launch] AMD temperature stop: %s; checked before every backend start and once a second; a trip stops only this launch's server\n", describeAMDCards(cards))
+	launchAMDGuard = g
 	server.PreStartCheck = g.preStart
 	server.StartGuard = g.start
 	return nil

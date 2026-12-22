@@ -64,7 +64,7 @@ func main() {
 	args := os.Args[1:]
 	runSearchMCPHelper(args)
 	runAMDProfileGuard(args)
-	runMixedWatchdog(args)
+	runAMDWatchdog(args)
 	runCacheHoldHelper(args)
 	if dispatchCompat(args) {
 		return
@@ -7484,7 +7484,7 @@ func cmdLaunch(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	if err := installMixedGuard(req, mixedThermalLimitsFromConfig(cfg), filepath.Join(cfg.CacheDir, "mixed-watchdog")); err != nil {
+	if err := installAMDGuard(req, caps, be, amdHostChecksFromConfig(cfg), filepath.Join(cfg.CacheDir, "amd-watchdog")); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
@@ -7689,6 +7689,7 @@ func cmdLaunch(args []string) {
 	printInheritedServerEnv("launch", req, be, serverArgs)
 	p, strategy, serverArgs, err := startLaunchWithCUDAOOMRecoveryState(req, cfg, model, strategy, be, caps, serverArgs, startupAdmissionWindow(model), launchRecovery)
 	if err != nil {
+		exitOnAMDStop(p, claudeAuto.stop)
 		claudeAuto.stop()
 		if releaseErr := stopFailedLaunchBeforeAdvisor(p, caps, 30*time.Second); releaseErr != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", releaseErr)
@@ -7724,6 +7725,7 @@ func cmdLaunch(args []string) {
 		}
 		p, strategy, serverArgs, claudeAuto, err = retryStartWithAdvisor(req, cfg, model, be, caps, strategy, err, relaunchAdmissionWindow(model), launchRecovery)
 		if err != nil {
+			exitOnAMDStop(p, claudeAuto.stop)
 			fmt.Fprintf(os.Stderr, "Error starting server: %v\n", err)
 			os.Exit(1)
 		}
@@ -7753,6 +7755,7 @@ func cmdLaunch(args []string) {
 	if len(plannedCandidates) >= 2 {
 		p, strategy, serverArgs, pendingCalibration = runCalibration(req, cfg, model, be, caps, strategy, serverArgs, timeout, p, launchRecovery, resourceBaseline, plannedCandidates)
 		if p == nil {
+			exitOnAMDStop(nil, claudeAuto.stop)
 			claudeAuto.stop()
 			fmt.Fprintf(os.Stderr, "Error: calibration left no running server\n")
 			os.Exit(1)
@@ -7796,6 +7799,7 @@ func cmdLaunch(args []string) {
 	if err := runWatchingBackend(processWatch{p}, backendBaseURL(req)+"/health", verifyWatch, func() error {
 		return verifyAndActivateLaunch(req, cfg, model, be, runtimeCaps, strategy, serverArgs, claudeRouterURL, processWatch{p})
 	}); err != nil {
+		exitOnAMDStop(p, claudeAuto.stop)
 		_ = p.Stop()
 		claudeAuto.stop()
 		fmt.Fprintf(os.Stderr, "Error verifying server profile: %v\n", err)
@@ -7917,6 +7921,7 @@ func cmdLaunch(args []string) {
 		} else {
 			benchmarkErr = runOneShotBenchmark(req.Host, req.Port, filepath.Base(req.ModelPath))
 		}
+		exitOnAMDStop(p, claudeAuto.stop)
 		stopErr := p.Stop()
 		if stopErr != nil {
 			fmt.Fprintf(os.Stderr, "[launch] stop after benchmark: %v\n", stopErr)
@@ -8059,6 +8064,7 @@ func cmdLaunch(args []string) {
 			if msg := claudeClientExitMessage(code); msg != "" {
 				fmt.Fprintln(os.Stderr, msg)
 			}
+			exitOnAMDStop(p, claudeAuto.stop)
 			if err := p.Stop(); err != nil {
 				fmt.Fprintf(os.Stderr, "[launch] stop after claude: %v\n", err)
 			}
@@ -8107,6 +8113,7 @@ func cmdLaunch(args []string) {
 			fmt.Fprintln(os.Stderr, "\n[launch] Shutting down...")
 			break
 		}
+		exitOnAMDStop(p, claudeAuto.stop)
 
 		// relaunch starts the backend again with the given placement, verifies it
 		// and resumes serving; it exits the process when that fails.
@@ -8114,6 +8121,7 @@ func cmdLaunch(args []string) {
 			fmt.Printf("[launch] %s\n", displayCommand(nextArgs))
 			newP, newStrategy, newArgs, err := startLaunchWithCUDAOOMRecoveryState(req, cfg, model, nextStrategy, be, caps, nextArgs, relaunchAdmissionWindow(model), launchRecovery)
 			if err != nil {
+				exitOnAMDStop(newP, claudeAuto.stop)
 				claudeAuto.stop()
 				fmt.Fprintf(os.Stderr, "[launch] relaunch failed: %v\n", err)
 				os.Exit(1)
@@ -8126,6 +8134,7 @@ func cmdLaunch(args []string) {
 			if err := runWatchingBackend(processWatch{newP}, backendBaseURL(req)+"/health", verifyWatch, func() error {
 				return verifyAndActivateLaunch(req, cfg, model, be, runtimeCaps, newStrategy, newArgs, claudeRouterURL, processWatch{newP})
 			}); err != nil {
+				exitOnAMDStop(newP, claudeAuto.stop)
 				_ = newP.Stop()
 				claudeAuto.stop()
 				fmt.Fprintf(os.Stderr, "[launch] recovered placement failed lifecycle verification: %v\n", err)
@@ -8584,6 +8593,10 @@ func cmdKVProbe(args []string) {
 		fmt.Fprintln(os.Stderr, "kv-probe needs at least one GPU (it measures KV via VRAM delta)")
 		os.Exit(1)
 	}
+	if err := amdKVProbeRefusal(caps); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	cfg := loadConfigOrExit()
 	req.ModelPath = resolveModelPath(req.ModelPath, cfg.ModelDir)
 	model, err := parseModel(req.ModelPath)
@@ -8834,7 +8847,11 @@ func cmdDryRun(args []string) {
 	// planLaunch prints nothing itself; its notes print here as they happen.
 	var plan *launchPlan
 	var planErr *planError
-	runPlan := func() { plan, planErr = planLaunch(req, dryRunPlanInputs(printPlanNote)) }
+	runPlan := func() {
+		in := dryRunPlanInputs(printPlanNote)
+		in.AMDHost = amdHostChecksFromConfig
+		plan, planErr = planLaunch(req, in)
+	}
 	if req.EmitServerArgvJSON {
 		// stdout carries the plan document and nothing else: whatever planning
 		// prints on stdout goes to stderr, in order with stderr's own lines.
@@ -9888,6 +9905,11 @@ func cmdDaemon(args []string) {
 	}
 	highMB, effectiveMaxMB, err := computeMemory(serverArgs)
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	// Once for the daemon's life: a trip also refuses later starts and reloads.
+	if err := installAMDGuard(memoryReq, caps, nil, amdHostChecksFromConfig(cfgDaemon), filepath.Join(cfgDaemon.CacheDir, "amd-watchdog")); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}

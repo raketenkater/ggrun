@@ -25,6 +25,7 @@ var ggrunLogPatterns = []string{
 	"ggrun-claude-server-v2-*.log",
 	"ggrun-claude-reviewer-*.log",
 	"ggrun-claude-requests-*.jsonl",
+	"amd-watchdog-*.log",
 }
 
 // openPrivateLog opens path for append with mode 0600, also tightening a file

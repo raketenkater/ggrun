@@ -73,12 +73,9 @@ type Config struct {
 	// over NVIDIA and AMD cards chosen by PCI address. MixedCards is the card
 	// list (pci:<address> or bb:dd.f, comma separated); empty means every
 	// NVIDIA card and every amdgpu card. The remaining keys are host checks a
-	// mixed launch runs before it starts; each is off while empty or zero.
+	// mixed launch runs before it starts; each is off while empty.
 	MixedVendorVulkan bool   `json:"mixed_vendor_vulkan,omitempty"`
 	MixedCards        string `json:"mixed_cards,omitempty"`
-	// MixedFanService is a systemd unit that must be active (case fans for
-	// passively cooled cards).
-	MixedFanService string `json:"mixed_fan_service,omitempty"`
 	// MixedRequireRAMOffline refuses while /proc/meminfo HardwareCorrupted is
 	// 0 kB (known-bad pages not offlined since boot). MixedRAMOfflineFix is
 	// the command the refusal names; MixedRAMWaiverFile holds "boot=<id>"
@@ -89,16 +86,19 @@ type Config struct {
 	// MixedQueueHoldFile is a file another job queue honours as "keep off the
 	// cards"; a busy-card refusal names it as the fix.
 	MixedQueueHoldFile string `json:"mixed_queue_hold_file,omitempty"`
-	// MixedPowerCapW refuses an AMD card whose hwmon power cap is above it.
-	MixedPowerCapW int `json:"mixed_power_cap_w,omitempty"`
-	// Thermal limits of the mode's watchdog (0 = off). A card's junction stop
-	// is MixedJunctionStopC, lowered to its own critical junction temperature
-	// (hwmon temp2_crit) minus MixedJunctionCritMarginC when that margin is
-	// set; MixedMemStopC is the memory-temperature stop. The watchdog runs
-	// only when one of these or MixedPowerCapW is set.
-	MixedJunctionStopC       int `json:"mixed_junction_stop_c,omitempty"`
-	MixedJunctionCritMarginC int `json:"mixed_junction_crit_margin_c,omitempty"`
-	MixedMemStopC            int `json:"mixed_mem_stop_c,omitempty"`
+
+	// Checks and temperature stop of a launch on AMD cards. Each card stops at
+	// its own critical junction and memory temperature (hwmon temp2_crit,
+	// temp3_crit). The stops below only lower that: AMDJunctionStopC and
+	// AMDMemStopC as absolute values, AMDJunctionCritMarginC as a distance
+	// below the card's critical junction temperature. AMDPowerCapW refuses a
+	// card whose power cap is above it; AMDFanService is a systemd unit that
+	// must be active. Zero or empty is unset.
+	AMDFanService          string `json:"amd_fan_service,omitempty"`
+	AMDPowerCapW           int    `json:"amd_power_cap_w,omitempty"`
+	AMDJunctionStopC       int    `json:"amd_junction_stop_c,omitempty"`
+	AMDJunctionCritMarginC int    `json:"amd_junction_crit_margin_c,omitempty"`
+	AMDMemStopC            int    `json:"amd_mem_stop_c,omitempty"`
 
 	// NgramStaging copies a split model's lookup-table shard (n-gram or
 	// per-layer embedding table, read row by row) once to a persistent
@@ -124,9 +124,9 @@ var DefaultKeys = []string{
 	"TUNE_ROUNDS", "VISION", "PARALLEL", "HOST", "SPEC",
 	"SUPPORT_EXPERT", "SUPPORT_ONLINE", "SUPPORT_MODEL", "CLAUDE_PENALTIES",
 	"SEARCH_BACKEND", "SEARCH_SEARXNG_URL",
-	"MIXED_VENDOR_VULKAN", "MIXED_CARDS", "MIXED_FAN_SERVICE", "MIXED_REQUIRE_RAM_OFFLINE",
-	"MIXED_RAM_OFFLINE_FIX", "MIXED_RAM_WAIVER_FILE", "MIXED_QUEUE_HOLD_FILE", "MIXED_POWER_CAP_W",
-	"MIXED_JUNCTION_STOP_C", "MIXED_JUNCTION_CRIT_MARGIN_C", "MIXED_MEM_STOP_C",
+	"AMD_JUNCTION_STOP_C", "AMD_JUNCTION_CRIT_MARGIN_C", "AMD_MEM_STOP_C", "AMD_POWER_CAP_W", "AMD_FAN_SERVICE",
+	"MIXED_VENDOR_VULKAN", "MIXED_CARDS", "MIXED_REQUIRE_RAM_OFFLINE",
+	"MIXED_RAM_OFFLINE_FIX", "MIXED_RAM_WAIVER_FILE", "MIXED_QUEUE_HOLD_FILE",
 	"NGRAM_STAGING", "NGRAM_STAGE_DIR",
 }
 
@@ -341,9 +341,9 @@ var EnvKeys = []string{
 	"LLM_VISION", "LLM_PARALLEL", "LLM_HOST", "LLM_SPEC",
 	"LLM_SUPPORT_EXPERT", "LLM_SUPPORT_ONLINE", "LLM_SUPPORT_MODEL", "LLM_CLAUDE_PENALTIES",
 	"LLM_SEARCH_BACKEND", "LLM_SEARCH_SEARXNG_URL",
-	"LLM_MIXED_VENDOR_VULKAN", "LLM_MIXED_CARDS", "LLM_MIXED_FAN_SERVICE", "LLM_MIXED_REQUIRE_RAM_OFFLINE",
-	"LLM_MIXED_RAM_OFFLINE_FIX", "LLM_MIXED_RAM_WAIVER_FILE", "LLM_MIXED_QUEUE_HOLD_FILE", "LLM_MIXED_POWER_CAP_W",
-	"LLM_MIXED_JUNCTION_STOP_C", "LLM_MIXED_JUNCTION_CRIT_MARGIN_C", "LLM_MIXED_MEM_STOP_C",
+	"LLM_AMD_JUNCTION_STOP_C", "LLM_AMD_JUNCTION_CRIT_MARGIN_C", "LLM_AMD_MEM_STOP_C", "LLM_AMD_POWER_CAP_W", "LLM_AMD_FAN_SERVICE",
+	"LLM_MIXED_VENDOR_VULKAN", "LLM_MIXED_CARDS", "LLM_MIXED_REQUIRE_RAM_OFFLINE",
+	"LLM_MIXED_RAM_OFFLINE_FIX", "LLM_MIXED_RAM_WAIVER_FILE", "LLM_MIXED_QUEUE_HOLD_FILE",
 	"LLM_NGRAM_STAGING", "LLM_NGRAM_STAGE_DIR",
 }
 
@@ -352,14 +352,34 @@ func GGRUNAlias(key string) string {
 	return "GGRUN_" + strings.TrimPrefix(key, "LLM_")
 }
 
+// RenamedKeys maps the old spelling of a config key to its present one. The
+// old one still works, in the config file and (with the LLM_ and GGRUN_
+// prefixes) in the environment; where both are set, the present one wins.
+var RenamedKeys = map[string]string{
+	"MIXED_FAN_SERVICE":            "AMD_FAN_SERVICE",
+	"MIXED_POWER_CAP_W":            "AMD_POWER_CAP_W",
+	"MIXED_JUNCTION_STOP_C":        "AMD_JUNCTION_STOP_C",
+	"MIXED_JUNCTION_CRIT_MARGIN_C": "AMD_JUNCTION_CRIT_MARGIN_C",
+	"MIXED_MEM_STOP_C":             "AMD_MEM_STOP_C",
+}
+
 func snapshotEnv() map[string]string {
 	m := make(map[string]string)
-	for _, k := range EnvKeys {
-		if v := os.Getenv(GGRUNAlias(k)); v != "" {
-			m[k] = v
-		} else if v := os.Getenv(k); v != "" {
-			m[k] = v
+	read := func(name, key string) {
+		if m[key] != "" {
+			return
 		}
+		if v := os.Getenv(GGRUNAlias(name)); v != "" {
+			m[key] = v
+		} else if v := os.Getenv(name); v != "" {
+			m[key] = v
+		}
+	}
+	for _, k := range EnvKeys {
+		read(k, k)
+	}
+	for old, key := range RenamedKeys {
+		read("LLM_"+old, "LLM_"+key)
 	}
 	return m
 }
@@ -380,6 +400,7 @@ func loadFile(path string, cfg *Config) error {
 	}
 	defer f.Close()
 
+	set := map[string]bool{} // present names this file has set
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -391,6 +412,11 @@ func loadFile(path string, cfg *Config) error {
 			continue
 		}
 		key := strings.TrimSpace(parts[0])
+		name := strings.TrimPrefix(key, "LLM_")
+		if now, renamed := RenamedKeys[name]; renamed && set[now] {
+			continue // the present name is set and wins
+		}
+		set[name] = true
 		if err := setConfigValue(cfg, key, parts[1], "file"); err != nil {
 			return fmt.Errorf("%s: %w", key, err)
 		}
@@ -417,6 +443,9 @@ func unquoteConfigValue(raw string) string {
 
 func setConfigValue(cfg *Config, key, raw, source string) error {
 	key = strings.TrimPrefix(strings.TrimSpace(key), "LLM_")
+	if name := RenamedKeys[key]; name != "" {
+		key = name
+	}
 	val := unquoteConfigValue(raw)
 	if cfg.sources == nil {
 		cfg.sources = defaultSources()
@@ -550,8 +579,8 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 		cfg.MixedVendorVulkan = parseBool(val)
 	case "MIXED_CARDS":
 		cfg.MixedCards = val
-	case "MIXED_FAN_SERVICE":
-		cfg.MixedFanService = val
+	case "AMD_FAN_SERVICE":
+		cfg.AMDFanService = val
 	case "MIXED_REQUIRE_RAM_OFFLINE":
 		cfg.MixedRequireRAMOffline = parseBool(val)
 	case "MIXED_RAM_OFFLINE_FIX":
@@ -560,24 +589,24 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 		cfg.MixedRAMWaiverFile = val
 	case "MIXED_QUEUE_HOLD_FILE":
 		cfg.MixedQueueHoldFile = val
-	case "MIXED_POWER_CAP_W":
+	case "AMD_POWER_CAP_W":
 		n, err := parseNonNegativeInt(val)
 		if err != nil {
 			return err
 		}
-		cfg.MixedPowerCapW = n
-	case "MIXED_JUNCTION_STOP_C", "MIXED_JUNCTION_CRIT_MARGIN_C", "MIXED_MEM_STOP_C":
+		cfg.AMDPowerCapW = n
+	case "AMD_JUNCTION_STOP_C", "AMD_JUNCTION_CRIT_MARGIN_C", "AMD_MEM_STOP_C":
 		n, err := parseNonNegativeInt(val)
 		if err != nil {
 			return err
 		}
 		switch key {
-		case "MIXED_JUNCTION_STOP_C":
-			cfg.MixedJunctionStopC = n
-		case "MIXED_JUNCTION_CRIT_MARGIN_C":
-			cfg.MixedJunctionCritMarginC = n
+		case "AMD_JUNCTION_STOP_C":
+			cfg.AMDJunctionStopC = n
+		case "AMD_JUNCTION_CRIT_MARGIN_C":
+			cfg.AMDJunctionCritMarginC = n
 		default:
-			cfg.MixedMemStopC = n
+			cfg.AMDMemStopC = n
 		}
 	case "NGRAM_STAGING":
 		mode, err := NormalizeNgramStaging(val)
@@ -807,7 +836,7 @@ func (c *Config) Save() error {
 	if c.SearchSearXNGURL != "" {
 		fmt.Fprintf(&b, "LLM_SEARCH_SEARXNG_URL=%q\n", c.SearchSearXNGURL)
 	}
-	// The mixed-vendor and staging keys are written only when set, so a
+	// The AMD, mixed-vendor and staging keys are written only when set, so a
 	// config file that never used them keeps its shape.
 	for _, kv := range []struct {
 		key string
@@ -816,15 +845,15 @@ func (c *Config) Save() error {
 	}{
 		{"LLM_MIXED_VENDOR_VULKAN", c.MixedVendorVulkan, strconv.FormatBool(c.MixedVendorVulkan)},
 		{"LLM_MIXED_CARDS", c.MixedCards != "", strconv.Quote(c.MixedCards)},
-		{"LLM_MIXED_FAN_SERVICE", c.MixedFanService != "", strconv.Quote(c.MixedFanService)},
+		{"LLM_AMD_FAN_SERVICE", c.AMDFanService != "", strconv.Quote(c.AMDFanService)},
 		{"LLM_MIXED_REQUIRE_RAM_OFFLINE", c.MixedRequireRAMOffline, strconv.FormatBool(c.MixedRequireRAMOffline)},
 		{"LLM_MIXED_RAM_OFFLINE_FIX", c.MixedRAMOfflineFix != "", strconv.Quote(c.MixedRAMOfflineFix)},
 		{"LLM_MIXED_RAM_WAIVER_FILE", c.MixedRAMWaiverFile != "", strconv.Quote(c.MixedRAMWaiverFile)},
 		{"LLM_MIXED_QUEUE_HOLD_FILE", c.MixedQueueHoldFile != "", strconv.Quote(c.MixedQueueHoldFile)},
-		{"LLM_MIXED_POWER_CAP_W", c.MixedPowerCapW > 0, strconv.Itoa(c.MixedPowerCapW)},
-		{"LLM_MIXED_JUNCTION_STOP_C", c.MixedJunctionStopC > 0, strconv.Itoa(c.MixedJunctionStopC)},
-		{"LLM_MIXED_JUNCTION_CRIT_MARGIN_C", c.MixedJunctionCritMarginC > 0, strconv.Itoa(c.MixedJunctionCritMarginC)},
-		{"LLM_MIXED_MEM_STOP_C", c.MixedMemStopC > 0, strconv.Itoa(c.MixedMemStopC)},
+		{"LLM_AMD_POWER_CAP_W", c.AMDPowerCapW > 0, strconv.Itoa(c.AMDPowerCapW)},
+		{"LLM_AMD_JUNCTION_STOP_C", c.AMDJunctionStopC > 0, strconv.Itoa(c.AMDJunctionStopC)},
+		{"LLM_AMD_JUNCTION_CRIT_MARGIN_C", c.AMDJunctionCritMarginC > 0, strconv.Itoa(c.AMDJunctionCritMarginC)},
+		{"LLM_AMD_MEM_STOP_C", c.AMDMemStopC > 0, strconv.Itoa(c.AMDMemStopC)},
 		{"LLM_NGRAM_STAGING", c.NgramStaging != "" && c.NgramStaging != NgramStagingOff, strconv.Quote(c.NgramStaging)},
 		{"LLM_NGRAM_STAGE_DIR", c.NgramStageDir != "", strconv.Quote(c.NgramStageDir)},
 	} {
@@ -948,8 +977,8 @@ func (c *Config) Show() string {
 			val = strconv.FormatBool(c.MixedVendorVulkan)
 		case "MIXED_CARDS":
 			val = c.MixedCards
-		case "MIXED_FAN_SERVICE":
-			val = c.MixedFanService
+		case "AMD_FAN_SERVICE":
+			val = c.AMDFanService
 		case "MIXED_REQUIRE_RAM_OFFLINE":
 			val = strconv.FormatBool(c.MixedRequireRAMOffline)
 		case "MIXED_RAM_OFFLINE_FIX":
@@ -958,14 +987,14 @@ func (c *Config) Show() string {
 			val = c.MixedRAMWaiverFile
 		case "MIXED_QUEUE_HOLD_FILE":
 			val = c.MixedQueueHoldFile
-		case "MIXED_POWER_CAP_W":
-			val = strconv.Itoa(c.MixedPowerCapW)
-		case "MIXED_JUNCTION_STOP_C":
-			val = strconv.Itoa(c.MixedJunctionStopC)
-		case "MIXED_JUNCTION_CRIT_MARGIN_C":
-			val = strconv.Itoa(c.MixedJunctionCritMarginC)
-		case "MIXED_MEM_STOP_C":
-			val = strconv.Itoa(c.MixedMemStopC)
+		case "AMD_POWER_CAP_W":
+			val = strconv.Itoa(c.AMDPowerCapW)
+		case "AMD_JUNCTION_STOP_C":
+			val = strconv.Itoa(c.AMDJunctionStopC)
+		case "AMD_JUNCTION_CRIT_MARGIN_C":
+			val = strconv.Itoa(c.AMDJunctionCritMarginC)
+		case "AMD_MEM_STOP_C":
+			val = strconv.Itoa(c.AMDMemStopC)
 		case "NGRAM_STAGING":
 			val = c.NgramStaging
 		case "NGRAM_STAGE_DIR":

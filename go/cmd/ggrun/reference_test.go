@@ -64,6 +64,9 @@ func envVarsReadByCode(t *testing.T) []string {
 	for _, k := range config.EnvKeys {
 		seen[k], seen[config.GGRUNAlias(k)] = true, true
 	}
+	for old := range config.RenamedKeys {
+		seen["LLM_"+old], seen["GGRUN_"+old] = true, true
+	}
 	out := make([]string, 0, len(seen))
 	for k := range seen {
 		out = append(out, k)
@@ -145,6 +148,15 @@ func renderReference(t *testing.T) string {
 	b.WriteString("\n## Configuration variables\n\nEach sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both are set.\n\n| Variable | Alias |\n|---|---|\n")
 	for _, k := range config.EnvKeys {
 		fmt.Fprintf(&b, "| `%s` | `%s` |\n", k, config.GGRUNAlias(k))
+	}
+	b.WriteString("\nThe `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental). Their older names still work, in the environment and in the config file; the present name wins:\n\n| Older name | Present name |\n|---|---|\n")
+	renamed := make([]string, 0, len(config.RenamedKeys))
+	for old := range config.RenamedKeys {
+		renamed = append(renamed, old)
+	}
+	sort.Strings(renamed)
+	for _, old := range renamed {
+		fmt.Fprintf(&b, "| `LLM_%s` | `LLM_%s` |\n", old, config.RenamedKeys[old])
 	}
 	b.WriteString("\n## Environment variables read by the Go code\n\n")
 	for _, k := range envVarsReadByCode(t) {
