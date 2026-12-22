@@ -206,7 +206,7 @@ func resolveClaudeCompanionProfile(req *launchRequest, cacheDir string) *claudeC
 	// --claude-reviewer qwen2b forces the small/light Qwen3.5-2B review-only
 	// profile (the cheap safety-review lane). It is the one role with no worker
 	// duty: only the classifier/security-monitor lane targets the small reviewer.
-	forceSmall := singleAMDMixedReviewer(req) || (!envOverride && override == claudeReviewerQwen2B)
+	forceSmall := !envOverride && override == claudeReviewerQwen2B
 	// auto (the default) and --claude-reviewer qwen both resolve to the Qwen3.5-4B
 	// worker/reviewer: the big/fast dense companion that handles BOTH the
 	// safety-review calls and the cheap-tier worker calls (the user's measured
@@ -284,13 +284,6 @@ func claudeReviewerReservation(req *launchRequest, caps *detect.Capabilities, ca
 	// against 2600 reserved -- and it overshoots on the least valuable GPU by
 	// design, which is where withheld VRAM is worth the most.
 	profile := resolveClaudeCompanionProfile(req, cacheDir)
-	if singleAMDMixedReviewer(req) {
-		return &placement.CompanionReservation{
-			Name:          profile.Name,
-			VRAMMB:        profile.ReservationVRAMMB,
-			GPUPreference: []int{req.vendorSelection.Devices[0].Host},
-		}
-	}
 	vramMB := profile.ReservationVRAMMB
 	if cacheDir != "" {
 		if measured := placement.MeasuredCompanionVRAMMB(cacheDir, profile.companionMeasurementKey()); measured > 0 {
@@ -423,16 +416,6 @@ func startClaudeAutoReviewer(req *launchRequest, cfg *config.Config, caps *detec
 		modelDir = cfg.ModelDir
 	}
 	profile := resolveClaudeCompanionProfile(req, cacheDir)
-	mixedReviewer := singleAMDMixedReviewer(req)
-	var mixedDevice vendorDevice
-	if mixedReviewer {
-		sel := req.vendorSelection
-		mixedDevice = sel.Devices[0]
-		if sel.VisKey != vulkanVisibleDevicesKey || sel.VisValue == "" || mixedDevice.Row == "" ||
-			!hasReviewerSeat(companionPlacements, profile.Name, mixedDevice.Host) {
-			return nil, fmt.Errorf("Qwen3.5-2B needs a verified Vulkan device and reserved VRAM on %s", mixedDevice.Display.Address)
-		}
-	}
 	modelPath := profile.ModelPath
 	if profile.NanoBeige {
 		if err := advisor.VerifyArtifact(modelPath, advisor.DefaultArtifact); err != nil {
@@ -450,9 +433,7 @@ func startClaudeAutoReviewer(req *launchRequest, cfg *config.Config, caps *detec
 		}
 	}
 	var be *backendInfo
-	if mixedReviewer {
-		be = detectBackend(req.ServerBin)
-	} else if profile.BackendPath != "" {
+	if profile.BackendPath != "" {
 		be = detectBackend(profile.BackendPath)
 	} else {
 		be = findClaudeReviewerBackend(caps)
@@ -468,12 +449,8 @@ func startClaudeAutoReviewer(req *launchRequest, cfg *config.Config, caps *detec
 
 	candidates := claudeReviewerGPUCandidates(caps, req)
 	planned := false
-	if mixedReviewer {
-		candidates = []int{mixedDevice.Host}
-		planned = true
-	}
 	for _, cp := range companionPlacements {
-		if !mixedReviewer && cp.Name == profile.Name {
+		if cp.Name == profile.Name {
 			planned = true
 			if cp.GPU >= 0 {
 				candidates = []int{cp.GPU}
@@ -485,17 +462,8 @@ func startClaudeAutoReviewer(req *launchRequest, cfg *config.Config, caps *detec
 
 	var lastErr error
 	for _, gpu := range candidates {
-		var env []string
-		var device string
-		var probeErr error
-		if mixedReviewer {
-			sel := req.vendorSelection
-			env = claudeReviewerBackendEnv(be.Path, []string{sel.VisKey + "=" + sel.VisValue})
-			device = mixedDevice.Row
-		} else {
-			env = claudeReviewerBackendEnv(be.Path, []string{fmt.Sprintf("CUDA_VISIBLE_DEVICES=%d", gpu)})
-			device, probeErr = claudeReviewerDeviceForGPU(be.Path, env, claudeReviewerPhysicalGPU(caps, gpu))
-		}
+		env := claudeReviewerBackendEnv(be.Path, []string{fmt.Sprintf("CUDA_VISIBLE_DEVICES=%d", gpu)})
+		device, probeErr := claudeReviewerDeviceForGPU(be.Path, env, claudeReviewerPhysicalGPU(caps, gpu))
 		if probeErr != nil {
 			lastErr = probeErr
 			if planned {
@@ -510,18 +478,10 @@ func startClaudeAutoReviewer(req *launchRequest, cfg *config.Config, caps *detec
 		// Keep the device visibility restriction as well as --device so the
 		// backend only initializes the selected card.
 		args := claudeReviewerArgsWithContextAndKV(be.Path, modelPath, port, device, be.Help, profile.KVType, cacheDir, profile.reviewerContextTokens())
-		if mixedReviewer {
-			args = append(args, "--fit", "off", "--flash-attn", "on")
-		}
 		p, err := server.StartWithTimeoutToEnv(args, port, 5*time.Minute, logWriter, logWriter, env)
 		if err == nil {
-			location := fmt.Sprintf("GPU %d", gpu)
-			if mixedReviewer {
-				location = device + " at " + mixedDevice.Display.Address
-			} else {
-				seatReviewerAtMeasurement(req, recordReviewerVRAM(cfg, p, profile))
-			}
-			fmt.Printf("[claude-code] Auto worker/reviewer ready on %s (PID %d, %s, ctx %dk)\n", location, p.Cmd.Process.Pid, profile.DisplayName, profile.reviewerContextTokens()/1024)
+			seatReviewerAtMeasurement(req, recordReviewerVRAM(cfg, p, profile))
+			fmt.Printf("[claude-code] Auto worker/reviewer ready on GPU %d (PID %d, %s, ctx %dk)\n", gpu, p.Cmd.Process.Pid, profile.DisplayName, profile.reviewerContextTokens()/1024)
 			return &claudeAutoRuntime{reviewer: p, reviewerLog: logCloser, reviewerPort: port, reviewerGPU: gpu, companion: profile}, nil
 		}
 		lastErr = err
@@ -552,15 +512,6 @@ func startClaudeAutoReviewer(req *launchRequest, cfg *config.Config, caps *detec
 	}
 	fmt.Printf("[claude-code] Auto worker/reviewer ready on CPU (PID %d, %s, ctx %dk)\n", p.Cmd.Process.Pid, profile.DisplayName, profile.reviewerContextTokens()/1024)
 	return &claudeAutoRuntime{reviewer: p, reviewerLog: logCloser, reviewerPort: port, reviewerGPU: -1, companion: profile}, nil
-}
-
-func hasReviewerSeat(companions []placement.CompanionPlacement, name string, gpu int) bool {
-	for _, seat := range companions {
-		if seat.Name == name && seat.GPU == gpu {
-			return true
-		}
-	}
-	return false
 }
 
 func claudeReviewerArgs(binary, modelPath string, port int, device, help string) []string {

@@ -85,9 +85,6 @@ type vendorSelection struct {
 	// replace the detected GPUs (vulkaninfo's, without a PCI address) instead
 	// of being appended after nvidia-smi's.
 	Replace bool
-	// Mixed is the mixed-vendor Vulkan mode's selection (mixed_select.go):
-	// NVIDIA and AMD cards in one launch, each found by its PCI address.
-	Mixed bool
 }
 
 type gpuSelector struct {
@@ -139,12 +136,10 @@ func parseGPUSelectors(raw string) ([]gpuSelector, error) {
 }
 
 // gpusFlagSyntaxError is parseLaunchArgs' --gpus check: today's for numeric
-// indexes; the selector syntax only for launch and dry-run with the opt-in or
-// the mixed-vendor mode of the request being parsed (mixed), whose process
-// switch is set only after parsing.
-func gpusFlagSyntaxError(raw string, mixed bool) error {
+// indexes; the selector syntax only for launch and dry-run with the opt-in.
+func gpusFlagSyntaxError(raw string) error {
 	_, err := parseGPUIndices(raw)
-	if err == nil || !gpuSelectorsAccepted || !(detect.ExperimentalAMD() || mixed) || !hasVendorSelector(raw) {
+	if err == nil || !gpuSelectorsAccepted || !detect.ExperimentalAMD() || !hasVendorSelector(raw) {
 		return err
 	}
 	_, err = parseGPUSelectors(raw)
@@ -192,11 +187,6 @@ func driverOrNone(driver string) string {
 // card, a card whose memory is unknown, and a separate Claude Code reviewer
 // (it seats on the NVIDIA cards by their indexes).
 func resolveGPUSelectors(req *launchRequest, caps *detect.Capabilities, displays func() []detect.PCIDisplay) (string, error) {
-	if req != nil && req.MixedVendorVulkan {
-		// The mixed-vendor Vulkan mode resolves every launch, numeric --gpus
-		// and the default card set included (mixed_select.go).
-		return resolveMixedSelectors(req, caps, displays)
-	}
 	if req == nil || !hasVendorSelector(req.GPUsFlag) {
 		return "", nil
 	}
@@ -477,8 +467,8 @@ type vendorListers struct {
 	ListVulkanFresh func(path, visible string) (string, error)
 	ListUnderEnv    func(path string, env []string) (string, error)
 	Environ         func() []string
-	// Mixed are the reads of a mixed-vendor selection (mixed_select.go).
-	Mixed mixedListers
+	// VulkanPCI are the reads that find cards by PCI address (vulkaninfo.go).
+	VulkanPCI vulkanPCIListers
 }
 
 // listVulkanOutputUnderFresh is listVulkanOutputUnder without the cache: its
@@ -541,9 +531,6 @@ func applyVendorSelection(req *launchRequest, be *backendInfo, caps *detect.Capa
 		return caps, "", nil
 	}
 	sel := req.vendorSelection
-	if sel.Mixed {
-		return applyMixedSelection(req, be, caps, in.Mixed)
-	}
 	if be == nil || be.IsIK || strings.EqualFold(be.Dialect, "ik_llama") || strings.EqualFold(be.Dialect, "metal") {
 		return nil, "", fmt.Errorf("--gpus %s: an AMD card needs a mainline llama.cpp Vulkan or HIP (ROCm) build; pass its llama-server with --server-bin", sel.Flag)
 	}
@@ -703,11 +690,11 @@ func vendorDeviceGPU(d vendorDevice) detect.GPU {
 // them.
 func selectOnVulkan(sel *vendorSelection, be *backendInfo, caps *detect.Capabilities, in vendorListers) error {
 	if len(sel.KeptFree) > 0 {
-		err := selectOnVulkanByPCI(sel, be, in.Mixed)
+		err := selectOnVulkanByPCI(sel, be, in.VulkanPCI)
 		if err == nil {
 			return nil
 		}
-		if keptAMDTwin(sel, in.Mixed.Displays) {
+		if keptAMDTwin(sel, in.VulkanPCI.Displays) {
 			return fmt.Errorf("Vulkan cannot tell them from a card RESERVED_GPUS keeps free, and they were not found by PCI address (%v); use a HIP (ROCm) build, or name the cards with --gpus", err)
 		}
 	}
@@ -765,7 +752,7 @@ func selectOnVulkan(sel *vendorSelection, be *backendInfo, caps *detect.Capabili
 }
 
 // selectOnVulkanByPCI is selectOnVulkan by the cards' PCI addresses.
-func selectOnVulkanByPCI(sel *vendorSelection, be *backendInfo, in mixedListers) error {
+func selectOnVulkanByPCI(sel *vendorSelection, be *backendInfo, in vulkanPCIListers) error {
 	addresses := make([]string, len(sel.Devices))
 	for k, d := range sel.Devices {
 		addresses[k] = d.Display.Address

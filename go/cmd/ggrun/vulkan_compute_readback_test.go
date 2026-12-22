@@ -15,7 +15,7 @@ import (
 	"github.com/raketenkater/ggrun/pkg/placement"
 )
 
-// Compute buffers a mixed-vendor Vulkan launch measured are recorded for the
+// Compute buffers a Vulkan launch on selected cards measured are recorded for the
 // cards its log rows name and priced by the next plan, which no longer charges
 // the cold estimate. A measurement is never read across device dialects.
 
@@ -63,10 +63,10 @@ func readbackCaps() *detect.Capabilities {
 	}
 }
 
-// readbackSelection is the mixed selection of readbackCaps, listed out of
+// readbackSelection is the selection of readbackCaps, listed out of
 // backend order as the selection keeps it.
 func readbackSelection() *vendorSelection {
-	return &vendorSelection{Mixed: true, Dialect: "vulkan", Devices: []vendorDevice{
+	return &vendorSelection{Dialect: "vulkan", Devices: []vendorDevice{
 		{Row: "Vulkan1", Host: 1, Name: "AMD Test MI50 (RADV TEST)", Display: detect.PCIDisplay{Address: synthAMD, Vendor: "amd"}},
 		{Row: "Vulkan0", Host: 0, Name: "NVIDIA Test GPU 24G", Display: detect.PCIDisplay{Address: synthNV0, Vendor: "nvidia"}},
 		{Row: "Vulkan2", Host: 2, Name: "AMD Test MI50 (RADV TEST)", Display: detect.PCIDisplay{Address: synthAMD2, Vendor: "amd"}},
@@ -92,12 +92,12 @@ func readbackLog(t *testing.T) string {
 	return string(data)
 }
 
-// readbackGate makes the launch the gated mixed-vendor path, so the
+// readbackGate puts the launch on the gated non-CUDA path, so the
 // post-launch recorder skips the hardware-keyed CUDA system probes.
 func readbackGate(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
-		t.Skip("the mixed-vendor gate is Linux only")
+		t.Skip("the gate is Linux only")
 	}
 	t.Setenv("GGRUN_EXPERIMENTAL_AMD", "1")
 	saved := hostPCIDisplays
@@ -137,13 +137,13 @@ func cudaReadbackBackend() *backendInfo {
 }
 
 // Vulkan log rows -> recorded measurement -> the next plan's packer charges
-// each card the measured buffer, with and without the mixed mode's VRAM
-// margin (the margin shrinks the totals the packer sees, never the key).
+// each card the measured buffer, with and without a VRAM margin
+// (the margin shrinks the totals the packer sees, never the key).
 func TestVulkanLaunchComputeBuffersReachNextPlan(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		mixed bool
-	}{{"no margin", false}, {"mixed-mode margin", true}} {
+		name     string
+		marginMB int
+	}{{"no margin", 0}, {"margin", 6144}} {
 		t.Run(tc.name, func(t *testing.T) {
 			readbackGate(t)
 			dir := t.TempDir()
@@ -151,12 +151,7 @@ func TestVulkanLaunchComputeBuffersReachNextPlan(t *testing.T) {
 			cfg.CacheDir = dir
 			model, caps, be := readbackModel(dir), readbackCaps(), vulkanReadbackBackend()
 			req := readbackRequest(t, model.Path, readbackSelection())
-			if tc.mixed {
-				applyMixedPolicy(req, func(string) {})
-				if req.VRAMHeadroomMB <= 0 {
-					t.Fatalf("premise: the mixed mode set no VRAM margin")
-				}
-			}
+			req.VRAMHeadroomMB = tc.marginMB
 			assertMeasuredComputeReachesPacker(t, req, cfg, model, be, caps, func(cold *placement.Strategy) {
 				got := recordMeasuredLaunchProbes(req, cfg, model, cold, be, caps, readbackLog(t), nil, 0)
 				for gpu, mb := range readbackMeasured {
@@ -203,9 +198,9 @@ func assertMeasuredComputeReachesPacker(t *testing.T, req *launchRequest, cfg *c
 // still unmeasured.
 func TestCardMeasuredWithoutLayersIsChargedAsOwner(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		mixed bool
-	}{{"no margin", false}, {"mixed-mode margin", true}} {
+		name     string
+		marginMB int
+	}{{"no margin", 0}, {"margin", 6144}} {
 		t.Run(tc.name, func(t *testing.T) {
 			readbackGate(t)
 			dir := t.TempDir()
@@ -213,9 +208,7 @@ func TestCardMeasuredWithoutLayersIsChargedAsOwner(t *testing.T) {
 			cfg.CacheDir = dir
 			model, caps, be := readbackModel(dir), readbackCaps(), vulkanReadbackBackend()
 			req := readbackRequest(t, model.Path, readbackSelection())
-			if tc.mixed {
-				applyMixedPolicy(req, func(string) {})
-			}
+			req.VRAMHeadroomMB = tc.marginMB
 			cold := readbackPlan(t, req, model, be, dir, caps)
 			measuredRun := *cold
 			measuredRun.TensorSplit = []float64{1, 0, 0}
@@ -322,25 +315,6 @@ func TestVulkanComputeRowsNeedProvenDeviceOrder(t *testing.T) {
 	}
 	if _, _, ok := launchRowViews(&launchRequest{vendorSelection: readbackSelection()}, cudaReadbackBackend(), log); ok {
 		t.Fatal("a CUDA-family launch took the mapped path")
-	}
-}
-
-// A launch placed by hand (the mixed mode's split flags) ran another split
-// than the plan its key prices, so its compute rows are not recorded.
-func TestHandPlacedMixedLaunchRecordsNoComputeRows(t *testing.T) {
-	readbackGate(t)
-	dir := t.TempDir()
-	cfg := config.Defaults()
-	cfg.CacheDir = dir
-	model, caps, be := readbackModel(dir), readbackCaps(), vulkanReadbackBackend()
-	req := readbackRequest(t, model.Path, readbackSelection())
-	req.mixedSplit = &mixedSplit{ts: []float64{1, 0, 0}}
-	cold := readbackPlan(t, req, model, be, dir, caps)
-	if got := recordMeasuredLaunchProbes(req, cfg, model, cold, be, caps, readbackLog(t), nil, 0); len(got) != 0 {
-		t.Fatalf("a hand-placed launch recorded compute rows %v", got)
-	}
-	if missing := readbackPlan(t, req, model, be, dir, caps).ResourceLedger.MissingComputeGPUs; len(missing) == 0 {
-		t.Fatal("the next plan read compute buffers a hand placement measured")
 	}
 }
 

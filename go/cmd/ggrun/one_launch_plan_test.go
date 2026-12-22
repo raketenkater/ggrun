@@ -179,12 +179,11 @@ func oneLaunchArgv(t *testing.T, host oneLaunchHost, model *placement.ModelProfi
 	var envPrefix string
 	req.ProfilePolicyIdentity = requestedLaunchPolicyIdentity(req, model)
 	in = launchOrderInputs(t, model.Basename, in, req, cfg, &envPrefix)
-	in.RepairArgv = launchPlanInputs(req, cfg, model, "", nil).RepairArgv
+	in.RepairArgv = launchPlanInputs(req, cfg, model, "").RepairArgv
 	if req.Host == config.Defaults().Host {
 		// The launch's own step; it probes the port, so not with a typed host.
 		in.Prepare = func(model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) error {
-			_, err := prepareLaunchDevices(req, cfg, oneLaunchAMDHost(cfg), model, be, caps)
-			return err
+			return prepareLaunchDevices(req, cfg, oneLaunchAMDHost(cfg), model, be, caps)
 		}
 	}
 	plan, planErr := planLaunch(req, in)
@@ -252,7 +251,7 @@ func oneLaunchFreePort(t *testing.T) int {
 // have launchOrderInputs take it, before adding it to the list.
 func TestLaunchPlanInputsDifferOnlyWhereNamed(t *testing.T) {
 	dry := reflect.ValueOf(dryRunPlanInputs(printPlanNote))
-	in := launchPlanInputs(&launchRequest{}, &config.Config{}, &placement.ModelProfile{}, "staged", nil)
+	in := launchPlanInputs(&launchRequest{}, &config.Config{}, &placement.ModelProfile{}, "staged")
 	launch := reflect.ValueOf(in)
 	var differ []string
 	for i := 0; i < dry.NumField(); i++ {
@@ -622,4 +621,13 @@ func TestDryRunWithTheCardSubsetPlanner(t *testing.T) {
 			t.Fatalf("refusal %+v, planner off %v", refusal, req.cardSubset.off)
 		}
 	})
+}
+
+func argValue(args []string, flag string) string {
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
 }

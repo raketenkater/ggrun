@@ -23,11 +23,8 @@ import (
 // and --cpu, before the selectors are resolved. It writes the selection and
 // the backend into req and returns the hardware view to plan on and the lines
 // to print. With a typed selection, or without RESERVED_GPUS, it reads and
-// changes nothing. The mixed-vendor mode has its own card list.
+// changes nothing.
 func selectDefaultGPUs(req *launchRequest, cfg *config.Config, caps *detect.Capabilities, read detect.CardReaders) (*detect.Capabilities, []string, error) {
-	if req.MixedVendorVulkan {
-		return caps, nil, nil
-	}
 	free, err := freeGPUs(cfg, req.GPUsFlag, req.CPUMode, caps, read)
 	if err != nil {
 		return nil, nil, err
@@ -113,8 +110,8 @@ func proveDefaultVulkan(req *launchRequest, be *backendInfo, caps *detect.Capabi
 	if !vulkanDeviceOrderApplies(be, caps) {
 		return "", nil
 	}
-	in.Mixed.Displays = in.Cards.Inventory
-	_, value, note, err := vulkanOrderByPCI(req, be, caps, in.Mixed)
+	in.VulkanPCI.Displays = in.Cards.Inventory
+	_, value, note, err := vulkanOrderByPCI(req, be, caps, in.VulkanPCI)
 	if err != nil && in.ListVulkanUnder != nil && !keptNVIDIATwin(req, caps, in.Cards.Inventory) {
 		listed, listErr := in.ListVulkan(be.Path)
 		if listErr != nil {
@@ -170,7 +167,7 @@ func keptAMDTwin(sel *vendorSelection, inventory func() []detect.PCIDisplay) boo
 // and unload on the other cards meanwhile. Without a selection it is every
 // card. Before planLaunch has settled --gpus, use launchGPUs.
 func ownCards(req *launchRequest, caps *detect.Capabilities) *detect.Capabilities {
-	if req == nil || caps == nil || req.MixedVendorVulkan {
+	if req == nil || caps == nil {
 		return caps
 	}
 	own := *caps
@@ -188,9 +185,6 @@ func onlyAMDCards(caps *detect.Capabilities) bool {
 // nvidia-smi, which these GPUs are compared with, does not know them. A value
 // planLaunch will refuse restricts nothing.
 func launchGPUs(req *launchRequest, cfg *config.Config, detected []detect.GPU, read detect.CardReaders) []detect.GPU {
-	if req.MixedVendorVulkan {
-		return detected
-	}
 	free, err := freeGPUs(cfg, req.GPUsFlag, req.CPUMode, &detect.Capabilities{GPUs: detected}, read)
 	switch {
 	case err != nil || !free.Changes():

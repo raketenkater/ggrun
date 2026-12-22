@@ -202,7 +202,7 @@ func TestAdmissionRowsMapRowsAndReadEachVendor(t *testing.T) {
 	// One byte past 26,000 MiB used: free rounds down to 6,767.
 	fakeAMDGPUSysfs(t, synthAMD, synthAMDT*testMiB, 26000*testMiB+1, "active")
 	caps := &detect.Capabilities{GPUs: []detect.GPU{admissionNVIDIA24(), admissionAMD32(1)}}
-	rows, err := buildAdmissionRows(vulkanTestBackend(), caps, synthInventory(true), false, nil)
+	rows, err := buildAdmissionRows(vulkanTestBackend(), caps, synthInventory(true), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestAdmissionRowsRefuseAnUnverifiedOrder(t *testing.T) {
 		{"GPU indexes not 0..n-1", &detect.Capabilities{GPUs: []detect.GPU{admissionAMD32(1)}}, amdLine, nil},
 	} {
 		fakeAdmissionListing(t, c.out, c.err)
-		_, err := buildAdmissionRows(vulkanTestBackend(), c.caps, synthInventory(true), false, nil)
+		_, err := buildAdmissionRows(vulkanTestBackend(), c.caps, synthInventory(true), false)
 		if err == nil || !strings.Contains(err.Error(), "could not be verified") || !strings.Contains(err.Error(), "--gpus") {
 			t.Errorf("%s: err %v", c.name, err)
 		}
@@ -272,7 +272,7 @@ func TestAdmissionRowsUnknownMemoryFailsClosed(t *testing.T) {
 
 	fakeAdmissionListing(t, heapAsFree, nil)
 	fakeAMDGPUSysfs(t, synthAMD, synthAMDT*testMiB, 10*testMiB, "suspended")
-	rows, err := buildAdmissionRows(vulkanTestBackend(), one, synthInventory(true), false, nil)
+	rows, err := buildAdmissionRows(vulkanTestBackend(), one, synthInventory(true), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestAdmissionRowsUnknownMemoryFailsClosed(t *testing.T) {
 	// Runtime PM disabled ("unsupported"): the card never suspends, so sysfs
 	// is read.
 	fakeAMDGPUSysfs(t, synthAMD, synthAMDT*testMiB, 10*testMiB, "unsupported")
-	if rows, err = buildAdmissionRows(vulkanTestBackend(), one, synthInventory(true), false, nil); err != nil {
+	if rows, err = buildAdmissionRows(vulkanTestBackend(), one, synthInventory(true), false); err != nil {
 		t.Fatal(err)
 	}
 	if err := rows.checkMemory(oracle); err != nil || rows.freeMB(one.GPUs[0]) != synthAMDT-10 {
@@ -293,14 +293,14 @@ func TestAdmissionRowsUnknownMemoryFailsClosed(t *testing.T) {
 
 	// Detected through vulkaninfo: no PCI address.
 	noPCI := &detect.Capabilities{GPUs: []detect.GPU{{Index: 0, Name: "AMD Test GPU 32G (RADV)", VRAMTotalMB: synthAMDT}}}
-	if rows, err = buildAdmissionRows(vulkanTestBackend(), noPCI, synthInventory(true), false, nil); err != nil {
+	if rows, err = buildAdmissionRows(vulkanTestBackend(), noPCI, synthInventory(true), false); err != nil {
 		t.Fatal(err)
 	}
 	if err := rows.checkMemory(oracle); err == nil || !strings.Contains(err.Error(), "no PCI address") {
 		t.Fatalf("no PCI and no budget: %v", err)
 	}
 	fakeAdmissionListing(t, amdListing(6000), nil)
-	if rows, err = buildAdmissionRows(vulkanTestBackend(), noPCI, synthInventory(true), false, nil); err != nil {
+	if rows, err = buildAdmissionRows(vulkanTestBackend(), noPCI, synthInventory(true), false); err != nil {
 		t.Fatal(err)
 	}
 	if err := rows.checkMemory(oracle); err != nil || rows.freeMB(noPCI.GPUs[0]) != 6000 {
@@ -312,7 +312,7 @@ func TestAdmissionRowsUnknownMemoryFailsClosed(t *testing.T) {
 	fakeAdmissionListing(t, "  Vulkan0: NVIDIA Test GPU 24G (24800 MiB, 1000 MiB free)\n  Vulkan1: AMD Test GPU 32G (RADV) (32768 MiB, 1000 MiB free)\n", nil)
 	fakeAMDGPUSysfs(t, synthAMD, synthAMDT*testMiB, 10*testMiB, "active")
 	two := &detect.Capabilities{GPUs: []detect.GPU{admissionNVIDIA24(), admissionAMD32(1)}}
-	if rows, err = buildAdmissionRows(vulkanTestBackend(), two, synthInventory(true), true, nil); err != nil {
+	if rows, err = buildAdmissionRows(vulkanTestBackend(), two, synthInventory(true), true); err != nil {
 		t.Fatal(err)
 	}
 	if nv, _ := rows.device("Vulkan0"); !nv.FreeOK || nv.FreeMB != 21576 {
@@ -329,7 +329,7 @@ func TestAdmissionRowsIdenticalCardsChargeTheSmallerFree(t *testing.T) {
 	fakeAdmissionListing(t, "  Vulkan0: NVIDIA Test GPU 24G (24800 MiB, 21000 MiB free)\n  Vulkan1: NVIDIA Test GPU 24G (24400 MiB, 9000 MiB free)\n", nil)
 	a, b := admissionNVIDIA24(), admissionNVIDIA24()
 	b.Index, b.PCIBusID, b.VRAMUsedMB, b.VRAMTotalMB = 1, "00000000:0B:00.0", 15000, 24176
-	rows, err := buildAdmissionRows(vulkanTestBackend(), &detect.Capabilities{GPUs: []detect.GPU{a, b}}, synthInventory(true), false, nil)
+	rows, err := buildAdmissionRows(vulkanTestBackend(), &detect.Capabilities{GPUs: []detect.GPU{a, b}}, synthInventory(true), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1047,126 +1047,107 @@ func TestGatedPreflightLeavesACUDADeviceSelectionAlone(t *testing.T) {
 	}
 }
 
-// The mixed-vendor mode charges each card the share of its headroom the
-// planner held back (detect.ApplyVRAMHeadroom: by card size) in place of the
-// unmeasured overhead when that is larger: a plan that leaves the overhead
-// free but not the share is refused like any other deficit, and the line
-// names the margin as what was charged. Outside the mode the charge and the
-// line are unchanged.
-func TestMixedModeAdmissionChargesThePlannersShare(t *testing.T) {
-	caps := &detect.Capabilities{GPUs: []detect.GPU{{Index: 0, VRAMTotalMB: 24000}, {Index: 1, VRAMTotalMB: 32000}}}
-	devs := []preflightDevice{{Name: "Vulkan0", ModelMB: 18000, ComputeMB: 500}, {Name: "Vulkan1", ModelMB: 17500}}
-	two := &vendorSelection{Mixed: true, Devices: []vendorDevice{{Row: "Vulkan0"}, {Row: "Vulkan1"}}}
-	admit := func(req *launchRequest) (int, int, string) {
-		rows := &admissionRows{prefix: "Vulkan", devices: []admissionDevice{
-			{Row: "Vulkan0", View: 0, FreeOK: true, FreeMB: 20000},
-			{Row: "Vulkan1", View: 1, FreeOK: true, FreeMB: 20000},
-		}, marginByGPU: mixedAdmissionMarginsMB(req, caps)}
-		// The margin is what the planner held back on each card.
-		planned := detect.ApplyVRAMHeadroom(caps, req.VRAMHeadroomMB)
-		for i, g := range caps.GPUs {
-			if req.MixedVendorVulkan && rows.marginByGPU[g.Index] != g.VRAMTotalMB-planned.GPUs[i].VRAMTotalMB {
-				t.Fatalf("GPU %d: margin %d, planner held back %d", g.Index, rows.marginByGPU[g.Index], g.VRAMTotalMB-planned.GPUs[i].VRAMTotalMB)
-			}
-		}
-		return preflightWorstDeficitRows(rows, devs, caps.GPUs, rows.overheadByGPU(t.TempDir(), caps.GPUs), nil)
-	}
-	// Not the mode (the experimental AMD path), even with a headroom given:
-	// 18500 + 1024 fits in 20000.
-	if dev, deficit, summary := admit(&launchRequest{VRAMHeadroomMB: 4096, vramHeadroomSet: true}); dev != -1 || deficit != 0 ||
-		!strings.Contains(summary, "Vulkan0 19524/20000 MiB") || !strings.Contains(summary, "overhead=1024") || strings.Contains(summary, "margin=") {
-		t.Fatalf("without the mode: dev %d deficit %d %s", dev, deficit, summary)
-	}
-	// The mode's default (2048 per card, 4096 in total): 1755 and 2340.
-	mode := &launchRequest{MixedVendorVulkan: true, vendorSelection: two}
-	applyMixedPolicy(mode, func(string) {})
-	if dev, deficit, summary := admit(mode); dev != 0 || deficit != 255 ||
-		!strings.Contains(summary, "Vulkan0 20255/20000 MiB") || !strings.Contains(summary, "margin=1755") ||
-		!strings.Contains(summary, "margin=2340") || strings.Contains(summary, "overhead=") {
-		t.Fatalf("mode default: dev %d deficit %d %s", dev, deficit, summary)
-	}
-	// An explicit --vram-headroom is split the same way; a share below the
-	// unmeasured overhead (and an explicit 0) charges the overhead.
+func TestTensorSplitRequested(t *testing.T) {
 	for _, c := range []struct {
-		totalMB, dev, deficit int
-		want                  []string
+		args []string
+		env  []string
+		want bool
 	}{
-		{6000, 0, 1071, []string{"margin=2571", "margin=3428"}},
-		{2000, -1, 0, []string{"overhead=1024", "margin=1142"}},
-		{0, -1, 0, []string{"Vulkan0 19524/20000 MiB (fit=18500 [model=18000 context=0 compute=500 unaccounted=0] overhead=1024 runtime=0)", "Vulkan1 18524/20000"}},
+		{[]string{"-sm", "tensor"}, nil, true},
+		{[]string{"--split-mode", "TENSOR"}, nil, true},
+		{[]string{"--split-mode=tensor"}, nil, true},
+		{[]string{"-sm=tensor"}, nil, true},
+		{[]string{"-sm", "layer"}, nil, false},
+		{nil, []string{"LLAMA_ARG_SPLIT_MODE=tensor"}, true},
+		{[]string{"-sm", "layer"}, []string{"LLAMA_ARG_SPLIT_MODE=tensor"}, false},
+		{[]string{"-ts", "1,1"}, []string{"LLAMA_ARG_SPLIT_MODE=row"}, false},
+		{[]string{"-sm"}, nil, false},
 	} {
-		req := &launchRequest{MixedVendorVulkan: true, vendorSelection: two, VRAMHeadroomMB: c.totalMB, vramHeadroomSet: true}
-		dev, deficit, summary := admit(req)
-		for _, w := range c.want {
-			if !strings.Contains(summary, w) {
-				t.Fatalf("--vram-headroom %d: no %q in %s", c.totalMB, w, summary)
-			}
+		if got := tensorSplitRequested(c.args, c.env); got != c.want {
+			t.Errorf("%v %v: %v, want %v", c.args, c.env, got, c.want)
 		}
-		if dev != c.dev || deficit != c.deficit {
-			t.Fatalf("--vram-headroom %d: dev %d deficit %d %s", c.totalMB, dev, deficit, summary)
-		}
-	}
-	// The CUDA path (no rows) never sees a margin.
-	var cuda *admissionRows
-	if cuda.chargesMargin(0) || mixedAdmissionMarginsMB(&launchRequest{VRAMHeadroomMB: 4096}, caps) != nil {
-		t.Fatal("a margin outside the mode")
 	}
 }
 
-// End to end through preflightPlacement: the same card and oracle rows fit
-// with the unmeasured overhead and are refused with the mode's margin.
-func TestMixedModePreflightRefusesBelowTheMargin(t *testing.T) {
-	be := gatedPreflightFixture(t, gatedListing, gatedOracleRows)
-	const free = 19000 // fit 17600: +1024 fits, +2048 does not
-	fakeAMDGPUSysfs(t, synthAMD, synthAMDT*testMiB, (synthAMDT-free)*testMiB, "active")
-	gatedHostFixture(t, synthInventory(true), true)
-	caps := &detect.Capabilities{GPUs: []detect.GPU{admissionAMD32(0)}}
-	model := &placement.ModelProfile{Path: filepath.Join(t.TempDir(), "m.gguf"), NumLayers: 65}
-	run := func(req *launchRequest) preflightOutcome {
-		return preflightPlacement(req, be, &configForPreflight{CacheDir: t.TempDir()}, caps, model, plainPlan(), []string{be.Path, "-m", model.Path})
+// Memory rows are named in the backend's dialect: Vulkan<n> by the
+// selection's row, never CUDA<host index>; CUDA builds keep CUDA<n>.
+func TestPlanDeviceLabels(t *testing.T) {
+	// Two AMD cards beside a detected NVIDIA card: host indexes 1 and 2, backend
+	// Vulkan0 and Vulkan1.
+	req := &launchRequest{GPUsFlag: "1,2", vendorSelection: &vendorSelection{Devices: []vendorDevice{{Host: 1, Row: "Vulkan0"}, {Host: 2, Row: "Vulkan1"}}}}
+	label := planDeviceLabeler(req, &backendInfo{Dialect: "vulkan"})
+	if label == nil || label(0) != "Vulkan0" || label(1) != "Vulkan1" {
+		t.Fatal("labels: want Vulkan0 and Vulkan1")
 	}
-	if out := run(&launchRequest{}); out.Err != nil || out.DoesNotFit {
-		t.Fatalf("without the mode: %+v", out)
+	strategy := &placement.Strategy{Residency: "gpu", ContextSize: 4096, Parallel: 1,
+		ResourceLedger: &placement.ResourceLedger{Devices: []placement.DeviceResourceLedger{{GPU: 0, Role: "split-owner"}, {GPU: 1, Role: "split-owner"}}}}
+	text := strings.Join(optimizationSummaryLinesFor("dry-run", strategy, true, label), "\n")
+	if !strings.Contains(text, "[dry-run] Vulkan0 split-owner") || !strings.Contains(text, "[dry-run] Vulkan1 split-owner") || strings.Contains(text, "CUDA") {
+		t.Fatalf("summary:\n%s", text)
 	}
-	mode := &launchRequest{MixedVendorVulkan: true,
-		vendorSelection: &vendorSelection{Mixed: true, Dialect: "vulkan", Devices: []vendorDevice{{Row: "Vulkan0", Display: detect.PCIDisplay{Address: synthAMD, Vendor: "amd"}}}}}
-	applyMixedPolicy(mode, func(string) {})
-	if out := run(mode); out.Err != nil || !out.DoesNotFit || out.Device != 0 || out.DeficitMB != 17600+mixedHeadroomPerCardMB-free {
-		t.Fatalf("mode: %+v", out)
+	if planDeviceLabeler(req, &backendInfo{Dialect: "llama"}) != nil {
+		t.Fatal("CUDA labels changed")
+	}
+	// Numeric --gpus on Vulkan without a selection: the visible index.
+	// The ledgers number devices as the backend sees them: with --gpus 1,3 on
+	// Vulkan the second card is Vulkan1, whatever its host index.
+	numeric := planDeviceLabeler(&launchRequest{GPUsFlag: "1,3"}, &backendInfo{Dialect: "vulkan"})
+	if numeric(0) != "Vulkan0" || numeric(1) != "Vulkan1" {
+		t.Fatalf("numeric labels %s %s", numeric(0), numeric(1))
+	}
+	if text := strings.Join(optimizationSummaryLines("dry-run", strategy, true), "\n"); !strings.Contains(text, "[dry-run] CUDA1 split-owner") {
+		t.Fatalf("CUDA summary changed:\n%s", text)
 	}
 }
 
-// End to end on two cards of different size with an explicit headroom: each
-// card is charged the planner's share, not an equal split. Equal shares
-// (3000 each) would admit Vulkan1 and refuse Vulkan0; the planner's split
-// (2571, 3428) does the opposite.
-func TestMixedModePreflightChargesTheShareOfEachCard(t *testing.T) {
-	const small = 24576
-	listing := strings.ReplaceAll("Available devices:\n"+
-		"  Vulkan0: AMD Test GPU 24G (RADV) (24576 MiB, 24576 MiB free)\n"+
-		"  Vulkan1: AMD Test GPU 32G (RADV) (32768 MiB, 32768 MiB free)\n", "\n", `\n`)
-	caps := &detect.Capabilities{GPUs: []detect.GPU{
-		{Index: 0, Name: "AMD Test GPU 24G (RADV)", VRAMTotalMB: small, PCIBusID: synthAMD},
-		admissionAMD32(1),
-	}}
-	caps.GPUs[1].PCIBusID = synthAMD2
-	fakeAMDGPUSysfsCards(t, map[string][3]string{
-		synthAMD:  {mib(small), mib(10), "active"},
-		synthAMD2: {mib(synthAMDT), mib(10), "active"},
+// The #248 path: amd:0,amd:1 beside one detected NVIDIA
+// card, so the AMD cards are host indexes 1 and 2 (overlapping the backend's
+// 0 and 1), GGML_VK_VISIBLE_DEVICES of their raw indexes, and a model that
+// uses one card and leaves the other unused. The dry-run rows name the cards
+// Vulkan0 and Vulkan1, once each, as the backend numbers them.
+func TestPlanLaunchTwoAMDCardsRowLabels(t *testing.T) {
+	launchOrderTestEnv(t)
+	c := launchOrderCase{goldenPlanCase: goldenPlanCase{name: "amd2/labels", hw: "mixed3", model: "dense-small"}}
+	launchOrderRunCase(t, c, func(t *testing.T) {
+		selectorsOn(t)
+		root := fakeMI50Sysfs(t, 2, true, 0, 0)
+		loader := mi50Loader(2, true)
+		req, m := planLaunchFixture(t, c.hw, c.model, "--gpus", "amd:0,amd:1")
+		host, err := planLaunchSilentInventory(req.InventoryPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.InventoryPath = ""
+		host.GPUs = synthTwoNVIDIA().GPUs[:1]
+		be := goldenPlanBackend(t, "")
+		be.Dialect = "vulkan"
+		in := goldenPlanInputs(t, c.name, m, be, nil)
+		in.Detect = func() (*detect.Capabilities, error) { return host, nil }
+		in.HostDisplays = sysfsDisplays(t, root, nil)
+		in.ListVulkan = func(string) ([]listedDevice, error) { return loader.defaultListing(), nil }
+		in.ListVulkanUnder = func(_, visible string) (string, error) { return loader.output(visible, true), nil }
+		planLaunchCollect(&in)
+		plan, planErr := planLaunch(req, in)
+		if planErr != nil || plan == nil || plan.Refusal != nil {
+			t.Fatalf("plan failed: %+v", planErr)
+		}
+		if req.GPUsFlag != "1,2" || !strings.HasPrefix(plan.EnvPrefix, "GGML_VK_VISIBLE_DEVICES=") {
+			t.Fatalf("not the #248 selection: gpus %s env %s", req.GPUsFlag, plan.EnvPrefix)
+		}
+		ledger := plan.Strategy.ResourceLedger
+		if ledger == nil || len(ledger.Devices) != 2 {
+			t.Fatalf("want two ledger rows, got %+v", ledger)
+		}
+		roles := map[string]bool{}
+		for _, d := range ledger.Devices {
+			roles[d.Role] = true
+		}
+		if !roles["unused"] {
+			t.Fatalf("want one card unused, roles %v", roles)
+		}
+		text := strings.Join(optimizationSummaryLinesFor("dry-run", plan.Strategy, true, planDeviceLabeler(req, plan.Backend)), "\n")
+		if strings.Count(text, "] Vulkan0 ") != 1 || strings.Count(text, "] Vulkan1 ") != 1 || strings.Contains(text, "CUDA") {
+			t.Fatalf("rows must name Vulkan0 and Vulkan1 once each:\n%s", text)
+		}
 	})
-	const oracle = `Vulkan0 21900 0 0\nVulkan1 29500 0 0\n`
-	plain, _ := twoAMDPreflightReq(t, &launchRequest{}, true, listing, oracle, oracle, caps, plainPlan())
-	if plain.Err != nil || plain.DoesNotFit {
-		t.Fatalf("without the mode: %+v", plain)
-	}
-	devices := []vendorDevice{
-		{Row: "Vulkan0", Display: detect.PCIDisplay{Address: synthAMD, Vendor: "amd"}},
-		{Row: "Vulkan1", Display: detect.PCIDisplay{Address: synthAMD2, Vendor: "amd"}},
-	}
-	mode := &launchRequest{MixedVendorVulkan: true, VRAMHeadroomMB: 6000, vramHeadroomSet: true,
-		vendorSelection: &vendorSelection{Mixed: true, Dialect: "vulkan", Devices: devices}}
-	out, _ := twoAMDPreflightReq(t, mode, true, listing, oracle, oracle, caps, plainPlan())
-	if want := 29500 + 6000*synthAMDT/(small+synthAMDT) - (synthAMDT - 10); out.Err != nil || !out.DoesNotFit || out.Device != 1 || out.DeficitMB != want {
-		t.Fatalf("mode: %+v, want a %d MiB deficit on GPU 1", out, want)
-	}
 }

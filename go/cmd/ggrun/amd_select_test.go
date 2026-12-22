@@ -644,7 +644,7 @@ func TestAdmissionRowsMapROCmRows(t *testing.T) {
 	if got := admissionRowPrefix(rocmBe); got != "ROCm" {
 		t.Fatalf("prefix %q", got)
 	}
-	rows, err := buildAdmissionRows(rocmBe, caps, inv, false, nil)
+	rows, err := buildAdmissionRows(rocmBe, caps, inv, false)
 	if err != nil {
 		t.Fatal(err)
 	}

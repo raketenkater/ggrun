@@ -222,15 +222,6 @@ type admissionRows struct {
 	// attempt selects (useSelected): they stay in the map (order check,
 	// indistinguishable cards) but are never charged or admitted against.
 	unused map[string]bool
-	// marginByGPU is the mixed-vendor mode's VRAM margin per view GPU
-	// (mixedAdmissionMarginsMB); nil outside the mode.
-	marginByGPU map[int]int
-}
-
-// chargesMargin reports whether view GPU idx is charged the mode's margin
-// instead of the unmeasured overhead.
-func (r *admissionRows) chargesMargin(idx int) bool {
-	return r != nil && r.marginByGPU[idx] > placement.UnmeasuredCUDAOverheadMB
 }
 
 // mapped finds a device of the map, selected by the argv or not.
@@ -371,15 +362,14 @@ func (r *admissionRows) freeMB(g detect.GPU) int {
 // overheadByGPU is the per-device runtime overhead reserve. A measured CUDA
 // overhead is not evidence for another backend on the same card (the system
 // cache is keyed by hardware only), so a gated device keeps the unmeasured
-// reserve, raised to the mixed-vendor mode's per-card margin when that is
-// larger.
+// reserve.
 func (r *admissionRows) overheadByGPU(cacheDir string, gpus []detect.GPU) map[int]int {
 	if r == nil {
 		return placement.PlanningCUDAOverheadByGPU(cacheDir, gpus)
 	}
 	out := map[int]int{}
 	for _, g := range gpus {
-		out[g.Index] = max(placement.UnmeasuredCUDAOverheadMB, r.marginByGPU[g.Index])
+		out[g.Index] = placement.UnmeasuredCUDAOverheadMB
 	}
 	return out
 }
@@ -601,20 +591,15 @@ func amdgpuVRAMFree(pci string) (freeMB, totalMB int, reason string, ok bool) {
 // baselineServing marks a calibration prescreen while the baseline still
 // holds its memory: the live listing and sysfs figures would count it, so
 // they are not used and a device without another reading is unknown.
-//
-// ownServerMB is what our own running server holds per card (PCI address),
-// added back to the live listing and sysfs readings: the dry run plans with
-// that memory counted as free, and its check must price the same view. Nil
-// for a launch.
-func buildAdmissionRows(be *backendInfo, caps *detect.Capabilities, inventory []detect.PCIDisplay, baselineServing bool, ownServerMB map[string]int) (*admissionRows, error) {
-	rows, err := buildAdmissionRowsChecked(be, caps, inventory, baselineServing, ownServerMB)
+func buildAdmissionRows(be *backendInfo, caps *detect.Capabilities, inventory []detect.PCIDisplay, baselineServing bool) (*admissionRows, error) {
+	rows, err := buildAdmissionRowsChecked(be, caps, inventory, baselineServing)
 	if err != nil {
 		return nil, fmt.Errorf("%v; select the launch's devices with --gpus, or unset GGRUN_EXPERIMENTAL_AMD for the unchecked path", err)
 	}
 	return rows, nil
 }
 
-func buildAdmissionRowsChecked(be *backendInfo, caps *detect.Capabilities, inventory []detect.PCIDisplay, baselineServing bool, ownServerMB map[string]int) (*admissionRows, error) {
+func buildAdmissionRowsChecked(be *backendInfo, caps *detect.Capabilities, inventory []detect.PCIDisplay, baselineServing bool) (*admissionRows, error) {
 	prefix := admissionRowPrefix(be)
 	gpus := append([]detect.GPU(nil), caps.GPUs...)
 	sort.Slice(gpus, func(i, j int) bool { return gpus[i].Index < gpus[j].Index })
@@ -651,17 +636,6 @@ func buildAdmissionRowsChecked(be *backendInfo, caps *detect.Capabilities, inven
 			d.Sources = append(d.Sources, fmt.Sprintf("%s=%d", source, mb))
 			readings = append(readings, mb)
 		}
-		// A live reading with our own server's memory counted as free.
-		liveReading := func(source string, mb int) {
-			held := ownServerMB[d.PCI]
-			if held <= 0 {
-				reading(source, mb)
-				return
-			}
-			credited := min(mb+held, g.VRAMTotalMB)
-			d.Sources = append(d.Sources, fmt.Sprintf("%s=%d+own-server %d", source, mb, held))
-			readings = append(readings, credited)
-		}
 		if d.Vendor == "nvidia" {
 			reading("nvml", g.VRAMFreeMB())
 		}
@@ -669,7 +643,7 @@ func buildAdmissionRowsChecked(be *backendInfo, caps *detect.Capabilities, inven
 			d.Reasons = append(d.Reasons, "the live listing and sysfs figures would count the serving baseline")
 		} else {
 			if l.FreeMB < l.TotalMB {
-				liveReading("listing", l.FreeMB)
+				reading("listing", l.FreeMB)
 			} else {
 				d.Reasons = append(d.Reasons, "the backend listing reports the whole heap as free (no memory budget)")
 			}
@@ -681,7 +655,7 @@ func buildAdmissionRowsChecked(be *backendInfo, caps *detect.Capabilities, inven
 				case !admissionTotalMatches(total, g.VRAMTotalMB):
 					d.Reasons = append(d.Reasons, fmt.Sprintf("sysfs total %d MiB does not match the card's %d MiB", total, g.VRAMTotalMB))
 				default:
-					liveReading("sysfs", free)
+					reading("sysfs", free)
 				}
 			}
 		}

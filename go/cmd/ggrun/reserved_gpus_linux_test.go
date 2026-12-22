@@ -44,7 +44,7 @@ type reservedHost struct {
 // is off, RESERVED_GPUS names reservedUUID and AMD_LLAMA_SERVER an engine.
 func newReservedHost(t *testing.T, uuids map[string]string) *reservedHost {
 	t.Helper()
-	goldenPlanUnsetenv(t, "GGRUN_EXPERIMENTAL_AMD", detect.MixedVendorEnv)
+	goldenPlanUnsetenv(t, "GGRUN_EXPERIMENTAL_AMD")
 	undo := detect.EnableAMD() // so that the test's end restores the switch
 	undo()
 	t.Cleanup(undo)
@@ -562,7 +562,7 @@ func TestReservedGPUsAreNotOpenedThroughVulkan(t *testing.T) {
 		// A typed selection keeps the name match and asks for no address.
 		{name: "typed", uuids: both, reserved: reservedUUID, loader: []string{synthNV1, synthNV0}, args: []string{"--gpus", "1"}, opens: []string{synthNV0},
 			change: func(t *testing.T, _ *vulkanCards, in *planInputs) {
-				in.Mixed.VulkanInfo = func() (string, error) { t.Error("ran vulkaninfo"); return "", nil }
+				in.VulkanPCI.VulkanInfo = func() (string, error) { t.Error("ran vulkaninfo"); return "", nil }
 			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -574,10 +574,10 @@ func TestReservedGPUsAreNotOpenedThroughVulkan(t *testing.T) {
 			loader := newVulkanCards(h, c.loader...)
 			var hidden []string // what the build's own listing was told to hide
 			got := h.plan(t, func(_ *launchRequest, in *planInputs) {
-				in.Mixed = mixedListers{VulkanInfo: loader.summary, NvidiaUUIDs: detect.NVIDIAUUIDs,
+				in.VulkanPCI = vulkanPCIListers{VulkanInfo: loader.summary, NvidiaUUIDs: detect.NVIDIAUUIDs,
 					ListVulkanUnder: func(_, visible string) (string, error) { return loader.output(visible, true), nil }}
 				in.ListVulkan = func(string) ([]listedDevice, error) { return loader.defaultListing(), nil }
-				in.ListVulkanUnder = in.Mixed.ListVulkanUnder
+				in.ListVulkanUnder = in.VulkanPCI.ListVulkanUnder
 				in.ListUnderEnv = func(_ string, env []string) (string, error) {
 					hidden = env
 					return loader.output("", false) + c.alsoHas, nil
@@ -622,7 +622,7 @@ func TestReservedGPUsAreNotOpenedThroughVulkan(t *testing.T) {
 			// The launch's steps before a start, as in prepareLaunchDevices.
 			applyGPUVisibility(got.Req, backendDialect(got.Backend))
 			if len(c.args) == 0 {
-				if !applyVulkanPCIOrder(got.Req, got.Backend, got.Caps, mixedListers{}) {
+				if !applyVulkanPCIOrder(got.Req, got.Backend, got.Caps, vulkanPCIListers{}) {
 					applyVulkanDeviceOrder(got.Req, got.Backend, got.Caps)
 				}
 				if exported := vulkanVisibleDevicesKey + "=" + os.Getenv(vulkanVisibleDevicesKey); exported != got.EnvPrefix {
@@ -766,10 +766,10 @@ func TestReservedGPUsWithTheCardSubsetPlanner(t *testing.T) {
 			loader := newVulkanCards(h, "", amd[5], synthNV0, amd[1], amd[0], amd[2], amd[4], amd[3])
 			listing := func(_ *launchRequest, in *planInputs) {
 				if c.vulkan {
-					in.Mixed = mixedListers{VulkanInfo: loader.summary, NvidiaUUIDs: detect.NVIDIAUUIDs,
+					in.VulkanPCI = vulkanPCIListers{VulkanInfo: loader.summary, NvidiaUUIDs: detect.NVIDIAUUIDs,
 						ListVulkanUnder: func(_, visible string) (string, error) { return loader.output(visible, true), nil }}
 					in.ListVulkan = func(string) ([]listedDevice, error) { return loader.defaultListing(), nil }
-					in.ListVulkanUnder = in.Mixed.ListVulkanUnder
+					in.ListVulkanUnder = in.VulkanPCI.ListVulkanUnder
 					in.ListUnderEnv = func(string, []string) (string, error) { return loader.output("", false), nil }
 				}
 			}
@@ -922,8 +922,7 @@ func TestReservedGPUsDefaultNeedsTheTemperatureStop(t *testing.T) {
 				t.Fatal(err)
 			}
 			in.Prepare = func(model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) error {
-				_, err := prepareLaunchDevices(req, cfg, oneLaunchAMDHost(cfg), model, be, caps)
-				return err
+				return prepareLaunchDevices(req, cfg, oneLaunchAMDHost(cfg), model, be, caps)
 			}
 		}, "--port", port)
 	}
@@ -1294,7 +1293,7 @@ esac
 	}
 	dryReads, _ := os.ReadFile(reads)
 	_ = os.Remove(reads)
-	launch, err := launchPlanInputs(req, &config.Config{}, &placement.ModelProfile{}, "", nil).Detect()
+	launch, err := launchPlanInputs(req, &config.Config{}, &placement.ModelProfile{}, "").Detect()
 	if err != nil {
 		t.Fatal(err)
 	}

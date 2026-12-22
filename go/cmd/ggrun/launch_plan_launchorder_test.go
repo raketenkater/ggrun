@@ -290,7 +290,7 @@ func launchOrderInputs(t *testing.T, name string, dry planInputs, req *launchReq
 	t.Helper()
 	// Every read of the host stays the replay's fake: a launch that starts on
 	// this host's sysfs could change a real card's power profile.
-	in, real := dry, launchPlanInputs(req, cfg, nil, "", nil)
+	in, real := dry, launchPlanInputs(req, cfg, nil, "")
 	in.Policy, in.Config, in.Staged, in.Escalate = real.Policy, real.Config, real.Staged, real.Escalate
 	if req.InventoryPath != "" {
 		in.Detect = func() (*detect.Capabilities, error) { return dry.Inventory(req.InventoryPath) }

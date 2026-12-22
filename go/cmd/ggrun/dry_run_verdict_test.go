@@ -13,7 +13,7 @@ import (
 func vulkanLabel(gpu int) string { return "Vulkan" + string(rune('0'+gpu)) }
 
 // verdictStrategy is a three-card plan whose known parts fit and whose compute
-// buffers are unmeasured on every card, shaped like a mixed-mode Vulkan plan.
+// buffers are unmeasured on every card, shaped like a Vulkan plan over cards of two vendors.
 func verdictStrategy() *placement.Strategy {
 	return &placement.Strategy{
 		Residency: placement.ResidencyTight, ContextSize: 262144, BatchSize: 2048, UBatchSize: 2048, Parallel: 1,
@@ -45,7 +45,7 @@ func TestDryRunCountLineNamesCandidatesThatNeedAdmission(t *testing.T) {
 // D16: the dry run states its verdict, and the verdict says what decides.
 func TestDryRunVerdictLine(t *testing.T) {
 	s := verdictStrategy()
-	got := dryRunVerdictLine(s, vulkanLabel, false)
+	got := dryRunVerdictLine(s, vulkanLabel)
 	for _, want := range []string{"not refused by the plan", "compute buffers unmeasured on Vulkan0, Vulkan1, Vulkan2",
 		"memory admission decides at launch", "Vulkan2", "3084 MiB"} {
 		if !strings.Contains(got, want) {
@@ -55,12 +55,12 @@ func TestDryRunVerdictLine(t *testing.T) {
 
 	// A fully priced plan that fits names its tightest device.
 	s.ResourceLedger.NeedsAdmission, s.ResourceLedger.Fits, s.ResourceLedger.MissingComputeGPUs = false, true, nil
-	got = dryRunVerdictLine(s, vulkanLabel, false)
+	got = dryRunVerdictLine(s, vulkanLabel)
 	if !strings.Contains(got, "fits on the estimate") || !strings.Contains(got, "tightest Vulkan2") || !strings.Contains(got, "3084 MiB") {
 		t.Fatalf("fit verdict: %q", got)
 	}
 	s.ResourceLedger.Exact = true
-	if got = dryRunVerdictLine(s, vulkanLabel, false); !strings.Contains(got, "fits on measured allocations") {
+	if got = dryRunVerdictLine(s, vulkanLabel); !strings.Contains(got, "fits on measured allocations") {
 		t.Fatalf("exact fit verdict: %q", got)
 	}
 
@@ -69,27 +69,21 @@ func TestDryRunVerdictLine(t *testing.T) {
 	s.ResourceLedger.Exact, s.ResourceLedger.Fits = false, false
 	s.ResourceLedger.Devices[1] = placement.DeviceResourceLedger{GPU: 1, Role: "experts", FreeMB: 30694, ModelMB: 31906, GraphMB: 1024,
 		RequiredMB: 32930, SlackMB: -2236, Active: true}
-	got = dryRunVerdictLine(s, vulkanLabel, false)
+	got = dryRunVerdictLine(s, vulkanLabel)
 	for _, want := range []string{"not refused by the plan", "Vulkan1", "2236 MiB short", "free 30694", "need 32930", "re-plan"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("short-estimate verdict %q lacks %q", got, want)
 		}
 	}
 
-	// With a --mixed-* split override the rows are the planner's split, not
-	// the argv's, so no device is named from them.
-	got = dryRunVerdictLine(verdictStrategy(), vulkanLabel, true)
-	if !strings.Contains(got, "planner's own split") || strings.Contains(got, "Vulkan2") {
-		t.Fatalf("override verdict: %q", got)
-	}
 	// A card the plan leaves unused is never the tightest.
 	idle := verdictStrategy()
 	idle.ResourceLedger.Devices = append(idle.ResourceLedger.Devices,
 		placement.DeviceResourceLedger{GPU: 3, Role: "unused", FreeMB: 1100, GraphMB: 1024, SlackMB: 76, Active: true})
-	if got = dryRunVerdictLine(idle, vulkanLabel, false); strings.Contains(got, "Vulkan3") {
+	if got = dryRunVerdictLine(idle, vulkanLabel); strings.Contains(got, "Vulkan3") {
 		t.Fatalf("an unused card was named: %q", got)
 	}
-	if dryRunVerdictLine(&placement.Strategy{}, vulkanLabel, false) != "" {
+	if dryRunVerdictLine(&placement.Strategy{}, vulkanLabel) != "" {
 		t.Fatal("a plan without a ledger has no verdict")
 	}
 }
@@ -111,7 +105,7 @@ func TestDryRunShortEstimateIsNotARefusal(t *testing.T) {
 	if refusal := planFitRefusal(s); refusal != nil {
 		t.Fatalf("a short estimate on a MoE plan refused the dry run: %s", refusal.Message)
 	}
-	if got := dryRunVerdictLine(s, vulkanLabel, false); !strings.Contains(got, "Vulkan1 2236 MiB short") || !strings.Contains(got, "re-plan") {
+	if got := dryRunVerdictLine(s, vulkanLabel); !strings.Contains(got, "Vulkan1 2236 MiB short") || !strings.Contains(got, "re-plan") {
 		t.Fatalf("verdict %q", got)
 	}
 	// The documented estimate refusal stays: a dense CPU-offload plan whose
@@ -169,7 +163,6 @@ func TestDryRunRefusesWhatGatedAdmissionRefusesBeforeTheOracle(t *testing.T) {
 		var planErr *planError
 		launchOrderRunCase(t, c, func(t *testing.T) {
 			selectorsOn(t)
-			t.Setenv(detect.MixedVendorEnv, "")
 			t.Setenv("LLAMA_ARG_SPLIT_MODE", env)
 			root := fakeMI50Sysfs(t, 2, true, 0, 0)
 			loader := mi50Loader(2, true)

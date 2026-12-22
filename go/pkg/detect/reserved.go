@@ -18,7 +18,7 @@ import (
 // same when the card moves to another slot, or whatever sits at a PCI address.
 type ReservedGPU struct {
 	Text    string // as written
-	UUID    string // normalized (uuidKey); empty for a pci: entry
+	UUID    string // normalized (UUIDKey); empty for a pci: entry
 	Address string // canonical; empty for a UUID entry
 }
 
@@ -34,7 +34,7 @@ func ParseReservedGPUs(raw string) ([]ReservedGPU, error) {
 		}
 		r := ReservedGPU{Text: token}
 		if gpuUUID.MatchString(token) {
-			r.UUID = uuidKey(token)
+			r.UUID = UUIDKey(token)
 		} else if len(token) > 4 && strings.EqualFold(token[:4], "pci:") {
 			r.Address, _ = CanonicalPCIAddress(token[4:])
 		}
@@ -46,8 +46,8 @@ func ParseReservedGPUs(raw string) ([]ReservedGPU, error) {
 	return out, nil
 }
 
-// uuidKey is a UUID in lower case without "GPU-" and dashes.
-func uuidKey(s string) string {
+// UUIDKey is a UUID in lower case without "GPU-" and dashes.
+func UUIDKey(s string) string {
 	s = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), "gpu-")
 	return strings.ReplaceAll(s, "-", "")
 }
@@ -62,8 +62,8 @@ func NVIDIAUUIDs() (map[string]string, error) {
 	m := map[string]string{}
 	for _, line := range strings.Split(string(out), "\n") {
 		bus, uuid, ok := strings.Cut(line, ",")
-		if address, valid := CanonicalPCIAddress(bus); ok && valid && uuidKey(uuid) != "" {
-			m[uuidKey(uuid)] = address
+		if address, valid := CanonicalPCIAddress(bus); ok && valid && UUIDKey(uuid) != "" {
+			m[UUIDKey(uuid)] = address
 		}
 	}
 	return m, nil

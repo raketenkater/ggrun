@@ -97,8 +97,8 @@ func powerShellArg(a string) string {
 }
 
 // replannedPlacementLine is the placement a re-planned argv loads, read from
-// the argv itself so it always matches the command printed after it (a
-// --mixed-* override included). Values the argv does not set are left out.
+// the argv itself so it always matches the command printed after it. Values the
+// argv does not set are left out.
 func replannedPlacementLine(args []string) string {
 	values := effectiveMemoryArgValues(args)
 	var parts []string

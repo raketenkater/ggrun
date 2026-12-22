@@ -16,7 +16,7 @@ import (
 // whole-layer plan without overrides: one entry per block (block tensors,
 // router, shared and routed experts; NextN blocks only under MTP decoding)
 // and a last entry for the output slot (the head and the remaining global
-// tensors). Token embeddings stay on the host. It mirrors ArgvMemoryLayout.
+// tensors). Token embeddings stay on the host.
 func residentSlotBytes(model *ModelProfile, shape kvCacheShape) []int64 {
 	n := model.NumLayers
 	out := make([]int64, n+1)

@@ -12,6 +12,8 @@ import (
 	"github.com/raketenkater/ggrun/pkg/detect"
 )
 
+const argvMiB = int64(1 << 20)
+
 // subsetTestModel is an MoE of layers blocks with expertMB of routed experts
 // each, a small backbone and 13 KiB of q8_0 KV per token.
 func subsetTestModel(layers int, expertMB int64) *ModelProfile {

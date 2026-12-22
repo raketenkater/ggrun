@@ -785,7 +785,7 @@ func TestDryRunSaysThatALaunchWaitsForMemory(t *testing.T) {
 
 		// The memory admission's own containment check, on a CPU plan: nothing to
 		// re-plan.
-		plan, _ := dryRunPreflightPlan(t, gatedOracleRows, 10, 0)
+		plan, _ := dryRunPreflightPlan(t, gatedOracleRows, 10)
 		plan.Req.RamBudgetMB, plan.Req.CgroupHeadroomMB = 1000, 500
 		plan.Strategy.Type, plan.Strategy.PlannedHostFootprintMB = placement.CPUOnly, 5000
 		plan.Caps.GPUs, plan.Caps.RAM = nil, detect.RAMInfo{TotalMB: 16384, FreeMB: 16384}

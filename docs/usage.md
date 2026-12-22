@@ -120,8 +120,8 @@ While `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` d
 is installed at all when `RESERVED_GPUS` is set, a numeric `--gpus` is refused: the
 numbers are `nvidia-smi`'s, and could name an AMD card then.
 
-**Temperature stop.** A launch on selected AMD cards (`amd:`, `pci:`, the mixed-vendor
-mode) always runs with one. Each card stops at its own critical junction and memory
+**Temperature stop.** A launch on selected AMD cards (`amd:`, `pci:`) always
+runs with one. Each card stops at its own critical junction and memory
 temperature as amdgpu reports them (`temp2_crit` and `temp3_crit` in the card's hwmon
 directory). ggrun reads the cards before every backend start, and a second ggrun process
 (`ggrun __amd-watchdog`) reads them once a second while the backend runs. When a card

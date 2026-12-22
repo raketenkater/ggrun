@@ -9,10 +9,10 @@ import (
 	"github.com/raketenkater/ggrun/pkg/devicelist"
 )
 
-// Numeric --gpus on a Vulkan backend, with GGRUN_EXPERIMENTAL_AMD=1 (or the
-// mixed-vendor mode): the detected GPUs the indexes name are found among the
-// Vulkan loader's raw devices by their PCI address (vulkanRawByPCI), not by
-// name and total, and GGML_VK_VISIBLE_DEVICES is set to those raw indexes.
+// Numeric --gpus on a Vulkan backend, with GGRUN_EXPERIMENTAL_AMD=1: the
+// detected GPUs the indexes name are found among the Vulkan loader's raw
+// devices by their PCI address (vulkanRawByPCI), not by name and total, and
+// GGML_VK_VISIBLE_DEVICES is set to those raw indexes.
 // Without the opt-in nothing here runs.
 
 // vulkanPCIOrderApplies reports a launch this selection is for: the opt-in,
@@ -32,7 +32,7 @@ func vulkanPCIOrderApplies(req *launchRequest, be *backendInfo, caps *detect.Cap
 // checked against the backend's listing under it (count, order, names and
 // totals). An error means it could not prove that; the caller keeps the
 // name-and-total match.
-func vulkanOrderByPCI(req *launchRequest, be *backendInfo, caps *detect.Capabilities, in mixedListers) (key, value, note string, err error) {
+func vulkanOrderByPCI(req *launchRequest, be *backendInfo, caps *detect.Capabilities, in vulkanPCIListers) (key, value, note string, err error) {
 	indices, err := parseGPUIndices(req.GPUsFlag)
 	if err != nil {
 		return "", "", "", err
@@ -121,7 +121,7 @@ func listBackendDevices(path string) (string, error) {
 // applyVulkanPCIOrder is the launch's step: it exports the PCI selection and
 // reports whether it did; on failure it says why and the caller keeps the
 // name-and-total match.
-func applyVulkanPCIOrder(req *launchRequest, be *backendInfo, caps *detect.Capabilities, in mixedListers) bool {
+func applyVulkanPCIOrder(req *launchRequest, be *backendInfo, caps *detect.Capabilities, in vulkanPCIListers) bool {
 	if !vulkanPCIOrderApplies(req, be, caps) {
 		return false
 	}

@@ -57,7 +57,7 @@ func TestReserveGPUs(t *testing.T) {
 	nv0, nv1 := resCard("nvidia", resNV0, "nvidia"), resCard("nvidia", resNV1, "nvidia")
 	amd0, amd1 := resCard("amd", resAMD0, "amdgpu"), resCard("amd", resAMD1, "amdgpu")
 	bmc := resCard("ast", "0000:01:00.0", "ast")
-	two := map[string]string{uuidKey(resUUID0): resNV0, uuidKey(resUUID1): resNV1}
+	two := map[string]string{UUIDKey(resUUID0): resNV0, UUIDKey(resUUID1): resNV1}
 	for _, c := range []struct {
 		name      string
 		value     string
@@ -74,7 +74,7 @@ func TestReserveGPUs(t *testing.T) {
 		{name: "the only NVIDIA card", value: resUUID0, nvidia: []string{resNV0}, inventory: []PCIDisplay{bmc, nv0, amd0, amd1},
 			uuids: two, amd: []string{resAMD0, resAMD1}, reserved: []string{resNV0}},
 		{name: "the same card in another slot", value: resUUID0, nvidia: []string{resNV1}, inventory: []PCIDisplay{nv1, amd0},
-			uuids: map[string]string{uuidKey(resUUID0): resNV1}, amd: []string{resAMD0}, reserved: []string{resNV1}},
+			uuids: map[string]string{UUIDKey(resUUID0): resNV1}, amd: []string{resAMD0}, reserved: []string{resNV1}},
 		{name: "by address", value: "pci:" + resNV0, nvidia: []string{resNV0}, inventory: []PCIDisplay{nv0, amd0},
 			amd: []string{resAMD0}, reserved: []string{resNV0}},
 		{name: "an AMD card too", value: resUUID0 + ",pci:" + resAMD0, nvidia: []string{resNV0}, inventory: []PCIDisplay{nv0, amd0, amd1},
@@ -99,9 +99,9 @@ func TestReserveGPUs(t *testing.T) {
 		{name: "UUIDs cannot be read", value: resUUID0, nvidia: []string{resNV0}, inventory: []PCIDisplay{nv0, amd0},
 			amd: []string{resAMD0}, reserved: []string{resNV0}, note: "counts as reserved"},
 		{name: "another NVIDIA card", value: resUUID0, nvidia: []string{resNV1}, inventory: []PCIDisplay{nv1, amd0},
-			uuids: map[string]string{uuidKey(resUUID1): resNV1}, amd: []string{resAMD0}, reserved: []string{resNV1}, note: "counts as reserved"},
+			uuids: map[string]string{UUIDKey(resUUID1): resNV1}, amd: []string{resAMD0}, reserved: []string{resNV1}, note: "counts as reserved"},
 		{name: "one of two is found, the other cannot be", value: resUUID0 + "," + resUUID1, nvidia: []string{resNV0}, inventory: []PCIDisplay{nv0, nv1, amd0},
-			uuids: map[string]string{uuidKey(resUUID0): resNV0}, amd: []string{resAMD0}, reserved: []string{resNV0, resNV1}, note: resNV1},
+			uuids: map[string]string{UUIDKey(resUUID0): resNV0}, amd: []string{resAMD0}, reserved: []string{resNV0, resNV1}, note: resNV1},
 		{name: "an address with nothing on it", value: "pci:" + resNV1, nvidia: []string{resNV0}, inventory: []PCIDisplay{nv0, amd0},
 			amd: []string{resAMD0}, reserved: []string{resNV0}, note: "counts as reserved"},
 		// The card is gone.
@@ -182,7 +182,7 @@ func TestReserveGPUsNeedsToKnowTheCards(t *testing.T) {
 	} {
 		free, err := ReserveGPUs(c.value, &Capabilities{GPUs: c.gpus}, CardReaders{
 			Inventory: func() []PCIDisplay { return c.inventory },
-			UUIDs:     func() (map[string]string, error) { return map[string]string{uuidKey(resUUID0): resNV0}, nil },
+			UUIDs:     func() (map[string]string, error) { return map[string]string{UUIDKey(resUUID0): resNV0}, nil },
 		})
 		if (err != nil) != c.refused || (c.refused && (!strings.Contains(err.Error(), "--gpus") || !strings.Contains(err.Error(), "could be it") || free.Changes())) {
 			t.Errorf("%s: %+v, %v", c.name, free, err)
@@ -268,7 +268,6 @@ func TestNVIDIAUUIDs(t *testing.T) {
 
 func TestEnableAMDIsProcessOnly(t *testing.T) {
 	t.Setenv("GGRUN_EXPERIMENTAL_AMD", "")
-	t.Setenv(MixedVendorEnv, "")
 	undo := EnableAMD()
 	if ExperimentalAMD() != (runtime.GOOS == "linux") || os.Getenv("GGRUN_EXPERIMENTAL_AMD") != "" {
 		t.Errorf("on: %v, environment %q", ExperimentalAMD(), os.Getenv("GGRUN_EXPERIMENTAL_AMD"))

@@ -49,18 +49,11 @@ Flags ggrun does not know are passed to the backend.
 | `--kv` | yes |
 | `--kv-placement` | yes |
 | `--kv-quality` | yes |
-| `--mixed-cards` | yes |
-| `--mixed-expert-layers` | yes |
-| `--mixed-placement` | yes |
-| `--mixed-split-mode` | yes |
-| `--mixed-tensor-split` | yes |
-| `--mixed-vendor-vulkan` | no (switch) |
 | `--mmap` | no (switch) |
 | `--mmproj` | yes |
 | `--model` | yes |
 | `--no-cached-config` | no (switch) |
 | `--no-claude-search` | no (switch) |
-| `--no-mixed-vendor-vulkan` | no (switch) |
 | `--no-mmap` | no (switch) |
 | `--no-support-online` | no (switch) |
 | `--no-swa-full` | no (switch) |
@@ -145,25 +138,11 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 | `LLM_AMD_MEM_STOP_C` | `GGRUN_AMD_MEM_STOP_C` |
 | `LLM_AMD_POWER_CAP_W` | `GGRUN_AMD_POWER_CAP_W` |
 | `LLM_AMD_FAN_SERVICE` | `GGRUN_AMD_FAN_SERVICE` |
-| `LLM_MIXED_VENDOR_VULKAN` | `GGRUN_MIXED_VENDOR_VULKAN` |
-| `LLM_MIXED_CARDS` | `GGRUN_MIXED_CARDS` |
-| `LLM_MIXED_REQUIRE_RAM_OFFLINE` | `GGRUN_MIXED_REQUIRE_RAM_OFFLINE` |
-| `LLM_MIXED_RAM_OFFLINE_FIX` | `GGRUN_MIXED_RAM_OFFLINE_FIX` |
-| `LLM_MIXED_RAM_WAIVER_FILE` | `GGRUN_MIXED_RAM_WAIVER_FILE` |
-| `LLM_MIXED_QUEUE_HOLD_FILE` | `GGRUN_MIXED_QUEUE_HOLD_FILE` |
 | `LLM_NGRAM_STAGING` | `GGRUN_NGRAM_STAGING` |
 | `LLM_NGRAM_STAGE_DIR` | `GGRUN_NGRAM_STAGE_DIR` |
 | `LLM_SERVE_HANG_TIMEOUT` | `GGRUN_SERVE_HANG_TIMEOUT` |
 
-`RESERVED_GPUS` and `AMD_LLAMA_SERVER` set the [cards and backend of a launch without `--gpus`](usage.md#amd-cards-experimental). The other `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental). Their older names still work, in the environment and in the config file; the present name wins:
-
-| Older name | Present name |
-|---|---|
-| `LLM_MIXED_FAN_SERVICE` | `LLM_AMD_FAN_SERVICE` |
-| `LLM_MIXED_JUNCTION_CRIT_MARGIN_C` | `LLM_AMD_JUNCTION_CRIT_MARGIN_C` |
-| `LLM_MIXED_JUNCTION_STOP_C` | `LLM_AMD_JUNCTION_STOP_C` |
-| `LLM_MIXED_MEM_STOP_C` | `LLM_AMD_MEM_STOP_C` |
-| `LLM_MIXED_POWER_CAP_W` | `LLM_AMD_POWER_CAP_W` |
+`RESERVED_GPUS` and `AMD_LLAMA_SERVER` set the [cards and backend of a launch without `--gpus`](usage.md#amd-cards-experimental). The other `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental).
 
 ## Environment variables read by the Go code
 
@@ -211,17 +190,6 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `GGRUN_LOG_DIR`
 - `GGRUN_MAX_RESTARTS`
 - `GGRUN_MEMGUARD_LIBRARY`
-- `GGRUN_MIXED_CARDS`
-- `GGRUN_MIXED_FAN_SERVICE`
-- `GGRUN_MIXED_JUNCTION_CRIT_MARGIN_C`
-- `GGRUN_MIXED_JUNCTION_STOP_C`
-- `GGRUN_MIXED_MEM_STOP_C`
-- `GGRUN_MIXED_POWER_CAP_W`
-- `GGRUN_MIXED_QUEUE_HOLD_FILE`
-- `GGRUN_MIXED_RAM_OFFLINE_FIX`
-- `GGRUN_MIXED_RAM_WAIVER_FILE`
-- `GGRUN_MIXED_REQUIRE_RAM_OFFLINE`
-- `GGRUN_MIXED_VENDOR_VULKAN`
 - `GGRUN_MODEL_DIR`
 - `GGRUN_NGRAM_STAGE_DIR`
 - `GGRUN_NGRAM_STAGING`
@@ -278,17 +246,6 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `LLM_KV_QUALITY`
 - `LLM_LOG_DIR`
 - `LLM_MAX_RESTARTS`
-- `LLM_MIXED_CARDS`
-- `LLM_MIXED_FAN_SERVICE`
-- `LLM_MIXED_JUNCTION_CRIT_MARGIN_C`
-- `LLM_MIXED_JUNCTION_STOP_C`
-- `LLM_MIXED_MEM_STOP_C`
-- `LLM_MIXED_POWER_CAP_W`
-- `LLM_MIXED_QUEUE_HOLD_FILE`
-- `LLM_MIXED_RAM_OFFLINE_FIX`
-- `LLM_MIXED_RAM_WAIVER_FILE`
-- `LLM_MIXED_REQUIRE_RAM_OFFLINE`
-- `LLM_MIXED_VENDOR_VULKAN`
 - `LLM_MODEL_DIR`
 - `LLM_NGRAM_STAGE_DIR`
 - `LLM_NGRAM_STAGING`
