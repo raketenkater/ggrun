@@ -21,7 +21,7 @@ const mi50VulkanName = "AMD Instinct MI60 / MI50 (RADV VEGA20)"
 func mi50Address(k int) string { return fmt.Sprintf("0000:%02x:00.0", 0x19+k) }
 
 // mi50KFDID is card k's amdgpu unique id, 16 hex digits.
-func mi50KFDID(k int) string { return fmt.Sprintf("%016x", uint64(0xe4da710100000000)+uint64(k)) }
+func mi50KFDID(k int) string { return fmt.Sprintf("%016x", uint64(0x00a0000000000000)+uint64(k)) }
 
 // fakeMI50Sysfs writes n amdgpu cards (and the NVIDIA pair when withNVIDIA)
 // under a fixture root; usedMB[k] is card k's memory in use.
