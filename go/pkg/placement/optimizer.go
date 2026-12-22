@@ -249,9 +249,11 @@ func BuildResourceLedger(caps *detect.Capabilities, model *ModelProfile, s *Stra
 			runtimeMB = pc.RuntimeGraphGrowthByGPU[gpu.Index]
 		}
 		if !computeKnown && strategyUsesGPUAt(s, i, gpu.Index) && !opts.RequireMeasuredBuffers {
-			computeMB = firstLaunchComputeBufMBForGPUParallelAtContext(
+			// A borrowed measured charge (above) can be larger than the estimate;
+			// the card is priced by the larger of the two.
+			computeMB = max(computeMB, firstLaunchComputeBufMBForGPUParallelAtContext(
 				model, s.UBatchSize, max(1, s.Parallel), s.ContextSize, i, order,
-			)
+			))
 			computeKnown = computeMB > 0
 		}
 		if !computeKnown && strategyUsesGPUAt(s, i, gpu.Index) {
