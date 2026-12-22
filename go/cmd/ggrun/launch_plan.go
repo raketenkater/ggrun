@@ -183,6 +183,7 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	applyRememberedClaudeSelfClassify(req, cfg.CacheDir, model, caps, planNoteWriter{stream: planStderr, note: note})
 	req.ReviewerReservation = claudeReviewerReservation(req, caps, cfg.CacheDir)
 
+	stdout, stderr := planNoteWriter{stream: planStdout, note: note}, planNoteWriter{stream: planStderr, note: note}
 	// The dry run's plan for one request: placement (the saved verified config
 	// when this scope has one), the Claude slot adjustment and a calibration
 	// decision for that exact scope. The first plan and the
@@ -197,24 +198,20 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	}
 	strategy, err := computeStrategy(req)
 	if err != nil {
-		// The running-server hint scans this host's processes, which say
-		// nothing about an inventory's machine.
-		msg := err.Error()
-		if !fromInventory {
-			msg = placementErrorMessage(err)
-		}
-		return nil, &planError{Code: 1, Message: "Error computing placement: " + msg, Err: err}
+		strategy, err = planAfterPlacementFailure(req, cfg, model, be, caps, err, in, stderr, computeStrategy)
+	}
+	if err != nil {
+		return nil, planPlacementError("Error computing placement", req, err, fromInventory)
 	}
 	// The launch's hold credit trim (cmdLaunch), on the same first plan.
 	strategy, err = trimCacheHoldCredit(req.cacheHold, caps, model, strategy, func() (*placement.Strategy, error) { return computeStrategy(req) },
 		func(line string) { note(planNote{Stream: planStderr, Text: line + "\n"}) })
 	if err != nil {
-		return nil, &planError{Code: 1, Message: "Error computing placement: " + placementErrorMessage(err), Err: err}
+		return nil, planPlacementError("Error computing placement", req, err, fromInventory)
 	}
 	// The launch's reviewer drop, on the same first plan: a dense model that
 	// leaves no room for the separate reviewer. It asks a terminal; a dry run
 	// gets the answer of a launch without one (planAnswers).
-	stdout, stderr := planNoteWriter{stream: planStdout, note: note}, planNoteWriter{stream: planStderr, note: note}
 	strategy = proactivelyDropReviewerForVRAMModel(req, caps, model, strategy, computeStrategy, in.Answers.input(), stderr, in.Answers.Terminal, cfg.CacheDir)
 	// The launch's own step (cmdLaunch runs ensureResumeContext on its first
 	// plan): with --claude-resume, re-plan so the resumed session fits. Shared,
@@ -328,6 +325,44 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	// way to see why is to compare this between two runs.
 	plan.LaunchScope = claudeLaunchLogScope(req, model, be, plan.ServerArgv)
 	return plan, nil
+}
+
+// planAfterPlacementFailure is the ladder below a first plan that failed:
+//
+//  1. ask to drop only the separate reviewer, where that makes the plan fit;
+//  2. the Layer-1 deterministic re-plan before any Layer-2 escalation: the
+//     first Compute may have consumed a poisoned .place cache, so recompute
+//     with the cache bypassed. Compute already walks UBatchFitLadder
+//     internally, so clearing the cache is the re-plan's only knob;
+//  3. in.Escalate, the launch's Layer-2/Layer-3 boundary. It escalates only a
+//     genuinely novel failure (or a classified class that recurred after the
+//     deterministic budget), and only after the user consents. Every
+//     declined/absent path returns the ORIGINAL re-plan error, which is what a
+//     dry run (no Escalate, it starts no helper) ends with.
+func planAfterPlacementFailure(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, cause error,
+	in planInputs, stderr io.Writer, compute func(*launchRequest) (*placement.Strategy, error),
+) (*placement.Strategy, error) {
+	strategy, err := tryResidentWithoutClaudeReviewer(req, cause, in.Answers.input(), stderr, in.Answers.Terminal, compute)
+	if err == nil {
+		return strategy, nil
+	}
+	firstCode := classifyAdvisorFailure(err)
+	strategy, err = deterministicReplanOnPlacementFailure(req, model, be, cfg, caps, nil)
+	if err == nil || in.Escalate == nil {
+		return strategy, err
+	}
+	return in.Escalate(req, cfg, model, be, caps, firstCode, err, compute)
+}
+
+// planPlacementError ends a plan at a placement failure. The running-server
+// hint scans this host's processes, which say nothing about an inventory's
+// machine.
+func planPlacementError(prefix string, req *launchRequest, err error, fromInventory bool) *planError {
+	msg := prefix + ": " + err.Error()
+	if !fromInventory {
+		msg = placementFailureReport(prefix, req, err)
+	}
+	return &planError{Code: 1, Message: msg, Err: err}
 }
 
 // dryRunPlacementOptions are the launch's options (placementOptionsFromRequestCaps)
@@ -510,7 +545,10 @@ type planInputs struct {
 	Inventory      func(path string) (*detect.Capabilities, error)
 	Model          func(path string) (*placement.ModelProfile, error)
 	ResolveBackend func(req *launchRequest, model *placement.ModelProfile, caps *detect.Capabilities) *backendInfo
-	ListVulkan     func(path string) ([]listedDevice, error)
+	// Escalate is the support-advisor step after a placement failure
+	// (escalatePlacementFailure); nil in a dry run.
+	Escalate   func(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, firstCode string, replanErr error, compute func(*launchRequest) (*placement.Strategy, error)) (*placement.Strategy, error)
+	ListVulkan func(path string) ([]listedDevice, error)
 	// HostDisplays and ListVulkanUnder serve the Vulkan restriction
 	// (vulkanRestrictionApplies): this host's PCI display inventory and a
 	// listing's output under a given GGML_VK_VISIBLE_DEVICES. Nil leaves

@@ -321,7 +321,6 @@ func launchOrderReplay(t *testing.T, c launchOrderCase, launch bool, prepare lau
 
 		strategy, err = computeStrategy(req)
 		if err != nil {
-			run.steps = append(run.steps, "placement-fallback")
 			strategy, err = tryResidentWithoutClaudeReviewer(req, err, noInput(), io.Discard, false, computeStrategy)
 			if err != nil {
 				firstCode := classifyAdvisorFailure(err)
@@ -411,10 +410,7 @@ func launchOrderReplay(t *testing.T, c launchOrderCase, launch bool, prepare lau
 // "first-plan" means the plan differed before any launch-only step ran
 // (caps-aware placement options, the dense-offload hook, calibration's slot
 // adjustment order).
-var launchOrderDivergence = []string{
-	"gpu12-ram32/moe/no-mmap: placement-fallback",
-	"gpu12-ram32/moe/claude-code-mmap: placement-fallback",
-}
+var launchOrderDivergence = []string{}
 
 // launchOrderDivergenceOf compares one case's two orders.
 func launchOrderDivergenceOf(dry, launch launchOrderRun) []string {
