@@ -202,7 +202,7 @@ func TestAdmissionRowsMapRowsAndReadEachVendor(t *testing.T) {
 	// One byte past 26,000 MiB used: free rounds down to 6,767.
 	fakeAMDGPUSysfs(t, synthAMD, synthAMDT*testMiB, 26000*testMiB+1, "active")
 	caps := &detect.Capabilities{GPUs: []detect.GPU{admissionNVIDIA24(), admissionAMD32(1)}}
-	rows, err := buildAdmissionRows(vulkanTestBackend(), caps, synthInventory(true), false)
+	rows, err := buildAdmissionRows(vulkanTestBackend(), caps, synthInventory(true), false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestAdmissionRowsRefuseAnUnverifiedOrder(t *testing.T) {
 		{"GPU indexes not 0..n-1", &detect.Capabilities{GPUs: []detect.GPU{admissionAMD32(1)}}, amdLine, nil},
 	} {
 		fakeAdmissionListing(t, c.out, c.err)
-		_, err := buildAdmissionRows(vulkanTestBackend(), c.caps, synthInventory(true), false)
+		_, err := buildAdmissionRows(vulkanTestBackend(), c.caps, synthInventory(true), false, nil)
 		if err == nil || !strings.Contains(err.Error(), "could not be verified") || !strings.Contains(err.Error(), "--gpus") {
 			t.Errorf("%s: err %v", c.name, err)
 		}
@@ -272,7 +272,7 @@ func TestAdmissionRowsUnknownMemoryFailsClosed(t *testing.T) {
 
 	fakeAdmissionListing(t, heapAsFree, nil)
 	fakeAMDGPUSysfs(t, synthAMD, synthAMDT*testMiB, 10*testMiB, "suspended")
-	rows, err := buildAdmissionRows(vulkanTestBackend(), one, synthInventory(true), false)
+	rows, err := buildAdmissionRows(vulkanTestBackend(), one, synthInventory(true), false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestAdmissionRowsUnknownMemoryFailsClosed(t *testing.T) {
 	// Runtime PM disabled ("unsupported"): the card never suspends, so sysfs
 	// is read.
 	fakeAMDGPUSysfs(t, synthAMD, synthAMDT*testMiB, 10*testMiB, "unsupported")
-	if rows, err = buildAdmissionRows(vulkanTestBackend(), one, synthInventory(true), false); err != nil {
+	if rows, err = buildAdmissionRows(vulkanTestBackend(), one, synthInventory(true), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := rows.checkMemory(oracle); err != nil || rows.freeMB(one.GPUs[0]) != synthAMDT-10 {
@@ -293,14 +293,14 @@ func TestAdmissionRowsUnknownMemoryFailsClosed(t *testing.T) {
 
 	// Detected through vulkaninfo: no PCI address.
 	noPCI := &detect.Capabilities{GPUs: []detect.GPU{{Index: 0, Name: "AMD Test GPU 32G (RADV)", VRAMTotalMB: synthAMDT}}}
-	if rows, err = buildAdmissionRows(vulkanTestBackend(), noPCI, synthInventory(true), false); err != nil {
+	if rows, err = buildAdmissionRows(vulkanTestBackend(), noPCI, synthInventory(true), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := rows.checkMemory(oracle); err == nil || !strings.Contains(err.Error(), "no PCI address") {
 		t.Fatalf("no PCI and no budget: %v", err)
 	}
 	fakeAdmissionListing(t, amdListing(6000), nil)
-	if rows, err = buildAdmissionRows(vulkanTestBackend(), noPCI, synthInventory(true), false); err != nil {
+	if rows, err = buildAdmissionRows(vulkanTestBackend(), noPCI, synthInventory(true), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := rows.checkMemory(oracle); err != nil || rows.freeMB(noPCI.GPUs[0]) != 6000 {
@@ -312,7 +312,7 @@ func TestAdmissionRowsUnknownMemoryFailsClosed(t *testing.T) {
 	fakeAdmissionListing(t, "  Vulkan0: NVIDIA Test GPU 24G (24800 MiB, 1000 MiB free)\n  Vulkan1: AMD Test GPU 32G (RADV) (32768 MiB, 1000 MiB free)\n", nil)
 	fakeAMDGPUSysfs(t, synthAMD, synthAMDT*testMiB, 10*testMiB, "active")
 	two := &detect.Capabilities{GPUs: []detect.GPU{admissionNVIDIA24(), admissionAMD32(1)}}
-	if rows, err = buildAdmissionRows(vulkanTestBackend(), two, synthInventory(true), true); err != nil {
+	if rows, err = buildAdmissionRows(vulkanTestBackend(), two, synthInventory(true), true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if nv, _ := rows.device("Vulkan0"); !nv.FreeOK || nv.FreeMB != 21576 {
@@ -329,7 +329,7 @@ func TestAdmissionRowsIdenticalCardsChargeTheSmallerFree(t *testing.T) {
 	fakeAdmissionListing(t, "  Vulkan0: NVIDIA Test GPU 24G (24800 MiB, 21000 MiB free)\n  Vulkan1: NVIDIA Test GPU 24G (24400 MiB, 9000 MiB free)\n", nil)
 	a, b := admissionNVIDIA24(), admissionNVIDIA24()
 	b.Index, b.PCIBusID, b.VRAMUsedMB, b.VRAMTotalMB = 1, "00000000:0B:00.0", 15000, 24176
-	rows, err := buildAdmissionRows(vulkanTestBackend(), &detect.Capabilities{GPUs: []detect.GPU{a, b}}, synthInventory(true), false)
+	rows, err := buildAdmissionRows(vulkanTestBackend(), &detect.Capabilities{GPUs: []detect.GPU{a, b}}, synthInventory(true), false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

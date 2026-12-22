@@ -8855,6 +8855,16 @@ func cmdDryRun(args []string) {
 	}
 
 	if req.EmitServerArgvJSON {
+		var preflightLines []string
+		var preflightRefusal string
+		withStdoutOnStderr(func() { preflightLines, preflightRefusal = dryRunPreflight(plan) })
+		for _, line := range preflightLines {
+			fmt.Fprintln(os.Stderr, line)
+		}
+		if preflightRefusal != "" {
+			fmt.Fprintln(os.Stderr, preflightRefusal)
+			os.Exit(1)
+		}
 		planJSON := struct {
 			Schema               string                          `json:"schema"`
 			ModelPath            string                          `json:"model_path"`
@@ -8908,6 +8918,11 @@ func cmdDryRun(args []string) {
 	if verdict := dryRunVerdictLine(strategy, planDeviceLabeler(plan.Req, be), plan.Req.mixedSplit != nil); verdict != "" {
 		fmt.Println(verdict)
 	}
+	// The launch's own memory preflight on the argv printed below.
+	preflightLines, preflightRefusal := dryRunPreflight(plan)
+	for _, line := range preflightLines {
+		fmt.Println(line)
+	}
 	printLearnedReserves("dry-run", plan.Config.CacheDir, plan.Caps)
 	printBackendBuild("dry-run", be)
 	var displayEnv []string
@@ -8925,6 +8940,10 @@ func cmdDryRun(args []string) {
 		printDryRunRemoteClaudeNotice(req)
 	} else {
 		printDryRunClaudeNotice(req.ClaudeCode, req.ClaudeReviewerDisabled)
+	}
+	if preflightRefusal != "" {
+		fmt.Fprintln(os.Stderr, preflightRefusal)
+		os.Exit(1)
 	}
 }
 

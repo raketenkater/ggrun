@@ -256,7 +256,7 @@ func TestAMDOnlyHostAdmissionRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := buildAdmissionRows(be, caps, displays(), false)
+	rows, err := buildAdmissionRows(be, caps, displays(), false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -648,7 +648,7 @@ func TestAMDAdmissionChargesNearEqualTwinAtFullest(t *testing.T) {
 	if !req.vendorSelection.Devices[0].TwinOrderProven {
 		t.Fatal("the case needs a passing proof")
 	}
-	rows, err := buildAdmissionRows(&backendInfo{Path: "/x/llama-server-vulkan", Tag: "vulkan", Dialect: "vulkan"}, caps, sysfsDisplays(t, root, nil)(), false)
+	rows, err := buildAdmissionRows(&backendInfo{Path: "/x/llama-server-vulkan", Tag: "vulkan", Dialect: "vulkan"}, caps, sysfsDisplays(t, root, nil)(), false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

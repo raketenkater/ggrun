@@ -45,6 +45,7 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	// reads nothing from this host's devices: no detection, and the live
 	// readings planning takes later come from the inventory (useInventoryReadings).
 	fromInventory := in.Policy.Inventory && req.InventoryPath != ""
+	var ownServerHeldMB map[string]int
 	var caps *detect.Capabilities
 	var err error
 	if fromInventory {
@@ -155,8 +156,13 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 				}
 			}
 			if in.ProcStartTime != nil {
-				for _, line := range planAroundOwnMixedServer(caps, liveMixedServerRecord(cfg.CacheDir, in.ProcStartTime)) {
+				rec := liveMixedServerRecord(cfg.CacheDir, in.ProcStartTime)
+				lines := planAroundOwnMixedServer(caps, rec)
+				for _, line := range lines {
 					mixedNote(line)
+				}
+				if len(lines) > 0 {
+					ownServerHeldMB = rec.heldByPCI()
 				}
 			}
 		}
@@ -215,7 +221,7 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		printVRAMLedgerFor(strategy, planDeviceLabeler(req, be))
 		note(planNote{Stream: planStdout, Text: fmt.Sprintf("[trace] NCPUMoE=%d OT=%s\n", strategy.NCPUMoE, strategy.OTString)})
 	}
-	plan := &launchPlan{Req: req, Config: cfg, Caps: caps, Model: model, Backend: be, Strategy: strategy}
+	plan := &launchPlan{Req: req, Config: cfg, Caps: caps, Model: model, Backend: be, Strategy: strategy, OwnServerHeldMB: ownServerHeldMB}
 	if in.Policy.FitRefusal {
 		if plan.Refusal = planFitRefusal(strategy); plan.Refusal != nil {
 			return plan, nil
@@ -336,6 +342,10 @@ type launchPlan struct {
 	// InheritedEnv are the parent's LLAMA_* / GGML_* variables that reach the
 	// server and the fit tool unchanged (inheritedServerEnv).
 	InheritedEnv []string
+	// OwnServerHeldMB is the VRAM per card (PCI address) of our own running
+	// server that the plan counts as free (planAroundOwnMixedServer); nil
+	// when it counted none.
+	OwnServerHeldMB map[string]int
 }
 
 // planBackendProcess is the environment and memory scope a launch starts the
