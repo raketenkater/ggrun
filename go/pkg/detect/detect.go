@@ -56,6 +56,11 @@ type GPU struct {
 	MemBandwidthMBps int    `json:"mem_bandwidth_mbps,omitempty"`
 	PCIBusID         string `json:"pci_bus_id,omitempty"`
 	ComputeCap       string `json:"compute_cap,omitempty"`
+	// RootLinkGen and RootLinkWidth are PCIDisplay's: the narrowest link on
+	// the way to the root complex, independent of the idle speed. Known only
+	// for cards taken from the PCI inventory; never part of an evidence key.
+	RootLinkGen   int `json:"root_link_gen,omitempty"`
+	RootLinkWidth int `json:"root_link_width,omitempty"`
 	// VRAMHeldBackMB is the VRAM margin ApplyVRAMHeadroom took out of
 	// VRAMTotalMB. Planning sees the smaller total; evidence recorded for
 	// the card is keyed by its own total (VRAMTotalMB + VRAMHeldBackMB).

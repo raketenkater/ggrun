@@ -596,8 +596,6 @@ func (sel *vendorSelection) describe() string {
 	return fmt.Sprintf("AMD selection: %s; %s; the backend's device lines are checked after load", strings.Join(parts, ", "), vis)
 }
 
-var pcieLaneMBps = map[int]int{1: 250, 2: 500, 3: 985, 4: 1969, 5: 3938}
-
 // twinUseToleranceMB is how far a listing's budget-derived use and amdgpu's
 // whole-card use may differ for one card (driver and firmware reservations).
 const twinUseToleranceMB = 1024
@@ -694,9 +692,10 @@ func vendorDeviceGPU(d vendorDevice) detect.GPU {
 	g := detect.GPU{
 		Index: d.Host, Name: d.Name, VRAMTotalMB: d.Display.VRAMTotalMB, VRAMUsedMB: d.Display.VRAMUsedMB,
 		Driver: d.Display.Driver, PCIBusID: d.Display.Address, PCIGen: d.Display.LinkGen, PCILanes: d.Display.LinkWidth,
+		RootLinkGen: d.Display.RootLinkGen, RootLinkWidth: d.Display.RootLinkWidth,
 	}
-	if perLane := pcieLaneMBps[g.PCIGen]; perLane > 0 && g.PCILanes > 0 {
-		g.BandwidthMBps, g.BandwidthSource = perLane*g.PCILanes, "sysfs_link"
+	if mbps := detect.PCIeLinkMBps(g.PCIGen, g.PCILanes); mbps > 0 {
+		g.BandwidthMBps, g.BandwidthSource = mbps, "sysfs_link"
 	}
 	return g
 }
