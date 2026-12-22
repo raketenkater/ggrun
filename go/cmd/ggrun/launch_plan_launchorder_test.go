@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
@@ -97,6 +98,8 @@ type launchOrderCase struct {
 	goldenPlanCase
 	env  map[string]string
 	seed string
+	// answers are typed at a terminal, one line per question; "" is no terminal.
+	answers string
 }
 
 // launchOrderRecord is one case in one order. Plan is the dry run's
@@ -231,6 +234,10 @@ func launchOrderReplay(t *testing.T, c launchOrderCase, launch bool, prepare lau
 		run.req, run.model, run.caps = req, m, caps
 	}
 	in := goldenPlanInputs(t, c.name, model, be, beforeBackend)
+	if c.answers != "" {
+		in.Answers = planAnswers{In: iotest.OneByteReader(strings.NewReader(c.answers)), Terminal: true}
+		in.Note = printPlanNote // shows the questions
+	}
 	envPrefix := ""
 	if launch {
 		// cmdLaunch freezes the identity before planLaunch edits the request.
@@ -618,6 +625,42 @@ func launchOrderSeed(t *testing.T, c launchOrderCase) launchOrderPrepare {
 	}
 	t.Fatalf("%s: unknown seed %q", c.name, c.seed)
 	return nil
+}
+
+// The steps that change a plan after its first try run in the dry run as in the
+// launch. In each case the named step acts, so leaving it out of one side fails.
+func TestDryRunAndLaunchChangeThePlanAlike(t *testing.T) {
+	launchOrderTestEnv(t)
+	for _, c := range []struct {
+		launchOrderCase
+		step string // what the step prints
+	}{
+		{launchOrderCase{goldenPlanCase: goldenPlanCase{name: "containHostMemory", hw: "mixed3", model: "moe",
+			args: []string{"--ram-budget", "60000", "--no-mmap"}}}, "[placement] contained re-plan"},
+		// Calibration would adjust the slots before planLaunch does; a saved
+		// config skips the planner, which does it for a fresh plan.
+		{launchOrderCase{goldenPlanCase: goldenPlanCase{name: "claudeCodeSlotAdjust", hw: "gpu24", model: "dense-small",
+			args: []string{"--claude-code", "--calibrate", "off"}}, seed: "verified-config"}, "lowering --parallel to"},
+		// The first plan's question is declined and the re-plan's accepted.
+		{launchOrderCase{goldenPlanCase: goldenPlanCase{name: "planAfterPlacementFailure", hw: "gpu12", model: "dense-large"},
+			answers: "n\ny\n"}, "accept offloading to system RAM? [y/N]"},
+	} {
+		launchOrderRunCase(t, c.launchOrderCase, func(t *testing.T) {
+			prepare := launchOrderSeed(t, c.launchOrderCase)
+			var runs [2]launchOrderRun
+			for i, launch := range []bool{false, true} {
+				captured := planLaunchCapture(t)
+				runs[i] = launchOrderReplay(t, c.launchOrderCase, launch, prepare)
+				stdout, stderr := captured()
+				if runs[i].record.Outcome != "plan" || !strings.Contains(stdout+stderr, c.step) {
+					t.Errorf("launch=%v: outcome %s %s, or %q did not print:\n%s%s", launch, runs[i].record.Outcome, runs[i].record.Error, c.step, stdout, stderr)
+				}
+			}
+			if diff := launchOrderDivergenceOf(runs[0], runs[1]); len(diff) != 0 {
+				t.Errorf("dry run and launch differ: %v", diff)
+			}
+		})
+	}
 }
 
 // TestGoldenPlanExtendedCases records the extended cases in both orders.
