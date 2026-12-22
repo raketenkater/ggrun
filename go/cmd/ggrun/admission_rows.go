@@ -767,3 +767,75 @@ func nonCUDAEmbeddedMTPReservation(adm *admissionRows, model *placement.ModelPro
 	fmt.Fprintf(os.Stderr, "[launch] embedded MTP reservation: %s MiB\n", strings.Join(terms, "; "))
 	return rows, nil
 }
+
+// tensorSplitRequested reports a backend argv or environment that asks for
+// split mode tensor: the backend then loads every card as one Meta() device,
+// which has no per-card memory rows.
+func tensorSplitRequested(args []string, environ []string) bool {
+	argvSet := false
+	for i, a := range args {
+		key, val, eq := strings.Cut(a, "=")
+		if key != "-sm" && key != "--split-mode" {
+			continue
+		}
+		if !eq {
+			if i+1 >= len(args) {
+				continue
+			}
+			val = args[i+1]
+		}
+		argvSet = true
+		if strings.EqualFold(strings.TrimSpace(val), "tensor") {
+			return true
+		}
+	}
+	if argvSet {
+		// The argv wins over LLAMA_ARG_SPLIT_MODE.
+		return false
+	}
+	for _, kv := range environ {
+		if key, val, ok := strings.Cut(kv, "="); ok && key == "LLAMA_ARG_SPLIT_MODE" && strings.EqualFold(strings.TrimSpace(val), "tensor") {
+			return true
+		}
+	}
+	return false
+}
+
+// errTensorSplitUnadmitted is the refusal of tensor split on the gated path.
+var errTensorSplitUnadmitted = errors.New("split mode tensor loads every card as one Meta() device, which has no per-card memory rows, so its Vulkan memory cannot be admitted; use layer split (drop -sm/--split-mode tensor and LLAMA_ARG_SPLIT_MODE=tensor)")
+
+// planDeviceLabeler names a plan's memory row the way the backend does. The
+// ledgers number devices as the backend sees them (the -ot and --device names
+// use the same index): backend-visible index v is the v-th card of the sorted
+// --gpus list, whose selection row (Vulkan1, ROCm0) is the name; without a
+// selection row it is the dialect prefix with v. nil for the CUDA-family
+// dialects, whose lines keep CUDA<index>.
+func planDeviceLabeler(req *launchRequest, be *backendInfo) func(int) string {
+	prefix := admissionRowPrefix(be)
+	if prefix == "" {
+		return nil
+	}
+	rows := map[int]string{}
+	if req != nil && req.vendorSelection != nil {
+		for _, d := range req.vendorSelection.Devices {
+			if d.Row != "" {
+				rows[d.Host] = d.Row
+			}
+		}
+	}
+	var hosts []int
+	if req != nil && strings.TrimSpace(req.GPUsFlag) != "" {
+		hosts, _ = parseGPUIndices(req.GPUsFlag) // sorted, as runtimeGPUCapabilities numbers them
+	}
+	return func(visible int) string {
+		if visible >= 0 && visible < len(hosts) {
+			if row, ok := rows[hosts[visible]]; ok {
+				return row
+			}
+		}
+		return prefix + strconv.Itoa(visible)
+	}
+}
+
+// cudaDeviceLabel is the label of the CUDA-family dialects.
+func cudaDeviceLabel(gpu int) string { return "CUDA" + strconv.Itoa(gpu) }

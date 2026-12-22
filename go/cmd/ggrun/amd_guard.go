@@ -220,3 +220,52 @@ func mixedWatchdogPlanNote(cards []string, l mixedThermalLimits) string {
 	}
 	return fmt.Sprintf("watchdog: a launch watches %s once a second (%s) and stops only its own server on a trip", strings.Join(cards, ", "), strings.Join(parts, ", "))
 }
+
+func readSysfsInt(path string) (int64, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+}
+
+// readAMDPowerCap reads power1_cap (microwatts) from the card's hwmon
+// directory.
+func readAMDPowerCap(dir string) (string, int, error) {
+	dirs, _ := filepath.Glob(filepath.Join(dir, "hwmon", "hwmon*"))
+	for _, d := range dirs {
+		v, err := readSysfsInt(filepath.Join(d, "power1_cap"))
+		if err == nil && v > 0 {
+			return d, int(v), nil
+		}
+	}
+	return "", 0, fmt.Errorf("no hwmon power1_cap")
+}
+
+// watts prints a power value in microwatts.
+func watts(uw int) string {
+	if uw%1000000 == 0 {
+		return strconv.Itoa(uw / 1000000)
+	}
+	return strconv.FormatFloat(float64(uw)/1e6, 'f', 1, 64)
+}
+
+// procStartTime is field 22 of /proc/<pid>/stat, or "" when the process is
+// gone or a zombie. It tells the server from a later process with its PID.
+func procStartTime(pid int) string {
+	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return ""
+	}
+	s := string(data)
+	end := strings.LastIndexByte(s, ')')
+	if end < 0 {
+		return ""
+	}
+	f := strings.Fields(s[end+1:])
+	// f[0] is the state (field 3); field 22 is f[19].
+	if len(f) < 20 || f[0] == "Z" {
+		return ""
+	}
+	return f[19]
+}

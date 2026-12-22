@@ -240,42 +240,6 @@ func mixedFitToolCheck(req *launchRequest, be *backendInfo, model *placement.Mod
 		be.Path, backends.FitParamsTool, backends.FitParamsTool, filepath.Dir(be.Path))
 }
 
-// tensorSplitRequested reports a backend argv or environment that asks for
-// split mode tensor: the backend then loads every card as one Meta() device,
-// which has no per-card memory rows.
-func tensorSplitRequested(args []string, environ []string) bool {
-	argvSet := false
-	for i, a := range args {
-		key, val, eq := strings.Cut(a, "=")
-		if key != "-sm" && key != "--split-mode" {
-			continue
-		}
-		if !eq {
-			if i+1 >= len(args) {
-				continue
-			}
-			val = args[i+1]
-		}
-		argvSet = true
-		if strings.EqualFold(strings.TrimSpace(val), "tensor") {
-			return true
-		}
-	}
-	if argvSet {
-		// The argv wins over LLAMA_ARG_SPLIT_MODE.
-		return false
-	}
-	for _, kv := range environ {
-		if key, val, ok := strings.Cut(kv, "="); ok && key == "LLAMA_ARG_SPLIT_MODE" && strings.EqualFold(strings.TrimSpace(val), "tensor") {
-			return true
-		}
-	}
-	return false
-}
-
-// errTensorSplitUnadmitted is the refusal of tensor split on the gated path.
-var errTensorSplitUnadmitted = errors.New("split mode tensor loads every card as one Meta() device, which has no per-card memory rows, so its Vulkan memory cannot be admitted; use layer split (drop -sm/--split-mode tensor and LLAMA_ARG_SPLIT_MODE=tensor)")
-
 // mixedTensorSplitCheck refuses tensor split in the mode at plan time.
 func mixedTensorSplitCheck(req *launchRequest, args []string) error {
 	if req == nil || !req.MixedVendorVulkan || !tensorSplitRequested(args, os.Environ()) {
@@ -455,35 +419,6 @@ func (c mixedHostChecks) waived() bool {
 	return false
 }
 
-func readSysfsInt(path string) (int64, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0, err
-	}
-	return strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-}
-
-// readAMDPowerCap reads power1_cap (microwatts) from the card's hwmon
-// directory.
-func readAMDPowerCap(dir string) (string, int, error) {
-	dirs, _ := filepath.Glob(filepath.Join(dir, "hwmon", "hwmon*"))
-	for _, d := range dirs {
-		v, err := readSysfsInt(filepath.Join(d, "power1_cap"))
-		if err == nil && v > 0 {
-			return d, int(v), nil
-		}
-	}
-	return "", 0, fmt.Errorf("no hwmon power1_cap")
-}
-
-// watts prints a power value in microwatts.
-func watts(uw int) string {
-	if uw%1000000 == 0 {
-		return strconv.Itoa(uw / 1000000)
-	}
-	return strconv.FormatFloat(float64(uw)/1e6, 'f', 1, 64)
-}
-
 // Our own running server, for the dry run (NOTES: plan without free cards).
 // A mixed launch records, once its server is ready, how much memory that
 // server added on each card. A dry run while that server still runs plans
@@ -503,26 +438,6 @@ type mixedServerRecord struct {
 type mixedHeldCard struct {
 	PCI    string `json:"pci"`
 	HeldMB int    `json:"held_mib"`
-}
-
-// procStartTime is field 22 of /proc/<pid>/stat, or "" when the process is
-// gone or a zombie. It tells the server from a later process with its PID.
-func procStartTime(pid int) string {
-	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
-	if err != nil {
-		return ""
-	}
-	s := string(data)
-	end := strings.LastIndexByte(s, ')')
-	if end < 0 {
-		return ""
-	}
-	f := strings.Fields(s[end+1:])
-	// f[0] is the state (field 3); field 22 is f[19].
-	if len(f) < 20 || f[0] == "Z" {
-		return ""
-	}
-	return f[19]
 }
 
 // mixedCardUsedMB reads one selected card's used memory now: nvidia-smi for an
@@ -712,39 +627,3 @@ func printInheritedServerEnv(label string, req *launchRequest, be *backendInfo, 
 		fmt.Fprintf(os.Stderr, "[%s] inherited environment that reaches the server and the fit tool: %s\n", label, strings.Join(env, " "))
 	}
 }
-
-// planDeviceLabeler names a plan's memory row the way the backend does. The
-// ledgers number devices as the backend sees them (the -ot and --device names
-// use the same index): backend-visible index v is the v-th card of the sorted
-// --gpus list, whose selection row (Vulkan1, ROCm0) is the name; without a
-// selection row it is the dialect prefix with v. nil for the CUDA-family
-// dialects, whose lines keep CUDA<index>.
-func planDeviceLabeler(req *launchRequest, be *backendInfo) func(int) string {
-	prefix := admissionRowPrefix(be)
-	if prefix == "" {
-		return nil
-	}
-	rows := map[int]string{}
-	if req != nil && req.vendorSelection != nil {
-		for _, d := range req.vendorSelection.Devices {
-			if d.Row != "" {
-				rows[d.Host] = d.Row
-			}
-		}
-	}
-	var hosts []int
-	if req != nil && strings.TrimSpace(req.GPUsFlag) != "" {
-		hosts, _ = parseGPUIndices(req.GPUsFlag) // sorted, as runtimeGPUCapabilities numbers them
-	}
-	return func(visible int) string {
-		if visible >= 0 && visible < len(hosts) {
-			if row, ok := rows[hosts[visible]]; ok {
-				return row
-			}
-		}
-		return prefix + strconv.Itoa(visible)
-	}
-}
-
-// cudaDeviceLabel is the label of the CUDA-family dialects.
-func cudaDeviceLabel(gpu int) string { return "CUDA" + strconv.Itoa(gpu) }

@@ -3,7 +3,7 @@
 # No GPU and no network: each case watches a `sleep` stand-in, breaks one fake sensor, and checks the exit code,
 # the stop, the trip file and that a bystander process survives. A pid whose start time is not the one given
 # (a reused pid) is refused without a stop.
-# Usage: scripts/mixed-watchdog-dryrun.sh <ggrun binary>
+# Usage: scripts/amd-watchdog-dryrun.sh <ggrun binary>
 # Prints one line per check and a total; exits 0 only if every check passed.
 set -u
 BIN=${1:?usage: $0 <ggrun binary>}
