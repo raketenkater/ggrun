@@ -969,6 +969,60 @@ func otherCardSMI(t *testing.T) (use func(card, usedMB int)) {
 	}
 }
 
+// nvidia-smi knows no AMD card, and one that hangs costs ten seconds for each
+// question. Its cards are asked as before, whatever else is selected.
+func TestAMDCardsMemoryIsNotAskedOfNvidiaSMI(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "asked")
+	h := &reservedHost{smi: t.TempDir()}
+	h.script(t, "nvidia-smi", "echo \"$*\" >> '"+log+"'\necho 5000\n")
+	t.Setenv("PATH", h.smi+string(os.PathListSeparator)+os.Getenv("PATH"))
+	caps := synthTwoNVIDIA()
+	for k := range 2 {
+		caps.GPUs = append(caps.GPUs, detect.PCIDisplay{Address: fmt.Sprintf("fffe:00:%02x.0", k), Driver: "amdgpu", VRAMTotalMB: 32752, VRAMUsedMB: 10}.GPU(len(caps.GPUs)))
+	}
+	for _, c := range []struct {
+		gpus  string
+		asked int // questions: baseline, comparison, admission and benchmark, per NVIDIA card
+		used  []int
+	}{
+		{"2,3", 0, []int{0, 0}},
+		{"1", 4, []int{5000}},
+		{"0,1", 8, []int{5000, 5000}},
+	} {
+		_ = os.Remove(log)
+		req := &launchRequest{GPUsFlag: c.gpus}
+		baseline := captureLaunchResourceBaseline(req, caps)
+		launchResourcesAtBaseline(baseline)
+		runtimeCaps, physical := runtimeGPUCapabilitiesForLaunch(caps, req, nil)
+		if peak := measuredLaunchVRAMMB(runtimeCaps, physical, nil); peak != 5000*c.asked/4 {
+			t.Errorf("--gpus %s: measured %d MiB", c.gpus, peak)
+		}
+		if c.asked == 0 {
+			// Without its memory file nothing says what an AMD card uses.
+			cards := servingCards(&placement.Strategy{Type: placement.MoEOffload}, runtimeCaps, physical, baseline)
+			if _, ok := servingCardUsedMB(cards[0]); ok || cards[0].MemoryFile {
+				t.Errorf("--gpus %s: a reading for %+v", c.gpus, cards[0])
+			}
+			cards[0].MemoryFile = true
+			servingCardUsedMB(cards[0])
+		}
+		data, _ := os.ReadFile(log)
+		if asked := strings.Count(string(data), "\n"); asked != c.asked {
+			t.Errorf("--gpus %s: asked %d times, want %d:\n%s", c.gpus, asked, c.asked, data)
+		}
+		for i, want := range c.used {
+			if got := baseline.GPUs[i].VRAMUsedMB; got != want {
+				t.Errorf("--gpus %s: baseline of card %d is %d MiB, want %d", c.gpus, i, got, want)
+			}
+			// Admission takes the live reading of an NVIDIA card, which is above
+			// the detected one, and keeps what sysfs said about an AMD card.
+			if got := runtimeCaps.GPUs[i].VRAMUsedMB; got != max(want, 10) {
+				t.Errorf("--gpus %s: admitted with %d MiB used, want %d", c.gpus, got, max(want, 10))
+			}
+		}
+	}
+}
+
 // Another server loads and unloads on card 0 while the launch, which does not
 // use that card, stops and starts: no wait compares its memory. A launch on
 // every card, and the launch's own card, are compared as before.

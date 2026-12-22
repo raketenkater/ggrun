@@ -178,6 +178,11 @@ func ownCards(req *launchRequest, caps *detect.Capabilities) *detect.Capabilitie
 	return &own
 }
 
+// onlyAMDCards reports a launch on AMD cards alone.
+func onlyAMDCards(caps *detect.Capabilities) bool {
+	return caps != nil && len(caps.GPUs) > 0 && !slices.ContainsFunc(caps.GPUs, func(g detect.GPU) bool { return !isAMDCard(g) })
+}
+
 // launchGPUs are the detected GPUs that a launch will run on, by its command
 // line and RESERVED_GPUS, before it is planned. AMD cards are not among them:
 // nvidia-smi, which these GPUs are compared with, does not know them. A value

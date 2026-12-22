@@ -270,7 +270,7 @@ func servingCards(strategy *placement.Strategy, runtimeCaps *detect.Capabilities
 		}
 		index := physicalGPUIndex(g.Index, visibleToPhysical)
 		address, _ := detect.CanonicalPCIAddress(g.PCIBusID)
-		cards = append(cards, servingCard{Name: g.Name, Address: address, Index: index, BaselineMB: used[index],
+		cards = append(cards, servingCard{Name: g.Name, Address: address, Index: index, AMD: isAMDCard(g), BaselineMB: used[index],
 			TotalMB: g.VRAMTotalMB + g.VRAMHeldBackMB - g.VRAMReservedMB})
 		_, cards[len(cards)-1].MemoryFile = cardMemoryFileMB("/", address)
 	}
@@ -321,6 +321,9 @@ func servingCardUsedMB(c servingCard) (int, bool) {
 	if c.MemoryFile {
 		return cardMemoryFileMB("/", c.Address)
 	}
+	if c.AMD {
+		return 0, false
+	}
 	return placement.ReadVRAMUsed(c.Index)
 }
 
@@ -341,6 +344,9 @@ func measureHeld(cards []servingCard, usedMB func(servingCard) (int, bool)) []se
 func gpuUsedMB(gpu detect.GPU) int {
 	if mb, ok := cardMemoryFileMB("/", gpu.PCIBusID); ok {
 		return mb
+	}
+	if isAMDCard(gpu) {
+		return 0
 	}
 	return placement.QueryVRAMUsed(gpu.Index)
 }

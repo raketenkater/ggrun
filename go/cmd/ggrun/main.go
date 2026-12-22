@@ -2298,8 +2298,10 @@ func runtimeGPUCapabilitiesWithUsage(caps *detect.Capabilities, req *launchReque
 	for i := range adjusted.GPUs {
 		physical := physicalGPUIndex(adjusted.GPUs[i].Index, visibleToPhysical)
 		usedFloor := adjusted.GPUs[i].VRAMUsedMB + plannedByPhysical[physical]
-		if liveUsed := liveUsedMB(physical); liveUsed > usedFloor {
-			usedFloor = liveUsed
+		if !isAMDCard(adjusted.GPUs[i]) {
+			if liveUsed := liveUsedMB(physical); liveUsed > usedFloor {
+				usedFloor = liveUsed
+			}
 		}
 		adjusted.GPUs[i].VRAMUsedMB = usedFloor
 	}
@@ -4944,6 +4946,10 @@ func stopFailedLaunchBeforeAdvisor(process *server.Process, baseline *detect.Cap
 	}
 }
 
+// isAMDCard reports a selected AMD card (vendorDeviceGPU). nvidia-smi knows
+// nothing about it, and one that hangs costs its whole timeout per question.
+func isAMDCard(gpu detect.GPU) bool { return gpu.Driver == "amdgpu" }
+
 func launchResourcesAtBaseline(baseline *detect.Capabilities) bool {
 	if baseline == nil {
 		return true
@@ -6378,7 +6384,7 @@ func cublasWorkspaceOOM(errorLineLower, deviceLine string, freeMB int, sampled b
 // backtrace helper that can deadlock, and the B2 and A1 backends sat alive like
 // that, holding their memory. nil when nothing could be sampled.
 func failedBackendFreeVRAM(runtime *detect.Capabilities) map[int]int {
-	if runtime == nil || len(runtime.GPUs) == 0 {
+	if runtime == nil || len(runtime.GPUs) == 0 || onlyAMDCards(runtime) {
 		return nil
 	}
 	out, err := boundexec.Output(boundexec.ProbeTimeout, "nvidia-smi", "--query-gpu=pci.bus_id,memory.free", "--format=csv,noheader,nounits")
@@ -7649,6 +7655,10 @@ func cmdLaunch(args []string) {
 	baselineVRAM := map[int]int{}
 	if runtimeCaps != nil && len(runtimeCaps.GPUs) > 0 {
 		for _, g := range runtimeCaps.GPUs {
+			if isAMDCard(g) {
+				baselineVRAM[g.Index] = 0
+				continue
+			}
 			baselineVRAM[g.Index] = placement.QueryVRAMUsed(physicalGPUIndex(g.Index, visibleToPhysical))
 		}
 	}
@@ -7711,7 +7721,7 @@ func cmdLaunch(args []string) {
 	modelusage.RecordLaunch(cfg.CacheDir, req.ModelPath)
 	if p.LogBuf != nil {
 		recordMeasuredLaunchProbes(req, cfg, model, strategy, be, runtimeCaps, p.LogBuf.String(), baselineVRAM, serverProcessPID(p))
-		noteBackendLoadedVRAM(serverProcessPID(p))
+		noteBackendLoadedVRAM(runtimeCaps, serverProcessPID(p))
 	}
 	// Allocation evidence seeds optimizer candidates; it must never replace a
 	// healthy baseline before a matched workload comparison. In particular,
@@ -8036,7 +8046,7 @@ func cmdLaunch(args []string) {
 				return recoveryFailed(err)
 			}
 			restoreMemoryLimits(p, highMB, maxMB)
-			noteBackendLoadedVRAM(serverProcessPID(p))
+			noteBackendLoadedVRAM(runtimeCaps, serverProcessPID(p))
 			amdProfileEvidenceSettled(req, os.Stderr) // says so when a GPU reset dropped COMPUTE
 			return adopt(p, strategy, serverArgs)
 		}
@@ -8082,7 +8092,7 @@ func cmdLaunch(args []string) {
 				}
 				if newP.LogBuf != nil {
 					recordMeasuredLaunchProbes(req, cfg, model, newStrategy, be, runtimeCaps, newP.LogBuf.String(), baselineVRAM, serverProcessPID(newP))
-					noteBackendLoadedVRAM(serverProcessPID(newP))
+					noteBackendLoadedVRAM(runtimeCaps, serverProcessPID(newP))
 				}
 				failedFree = nil
 				relaunchWatch := verifyWatch
@@ -9811,6 +9821,9 @@ func measuredLaunchVRAMMB(caps *detect.Capabilities, visibleToPhysical map[int]i
 	}
 	total := 0
 	for _, gpu := range caps.GPUs {
+		if isAMDCard(gpu) {
+			continue
+		}
 		physical := physicalGPUIndex(gpu.Index, visibleToPhysical)
 		used := placement.QueryVRAMUsed(physical) - baseline[gpu.Index]
 		if used > 0 {
