@@ -281,10 +281,13 @@ func launchOrderReplay(t *testing.T, c launchOrderCase, launch bool, prepare lau
 // the device variable the launch exports.
 func launchOrderInputs(t *testing.T, name string, dry planInputs, req *launchRequest, cfg *config.Config, envPrefix *string) planInputs {
 	t.Helper()
-	in := launchPlanInputs(req, cfg, nil, "", nil)
-	in.Answers = planAnswers{} // no terminal
-	in.Detect = func() (*detect.Capabilities, error) { return dry.Inventory(req.InventoryPath) }
-	in.Model, in.ResolveBackend, in.ListVulkan, in.Note = dry.Model, dry.ResolveBackend, dry.ListVulkan, dry.Note
+	// Every read of the host stays the replay's fake: a launch that starts on
+	// this host's sysfs could change a real card's power profile.
+	in, real := dry, launchPlanInputs(req, cfg, nil, "", nil)
+	in.Policy, in.Config, in.Staged, in.Escalate = real.Policy, real.Config, real.Staged, real.Escalate
+	if req.InventoryPath != "" {
+		in.Detect = func() (*detect.Capabilities, error) { return dry.Inventory(req.InventoryPath) }
+	}
 	in.ContainHost = validateHostMemoryContainment
 	in.RepairArgv = nil // it runs the backend
 	in.Prepare = func(model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) error {
