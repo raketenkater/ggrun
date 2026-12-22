@@ -108,6 +108,29 @@ func sensorUnreadable(err error) bool {
 	return errors.As(err, &unreadable)
 }
 
+// amdDecides picks the error that counts: one that is no unreadable sensor is
+// final, a hung read is not repeated, otherwise the first one.
+func amdDecides(errs ...error) error {
+	rank := func(err error) int {
+		switch {
+		case err == nil:
+			return 0
+		case !sensorUnreadable(err):
+			return 3
+		case errors.Is(err, errAMDNoAnswer):
+			return 2
+		}
+		return 1
+	}
+	var decides error
+	for _, err := range errs {
+		if rank(err) > rank(decides) {
+			decides = err
+		}
+	}
+	return decides
+}
+
 const (
 	// amdReadTimeout bounds one sensor read: a hung driver must end in a
 	// stop, not in a watchdog that waits with it.
@@ -204,7 +227,9 @@ func (c amdCard) value(name string) (int, error) {
 
 // amdCardLimits finds the card's hwmon directory under root (the filesystem
 // root of /sys) and derives its stop values: the card's critical values,
-// lowered by the configured ones.
+// lowered by the configured ones. With an error the card still carries the stop
+// values that are known: a sensor whose critical value cannot be read has the
+// configured limit, or none.
 func amdCardLimits(root, pci string, l amdLimits) (amdCard, error) {
 	c := amdCard{PCI: pci, CapW: l.MaxCapW}
 	dir := filepath.Join(root, "sys", "bus", "pci", "devices", pci, "hwmon")
@@ -219,27 +244,26 @@ func amdCardLimits(root, pci string, l amdLimits) (amdCard, error) {
 			break
 		}
 	}
-	critJ, err := c.value("temp2_crit")
-	if err != nil {
-		return c, err
-	}
-	critM, err := c.value("temp3_crit")
-	if err != nil {
-		return c, err
-	}
+	critJ, errJ := c.value("temp2_crit")
+	critM, errM := c.value("temp3_crit")
 	c.CritJ, c.CritM = critJ/1000, critM/1000
-	c.StopJ = c.CritJ - l.JunctionCritMarginC
-	if l.JunctionStopC > 0 {
-		c.StopJ = min(c.StopJ, l.JunctionStopC)
+	c.StopJ, c.StopM = l.JunctionStopC, l.MemStopC
+	if errJ == nil {
+		c.StopJ = c.CritJ - l.JunctionCritMarginC
+		if l.JunctionStopC > 0 {
+			c.StopJ = min(c.StopJ, l.JunctionStopC)
+		}
 	}
-	c.StopM = c.CritM
-	if l.MemStopC > 0 {
-		c.StopM = min(c.StopM, l.MemStopC)
+	if errM == nil {
+		c.StopM = c.CritM
+		if l.MemStopC > 0 {
+			c.StopM = min(c.StopM, l.MemStopC)
+		}
 	}
-	if c.StopJ <= 0 || c.StopM <= 0 {
+	if errJ == nil && c.StopJ <= 0 || errM == nil && c.StopM <= 0 {
 		return c, fmt.Errorf("%s: no usable stop value: junction %d C (critical %d C, AMD_JUNCTION_CRIT_MARGIN_C %d), memory %d C (critical %d C)", pci, c.StopJ, c.CritJ, l.JunctionCritMarginC, c.StopM, c.CritM)
 	}
-	return c, nil
+	return c, amdDecides(errJ, errM)
 }
 
 // amdReading is one reading of one card.
@@ -248,32 +272,54 @@ type amdReading struct {
 	CapUW         int // microwatts, compared exactly; 0: not watched
 }
 
-// read returns the card's watched readings, or an error naming the
-// unreadable file.
-func (c amdCard) read() (amdReading, error) {
-	junction, err := c.value("temp2_input")
-	if err != nil {
-		return amdReading{}, err
+// read returns the card's watched readings. Its error names a file that could
+// not be read; the other values are still there. All are read at the same time:
+// one that hangs costs one amdReadTimeout, and next to nothing once another
+// value is over its limit.
+func (c amdCard) read() (r amdReading, err error) {
+	type answer struct {
+		i, v int
+		err  error
 	}
-	mem, err := c.value("temp3_input")
-	if err != nil {
-		return amdReading{}, err
-	}
-	r := amdReading{Junction: junction / 1000, Mem: mem / 1000}
+	names := []string{"temp2_input", "temp3_input"}
 	if c.CapW > 0 {
-		if r.CapUW, err = c.value("power1_cap"); err != nil {
-			return amdReading{}, err
+		names = append(names, "power1_cap")
+	}
+	answers := make(chan answer, len(names))
+	for i, name := range names {
+		go func() { v, err := c.value(name); answers <- answer{i, v, err} }()
+	}
+	errs := make([]error, len(names))
+	var enough <-chan time.Time
+	for range names {
+		select {
+		case a := <-answers:
+			errs[a.i] = a.err
+			switch a.i {
+			case 0:
+				r.Junction = a.v / 1000
+			case 1:
+				r.Mem = a.v / 1000
+			case 2:
+				r.CapUW = a.v
+			}
+		case <-enough:
+			return r, amdDecides(errs...)
+		}
+		if _, code := c.verdict(r); code != 0 && enough == nil {
+			enough = time.After(amdRetryAfter)
 		}
 	}
-	return r, nil
+	return r, amdDecides(errs...)
 }
 
-// verdict is the stop reason and exit code for one reading, or "" and 0.
+// verdict is the stop reason and exit code for one reading, or "" and 0. A
+// value that was not read, or has no known stop, is not judged.
 func (c amdCard) verdict(r amdReading) (string, int) {
 	switch {
-	case r.Junction >= c.StopJ:
+	case c.StopJ > 0 && r.Junction >= c.StopJ:
 		return fmt.Sprintf("%s junction %d C >= stop %d C", c.PCI, r.Junction, c.StopJ), wdExitTemp
-	case r.Mem >= c.StopM:
+	case c.StopM > 0 && r.Mem >= c.StopM:
 		return fmt.Sprintf("%s memory %d C >= stop %d C", c.PCI, r.Mem, c.StopM), wdExitTemp
 	case c.CapW > 0 && r.CapUW > c.CapW*1000000:
 		return fmt.Sprintf("%s power cap %s W > %d W (AMD_POWER_CAP_W)", c.PCI, watts(r.CapUW), c.CapW), wdExitCap
@@ -298,59 +344,109 @@ func describeAMDCards(cards []amdCard) string {
 	return strings.Join(parts, "; ")
 }
 
-// amdReadCard derives the card's stop values and reads it, waking it first if
+// amdLook is one look at one card. A value over its limit (code) and one that
+// cannot be read (err) can come together; then the limit decides, because only
+// an unreadable sensor may end by itself.
+type amdLook struct {
+	card    amdCard
+	reading amdReading
+	asleep  bool
+	why     string
+	code    int
+	err     error
+}
+
+// judge takes in what a read of the card gave. It returns nil, so amdPersist
+// reads nothing again, once a value is over its limit.
+func (k *amdLook) judge(err error) error {
+	k.err = err
+	if k.why, k.code = k.card.verdict(k.reading); k.code != 0 {
+		return nil
+	}
+	return err
+}
+
+// amdLookAtCard derives the card's stop values and reads it, waking it first if
 // it is suspended.
-func amdReadCard(root, pci string, l amdLimits) (c amdCard, r amdReading, err error) {
-	read := func() (err error) {
-		if c, err = amdCardLimits(root, pci, l); err == nil {
-			r, err = c.read()
+func amdLookAtCard(root, pci string, l amdLimits) (k amdLook) {
+	read := func() error {
+		var limitErr, readErr error
+		k.card, limitErr = amdCardLimits(root, pci, l)
+		k.reading = amdReading{}
+		if k.card.Hwmon != "" {
+			k.reading, readErr = k.card.read()
 		}
-		return err
+		return k.judge(amdDecides(limitErr, readErr))
 	}
 	asleep, err := amdPersist(root, pci, read)
 	if !asleep {
-		return c, r, err
+		return k
 	}
 	node, wakeErr := amdWake(root, pci)
 	if wakeErr != nil {
-		return c, r, fmt.Errorf("%w; the card is suspended and could not be woken: %v", err, wakeErr)
+		k.err = fmt.Errorf("%w; the card is suspended and could not be woken: %v", err, wakeErr)
+		return k
 	}
 	defer node.Close()
-	_, err = amdPersist(root, pci, read)
-	return c, r, err
+	_, _ = amdPersist(root, pci, read)
+	return k
+}
+
+// amdLookAtAll looks at n cards at the same time, so a hung one delays no other.
+// over is the first found over a limit; unless all is set, the rest is then not
+// waited for.
+func amdLookAtAll(n int, all bool, look func(i int) amdLook) (looks []amdLook, over *amdLook) {
+	type answer struct {
+		i int
+		k amdLook
+	}
+	answers := make(chan answer, n)
+	for i := range n {
+		go func() { answers <- answer{i, look(i)} }()
+	}
+	looks = make([]amdLook, n)
+	for range n {
+		a := <-answers
+		looks[a.i] = a.k
+		if a.k.code != 0 && over == nil {
+			if over = &looks[a.i]; !all {
+				break
+			}
+		}
+	}
+	return looks, over
+}
+
+// amdReadable is the cards of looks, or the error of one that cannot be watched.
+func amdReadable(looks []amdLook) ([]amdCard, error) {
+	cards, errs := make([]amdCard, len(looks)), make([]error, len(looks))
+	for i, k := range looks {
+		cards[i], errs[i] = k.card, k.err
+	}
+	if err := amdDecides(errs...); err != nil {
+		return nil, err
+	}
+	return cards, nil
 }
 
 // amdReadCards derives every card's stop values and reads it. Its error means
 // a card cannot be watched.
-func amdReadCards(root string, pcis []string, l amdLimits) ([]amdCard, []amdReading, error) {
-	cards := make([]amdCard, 0, len(pcis))
-	readings := make([]amdReading, 0, len(pcis))
-	for _, pci := range pcis {
-		c, r, err := amdReadCard(root, pci, l)
-		if err != nil {
-			return nil, nil, err
-		}
-		cards, readings = append(cards, c), append(readings, r)
-	}
-	return cards, readings, nil
+func amdReadCards(root string, pcis []string, l amdLimits) ([]amdCard, error) {
+	looks, _ := amdLookAtAll(len(pcis), true, func(i int) amdLook { return amdLookAtCard(root, pcis[i], l) })
+	return amdReadable(looks)
 }
 
 // amdCheckCards is the start check: every card readable and below every
 // stop value.
 func amdCheckCards(root string, pcis []string, l amdLimits) ([]amdCard, error) {
-	cards, readings, err := amdReadCards(root, pcis, l)
-	if err != nil {
-		return nil, err
-	}
-	for i, c := range cards {
-		switch why, code := c.verdict(readings[i]); code {
-		case wdExitTemp:
-			return nil, fmt.Errorf("%s; fix: let the card cool down and check its fans", why)
-		case wdExitCap:
-			return nil, fmt.Errorf("%s; fix: echo %d | sudo tee %s", why, c.CapW*1000000, filepath.Join(c.Hwmon, "power1_cap"))
+	looks, over := amdLookAtAll(len(pcis), false, func(i int) amdLook { return amdLookAtCard(root, pcis[i], l) })
+	if over != nil {
+		if over.code == wdExitCap {
+			return nil, fmt.Errorf("%s; fix: echo %d | sudo tee %s", over.why, over.card.CapW*1000000, filepath.Join(over.card.Hwmon, "power1_cap"))
 		}
+		return nil, fmt.Errorf("%s; fix: let the card cool down and check its fans", over.why)
 	}
-	return cards, nil
+	return amdReadable(looks)
 }
 
 // amdHostChecks are the refusals of a launch on AMD cards. Root is the
@@ -537,7 +633,7 @@ func (c amdHostChecks) watch(req *launchRequest, caps *detect.Capabilities, be *
 	var w amdWatch
 	var unread []string
 	for _, pci := range amdgpu {
-		if _, _, err := amdReadCards(c.Root, []string{pci}, c.Limits); err != nil {
+		if _, err := amdReadCards(c.Root, []string{pci}, c.Limits); err != nil {
 			unread = append(unread, err.Error())
 			continue
 		}
@@ -562,7 +658,7 @@ func (c amdHostChecks) dryRun(req *launchRequest, caps *detect.Capabilities, be 
 	if len(w.Cards) == 0 {
 		return lines, nil
 	}
-	cards, _, err := amdReadCards(c.Root, w.Cards, c.Limits)
+	cards, err := amdReadCards(c.Root, w.Cards, c.Limits)
 	if err != nil {
 		return lines, explainUnreadable(err)
 	}

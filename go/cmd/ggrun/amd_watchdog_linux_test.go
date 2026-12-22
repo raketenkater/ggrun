@@ -980,6 +980,117 @@ func TestAMDHungSensorRead(t *testing.T) {
 	}
 }
 
+// Every value that can be read is judged, on every card: one over its limit
+// decides the kind of the stop, whatever else cannot be read at that moment.
+func TestAMDLimitWinsOverAnUnreadableSensor(t *testing.T) {
+	gone := func(c fakeCard, name string) { _ = os.Remove(filepath.Join(c.hwmon(), name)) }
+	for name, tc := range map[string]struct {
+		breakIt func(t *testing.T, a, b fakeCard) // the limit first, so no reading sees only the other
+		code    int
+		message string
+		// critical says that the start check alone can see it: a running watchdog
+		// knows the critical values.
+		critical bool
+	}{
+		"other card hot": {func(t *testing.T, a, b fakeCard) { b.set(t, "temp2_input", 120000); gone(a, "temp2_input") },
+			wdExitTemp, wdCardB + " junction 120 C", false},
+		"other card hot, whole card gone": {func(t *testing.T, a, b fakeCard) {
+			b.set(t, "temp2_input", 120000)
+			_ = os.RemoveAll(filepath.Join(a.root, "sys", "bus", "pci", "devices", a.pci))
+		}, wdExitTemp, wdCardB + " junction 120 C", false},
+		"other card over its cap": {func(t *testing.T, a, b fakeCard) { b.set(t, "power1_cap", 300000000); gone(a, "temp2_input") },
+			wdExitCap, wdCardB + " power cap 300 W", false},
+		"junction hot, memory unreadable": {func(t *testing.T, a, b fakeCard) { a.set(t, "temp2_input", 120000); gone(a, "temp3_input") },
+			wdExitTemp, wdCardA + " junction 120 C", false},
+		"memory hot, junction unreadable": {func(t *testing.T, a, b fakeCard) { a.set(t, "temp3_input", 120000); gone(a, "temp2_input") },
+			wdExitTemp, wdCardA + " memory 120 C", false},
+		"cap raised, junction unreadable": {func(t *testing.T, a, b fakeCard) { a.set(t, "power1_cap", 300000000); gone(a, "temp2_input") },
+			wdExitCap, wdCardA + " power cap 300 W", false},
+		"other card hot, sensor hangs": {func(t *testing.T, a, b fakeCard) { b.set(t, "temp2_input", 120000); a.hang(t, "temp2_input") },
+			wdExitTemp, wdCardB + " junction 120 C", false},
+		"memory hot, junction hangs": {func(t *testing.T, a, b fakeCard) { a.set(t, "temp3_input", 120000); a.hang(t, "temp2_input") },
+			wdExitTemp, wdCardA + " memory 120 C", false},
+		"memory hot, critical junction unreadable": {func(t *testing.T, a, b fakeCard) { a.set(t, "temp3_input", 120000); gone(a, "temp2_crit") },
+			wdExitTemp, wdCardA + " memory 120 C", true},
+		"junction over the configured stop, critical unreadable": {func(t *testing.T, a, b fakeCard) { a.set(t, "temp2_input", 90000); gone(a, "temp2_crit") },
+			wdExitTemp, wdCardA + " junction 90 C >= stop 90 C", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			cards := []string{wdCardA, wdCardB}
+			a, b := newFakeCard(t, root, wdCardA, 110), newFakeCard(t, root, wdCardB, 110)
+			if tc.critical {
+				tc.breakIt(t, a, b)
+			} else {
+				target := startTarget(t, false)
+				trip, log, armed, code := filepath.Join(t.TempDir(), "trip"), &syncBuilder{}, make(chan struct{}), make(chan int, 1)
+				// A long interval: both changes fall between two readings.
+				go func() {
+					code <- runWatchdog(watchdogConfig{PID: target.Process.Pid, Cards: cards, Root: root, Limits: wdLimits, Interval: time.Second,
+						Grace: 300 * time.Millisecond, Log: log, TripFile: trip, Armed: func() { close(armed) }})
+				}()
+				<-armed
+				time.Sleep(200 * time.Millisecond)
+				begin := time.Now()
+				tc.breakIt(t, a, b)
+				got := waitCode(t, code)
+				data, _ := os.ReadFile(trip)
+				if kind, why := parseAMDTrip(string(data)); got != tc.code || kind != tc.code || !strings.Contains(why, tc.message) {
+					t.Errorf("exit %d, want %d, trip file %q\n%s", got, tc.code, data, log.String())
+				}
+				if took := time.Since(begin); took >= amdReadTimeout {
+					t.Errorf("the stop took %s: it waited for a sensor that does not answer", took)
+				}
+			}
+			begin := time.Now()
+			_, err := amdCheckCards(root, cards, wdLimits)
+			if err == nil || sensorUnreadable(err) || !strings.Contains(err.Error(), tc.message) {
+				t.Errorf("start check: %v", err)
+			}
+			if took := time.Since(begin); took >= amdReadTimeout {
+				t.Errorf("the start check took %s", took)
+			}
+			// The dry run and the launch still see that the card cannot be watched.
+			if _, err := amdReadCards(root, cards, wdLimits); !strings.Contains(name, "hang") && !sensorUnreadable(err) {
+				t.Errorf("readable: %v", err)
+			}
+		})
+	}
+}
+
+// A value over its limit is not read again because another one failed: it could
+// be back below by then.
+func TestAMDLimitIsNotReadAgain(t *testing.T) {
+	unreadable := &amdUnreadableError{PCI: wdCardA, Path: "temp3_input", Err: os.ErrNotExist}
+	for junction, want := range map[int]int{120: 1, 50: 2} {
+		calls, k := 0, amdLook{card: amdCard{PCI: wdCardA, StopJ: 90}}
+		_, err := amdPersist(t.TempDir(), wdCardA, func() error {
+			calls++
+			k.reading.Junction = junction
+			return k.judge(unreadable)
+		})
+		if calls != want || k.err != unreadable || (k.code == wdExitTemp) != (junction == 120) || (err == nil) != (junction == 120) {
+			t.Errorf("junction %d: %d reads, code %d, %v, %v", junction, calls, k.code, k.err, err)
+		}
+	}
+}
+
+// Cards that do not answer are waited for together, not one after the other.
+func TestAMDHungCardsAreWaitedForTogether(t *testing.T) {
+	root := t.TempDir()
+	a, b := newFakeCard(t, root, wdCardA, 110), newFakeCard(t, root, wdCardB, 110)
+	target := startTarget(t, false)
+	code, log := runWatchdogAsync(t, root, target.Process.Pid, []string{wdCardA, wdCardB}, filepath.Join(t.TempDir(), "trip"))
+	begin := time.Now()
+	for _, name := range []string{"temp2_input", "temp3_input"} {
+		a.hang(t, name)
+		b.hang(t, name)
+	}
+	if got, took := waitCode(t, code), time.Since(begin); got != wdExitUnreadable || took >= 2*amdReadTimeout {
+		t.Fatalf("exit %d after %s\n%s", got, took, log.String())
+	}
+}
+
 // Recent kernels refuse sensor reads of a runtime-suspended card. That is no
 // trip while the server idles; the same failure on an awake card is one.
 func TestWatchdogKeepsTheServerOfASuspendedCard(t *testing.T) {

@@ -412,7 +412,7 @@ func (w releaseWait) run(stop <-chan struct{}) error {
 					}
 					holder = unreadable.Error()
 					if errors.Is(unreadable, errAMDNoAnswer) {
-						pause = 10 * w.poll // every hung read leaves a thread behind
+						pause = 30 * w.poll // every hung read leaves a thread behind
 					}
 					break
 				}

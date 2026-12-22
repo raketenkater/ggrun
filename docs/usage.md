@@ -85,16 +85,16 @@ reaches its stop, or can no longer be read (a read that hangs for 3 seconds coun
 that process stops this launch's server and nothing else, killing it after 4 seconds if
 it does not end by itself. The launch starts no further one and exits with status 4,
 which [`ggrun.service`](../examples/systemd/ggrun.service) does not restart. One stop may
-end by itself: when a sensor of a serving server became unreadable, as in a driver reset,
-ggrun waits up to 5 minutes and restarts the server once the whole start check passes
-again, with a new watchdog (see [When the server dies or
-hangs](#when-the-server-dies-or-hangs)). If the card then reads too hot, its power cap or
-the fan service is wrong, or it stays unreadable, the stop is final. A card the
-driver has suspended while the server is idle is off, not a fault; the start check wakes
-it. A card whose temperature or critical value cannot be read is refused, and so is a
-card with more than 512 MiB in use by something else, a display included. The dry run
-prints the stop values and refuses an unreadable card too; a hot or busy card it only
-reports. These config keys tighten the checks:
+end by itself: when a sensor became unreadable while serving, as in a driver reset, and
+no value that could be read was over its limit, ggrun waits up to 5 minutes and restarts
+the server once the whole start check passes again, with a new watchdog (see [When the
+server dies or hangs](#when-the-server-dies-or-hangs)). If the card then reads too hot,
+its power cap or the fan service is wrong, or it stays unreadable, the stop is final. A
+card the driver has suspended while the server is idle is off, not a fault; the start
+check wakes it. A card whose temperature or critical value cannot be read is refused,
+and so is a card with more than 512 MiB in use by something else, a display included.
+The dry run prints the stop values and refuses an unreadable card too; a hot or busy
+card it only reports. These config keys tighten the checks:
 
 | Key | Effect |
 |---|---|

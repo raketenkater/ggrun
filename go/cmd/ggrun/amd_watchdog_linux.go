@@ -283,29 +283,35 @@ func runWatchdog(cfg watchdogConfig) int {
 			wrapperGoneLogged = true
 			logf("started pid %d is gone; still watching server pid %d", cfg.PID, server)
 		}
-		for _, c := range cards {
-			var r amdReading
-			asleep, err := amdPersist(cfg.Root, c.PCI, func() (err error) { r, err = c.read(); return err })
-			if asleep != sleeping[c.PCI] {
-				sleeping[c.PCI] = asleep
-				logf("%s suspended: %v", c.PCI, asleep)
+		looks, over := amdLookAtAll(len(cards), false, func(i int) amdLook {
+			k := amdLook{card: cards[i]}
+			k.asleep, _ = amdPersist(cfg.Root, k.card.PCI, func() (err error) { k.reading, err = k.card.read(); return k.judge(err) })
+			return k
+		})
+		if over != nil {
+			return trip(over.code, over.why)
+		}
+		var errs []error
+		for _, k := range looks {
+			c, r := k.card, k.reading
+			if k.asleep != sleeping[c.PCI] {
+				sleeping[c.PCI] = k.asleep
+				logf("%s suspended: %v", c.PCI, k.asleep)
 			}
-			if asleep {
+			if k.asleep {
 				continue
 			}
-			if err != nil {
-				return trip(wdExitUnreadable, "sensors unreadable: "+err.Error())
-			}
-			if tick%10 == 0 {
+			errs = append(errs, k.err)
+			if tick%10 == 0 && k.err == nil {
 				line := fmt.Sprintf("%s junction %d mem %d C", c.PCI, r.Junction, r.Mem)
 				if c.CapW > 0 {
 					line += " cap " + watts(r.CapUW) + " W"
 				}
 				logf("%s", line)
 			}
-			if why, code := c.verdict(r); why != "" {
-				return trip(code, why)
-			}
+		}
+		if err := amdDecides(errs...); err != nil {
+			return trip(wdExitUnreadable, "sensors unreadable: "+err.Error())
 		}
 		time.Sleep(cfg.Interval)
 	}
@@ -683,7 +689,7 @@ func installAMDGuard(req *launchRequest, caps *detect.Capabilities, be *backendI
 	if err := host.busyCheck(w); err != nil {
 		return fmt.Errorf("AMD temperature stop: refusing to start: %w", err)
 	}
-	cards, _, err := amdReadCards(host.Root, w.Cards, host.Limits)
+	cards, err := amdReadCards(host.Root, w.Cards, host.Limits)
 	if err != nil {
 		return fmt.Errorf("AMD temperature stop: refusing to start: %w", err)
 	}
