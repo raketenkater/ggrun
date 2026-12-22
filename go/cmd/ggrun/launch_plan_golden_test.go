@@ -18,6 +18,7 @@ import (
 	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/placement"
+	"github.com/raketenkater/ggrun/pkg/server"
 )
 
 // Golden launch plans over a synthetic hardware matrix (review W11, step 1).
@@ -390,12 +391,20 @@ func goldenPlanCases() []goldenPlanCase {
 // plan's environment map would then carry.
 func goldenPlanUnsetenv(t *testing.T, keys ...string) {
 	t.Helper()
+	keepHIPLaunch(t)
 	for _, key := range keys {
 		t.Setenv(key, "")
 		if err := os.Unsetenv(key); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+// keepHIPLaunch restores server.HIPLaunch, which applyGPUVisibility sets, after
+// a test.
+func keepHIPLaunch(t *testing.T) {
+	was := server.HIPLaunch
+	t.Cleanup(func() { server.HIPLaunch = was })
 }
 
 // goldenPlanDryRun plans one case the way cmdDryRun does, from

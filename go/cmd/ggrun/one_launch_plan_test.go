@@ -48,10 +48,10 @@ func oneLaunchBackend(t *testing.T, arch string, devices []string, computeMB, ho
 	dir := t.TempDir()
 	started = filepath.Join(dir, "started")
 	bin := filepath.Join(dir, "llama-server")
-	script := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --version ] && exit 0; done\n" +
+	cuda := "echo \"$CUDA_DEVICE_ORDER $CUDA_SCALE_LAUNCH_QUEUES\" >> '" + filepath.Join(dir, "cuda") + "'\n"
+	script := "#!/bin/sh\n" + cuda + "for a in \"$@\"; do [ \"$a\" = --version ] && exit 0; done\n" +
 		"[ -e '" + started + "' ] || printf '%s\\n' \"$@\" > '" + started + "'\nexit 1\n\x00" + arch + "\x00\n"
-	oracle := `#!/bin/sh
-ub=512; ctx=0; dev=` + strings.Join(devices, ",") + `; prev=
+	oracle := "#!/bin/sh\n" + cuda + `ub=512; ctx=0; dev=` + strings.Join(devices, ",") + `; prev=
 for a in "$@"; do
   case $prev in
     -ub|--ubatch-size) ub=$a ;;
@@ -164,6 +164,7 @@ func oneLaunchArgv(t *testing.T, host oneLaunchHost, model *placement.ModelProfi
 			t.Fatalf("dry run %v: %+v %+v %+v", args, planErr, refusal, plan)
 		}
 		t.Cleanup(plan.discardScratch)
+		oneLaunchCheckCUDAEnv(t, host, started)
 		if _, err := os.Stat(started); err == nil {
 			t.Fatal("the dry run started the backend")
 		}
@@ -196,7 +197,23 @@ func oneLaunchArgv(t *testing.T, host oneLaunchHost, model *placement.ModelProfi
 	if err != nil {
 		t.Fatalf("the launch started no backend: %v (%v)", err, startErr)
 	}
+	oneLaunchCheckCUDAEnv(t, host, started)
 	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"), server.LoadModeArgs(plan.ServerArgv)[1:]
+}
+
+// oneLaunchCheckCUDAEnv checks the CUDA variables that every run of the backend
+// and its oracle got: none on the AMD cards, whose build is a HIP one.
+func oneLaunchCheckCUDAEnv(t *testing.T, host oneLaunchHost, started string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(started), "cuda"))
+	if err != nil {
+		t.Fatalf("neither the backend nor its oracle ran: %v", err)
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		if amd := host.inventory == ""; (amd && line != " ") || (!amd && !strings.HasPrefix(line, "PCI_BUS_ID ")) {
+			t.Errorf("CUDA_DEVICE_ORDER and CUDA_SCALE_LAUNCH_QUEUES are %q, AMD cards %v", line, amd)
+		}
+	}
 }
 
 // oneLaunchAMDHost is amdHostChecksFromConfig on the simulated cards' sensors.

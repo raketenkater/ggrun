@@ -36,6 +36,7 @@
 ### Changed
 
 - A numeric `--gpus` is refused while `nvidia-smi` reports no GPU although an NVIDIA card is installed: the number could name an AMD card.
+- Launches of a HIP (ROCm) build no longer set `CUDA_DEVICE_ORDER` and `CUDA_SCALE_LAUNCH_QUEUES`.
 - `ggrun dry-run` replays the saved verified config a launch of the same scope would replay.
 - `ggrun dry-run` stops with exit 1 where a launch without a terminal would: a plan that needs disk-backed mmap is refused until `--mmap` approves it, and a plan the host-memory limit cannot contain is re-planned or refused.
 - `ggrun dry-run` applies what a launch learns before it loads: the reserve from the previous Claude Code run's out-of-memory log, and the removal of a generated flag the backend's parser rejects. It works on a private copy and saves nothing.

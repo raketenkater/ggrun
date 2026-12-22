@@ -456,6 +456,7 @@ func TestAMDSelectionOnHIP(t *testing.T) {
 		t.Setenv(key, value)
 	}
 	before := sortedEnviron()
+	keepHIPLaunch(t)
 	shown := applyGPUVisibility(req, backendDialect(be))
 	if shown != "ROCR_VISIBLE_DEVICES="+synthROCrID+" (unset CUDA_VISIBLE_DEVICES HIP_VISIBLE_DEVICES GPU_DEVICE_ORDINAL)" {
 		t.Fatalf("shown %q", shown)
@@ -745,7 +746,7 @@ func TestPlanLaunchAMDSelection(t *testing.T) {
 		if h.plan.EnvPrefix != "ROCR_VISIBLE_DEVICES="+synthROCrID || !reflect.DeepEqual(h.plan.EnvUnset, rocmHiddenVisibility) {
 			t.Fatalf("HIP env prefix %q unset %q", h.plan.EnvPrefix, h.plan.EnvUnset)
 		}
-		if want := map[string]string{"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "ROCR_VISIBLE_DEVICES": synthROCrID}; !reflect.DeepEqual(h.plan.Environment, want) {
+		if want := map[string]string{"ROCR_VISIBLE_DEVICES": synthROCrID}; !reflect.DeepEqual(h.plan.Environment, want) {
 			t.Fatalf("HIP environment %v, want %v", h.plan.Environment, want)
 		}
 		if h.listings != 1 || !containsString(h.hipEnv, "ROCR_VISIBLE_DEVICES="+synthROCrID) || h.plan.Backend.Dialect != "rocm" {

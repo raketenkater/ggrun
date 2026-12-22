@@ -600,12 +600,21 @@ func OverrideEnv(env, overrides []string) []string {
 	return append(out, overrides...)
 }
 
+// HIPLaunch says that this process starts its backend on AMD cards with a HIP
+// (ROCm) build, which the CUDA variables mean nothing to. It is set together
+// with the cards' ROCR_VISIBLE_DEVICES.
+var HIPLaunch bool
+
 // ChildEnv applies the process environment shared by initial and recovery
 // launches. PCI ordering keeps detected indices aligned with CUDA. For an
 // explicit multi-GPU split, llama.cpp documents larger CUDA launch queues as a
 // pipeline optimization; the measured parallel-4 MoE aggregate improved 2.3%.
-// A user-provided value always wins.
-func ChildEnv(env, args []string) []string {
+// A user-provided value always wins. A HIP launch (HIPLaunch) gets neither.
+func ChildEnv(env, args []string) []string { return ChildEnvFor(env, args, HIPLaunch) }
+
+// ChildEnvFor is ChildEnv for a plan, whose cards this process does not have in
+// its environment: hip says that its backend is a HIP build.
+func ChildEnvFor(env, args []string, hip bool) []string {
 	filtered := make([]string, 0, len(env)+2)
 	hasQueueOverride := false
 	for _, e := range env {
@@ -613,9 +622,15 @@ func ChildEnv(env, args []string) []string {
 			continue
 		}
 		if strings.HasPrefix(e, "CUDA_SCALE_LAUNCH_QUEUES=") {
+			if hip {
+				continue
+			}
 			hasQueueOverride = true
 		}
 		filtered = append(filtered, e)
+	}
+	if hip {
+		return libhub.ApplyToChildEnv(filtered)
 	}
 	filtered = append(filtered, "CUDA_DEVICE_ORDER=PCI_BUS_ID")
 	if !hasQueueOverride && hasMultiGPUSplit(args) {

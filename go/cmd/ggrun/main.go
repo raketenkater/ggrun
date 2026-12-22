@@ -2086,6 +2086,7 @@ func normalizePlacementAwareExtraArgs(req *launchRequest, args []string) []strin
 // --gpus nor --cpu was given.
 func applyGPUVisibility(req *launchRequest, backendTag string) string {
 	key, value := gpuVisibilityEnv(req, backendTag)
+	server.HIPLaunch = key == rocmVisibleDevicesKey
 	if key == "" {
 		return ""
 	}
@@ -9099,14 +9100,15 @@ func launchPlanEnvironment(serverArgs []string, envPrefix string, backendPath ..
 		"LD_LIBRARY_PATH":          true,
 	}
 	result := map[string]string{}
-	for _, item := range server.ChildEnv(os.Environ(), serverArgs) {
+	visKey, visValue, restricted := strings.Cut(envPrefix, "=")
+	for _, item := range server.ChildEnvFor(os.Environ(), serverArgs, visKey == rocmVisibleDevicesKey) {
 		key, value, ok := strings.Cut(item, "=")
 		if ok && allowed[key] {
 			result[key] = value
 		}
 	}
-	if key, value, ok := strings.Cut(envPrefix, "="); ok && key != "" {
-		result[key] = value
+	if restricted && visKey != "" {
+		result[visKey] = visValue
 	}
 	if len(backendPath) > 0 {
 		if stable, ok := libhub.StableLibraryPath(backendPath[0]); ok {
