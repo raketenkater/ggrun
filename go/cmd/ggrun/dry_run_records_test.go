@@ -11,6 +11,7 @@ import (
 
 	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
+	"github.com/raketenkater/ggrun/pkg/placement"
 )
 
 // dirContents maps every file below dir to its content.
@@ -162,4 +163,29 @@ func TestCopyRecordsSkipsWhatItCannotUse(t *testing.T) {
 	if err := copyRecords(filepath.Join(from, "missing"), to); err != nil {
 		t.Errorf("a cache that does not exist yet: %v", err)
 	}
+}
+
+// Without room for the private copy the dry run still shows its plan, says what
+// it skipped, and its estimate refuses what does not fit.
+func TestDryRunWithoutAPrivateCopy(t *testing.T) {
+	launchOrderTestEnv(t)
+	launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "gpu24/no-private-copy"}}, func(t *testing.T) {
+		oneLaunchFakeSMI(t)
+		model := amdPlanDense27B()
+		req, in, _ := oneLaunchInputs(t, oneLaunchNVIDIA24, model, 600, []string{model.Path})
+		t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+		plan, lines, refusal, planErr := planDryRun(req, in)
+		if planErr != nil || refusal != nil || len(plan.ServerArgv) == 0 {
+			t.Fatalf("plan %+v refusal %+v error %+v", plan, refusal, planErr)
+		}
+		if len(lines) != 1 || !strings.Contains(lines[0], "not run: could not copy the saved measurements") || !strings.Contains(lines[0], "flag check") {
+			t.Fatalf("lines %q", lines)
+		}
+		plan.Strategy = &placement.Strategy{Type: placement.DenseCPUOffload, ResourceLedger: &placement.ResourceLedger{Devices: []placement.DeviceResourceLedger{
+			{GPU: 0, FreeMB: 1587, ContextMB: 4000, SlackMB: -2758},
+		}}}
+		if _, refusal, again := dryRunPreflight(plan, false); refusal == nil || refusal.Code != 1 || again {
+			t.Fatalf("an estimate that does not fit: refusal %+v again %v", refusal, again)
+		}
+	})
 }

@@ -186,7 +186,8 @@ func dryRunPreflight(plan *launchPlan, replanned bool) (lines []string, refusal 
 	}
 	records, err := plan.scratchRecords()
 	if err != nil {
-		return []string{fmt.Sprintf("%s not run: could not copy the saved measurements: %v", tag, err)}, nil, false
+		// Only the plan's own estimate is left to judge it.
+		return []string{fmt.Sprintf("%s not run: could not copy the saved measurements: %v; the previous run's out-of-memory log and the backend's flag check are not applied either", tag, err)}, planFitRefusal(plan.Strategy), false
 	}
 	defer setPlanEnvironment(plan.EnvPrefix, plan.EnvUnset)()
 	recovery := newLaunchMemoryRecovery()

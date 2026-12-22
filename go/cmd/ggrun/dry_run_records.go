@@ -19,11 +19,14 @@ import (
 const scratchRecordsMaxBytes = 8 << 20
 
 // scratchRecords returns the plan's config with CacheDir and LogDir pointing at
-// the private copy, made on the first call.
-func (p *launchPlan) scratchRecords() (*config.Config, error) {
-	if p.scratch != nil {
-		return p.scratch, nil
+// the private copy, made on the first call. Without a copy the dry run goes on:
+// it skips the steps that need one, says so, and the estimate judges the fit
+// (dryRunPreflight).
+func (p *launchPlan) scratchRecords() (records *config.Config, err error) {
+	if p.scratch != nil || p.scratchErr != nil {
+		return p.scratch, p.scratchErr
 	}
+	defer func() { p.scratchErr = err }()
 	dir, err := os.MkdirTemp("", "ggrun-dry-run-")
 	if err != nil {
 		return nil, err

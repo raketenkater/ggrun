@@ -426,7 +426,7 @@ func settleLaunchArgv(plan *launchPlan, records *config.Config, repair argvRepai
 func (p *launchPlan) settleDryRunArgv(repair argvRepair) error {
 	records, err := p.scratchRecords()
 	if err != nil {
-		return fmt.Errorf("copy the saved measurements for the dry run: %w", err)
+		return nil // dryRunPreflight says what was skipped
 	}
 	defer setPlanEnvironment(p.EnvPrefix, p.EnvUnset)()
 	planned := p.Strategy
@@ -558,6 +558,7 @@ type launchPlan struct {
 	// scratch is the dry run's private copy of the saved evidence, in scratchDir.
 	scratch    *config.Config
 	scratchDir string
+	scratchErr error // why there is no copy
 }
 
 // planBackendProcess is the environment and memory scope a launch starts the
