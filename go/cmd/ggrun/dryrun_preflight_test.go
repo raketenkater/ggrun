@@ -16,6 +16,17 @@ import (
 	"github.com/raketenkater/ggrun/pkg/placement"
 )
 
+// dryRunPreflightOnce is dryRunPreflight's text for a plan that is already the
+// second one, so a failed admission is the refusal a launch ends with.
+func dryRunPreflightOnce(plan *launchPlan) (lines []string, refusal string) {
+	defer plan.discardScratch()
+	lines, planErr, _ := dryRunPreflight(plan, true)
+	if planErr != nil {
+		refusal = planErr.Message
+	}
+	return lines, refusal
+}
+
 // dryRunPreflightPlan is a dry run's plan of one AMD card on the gated path:
 // the fit tool prints oracle, sysfs reports usedMB in use, and the plan
 // counts heldMB of it as our own server's (planAroundOwnMixedServer).
@@ -41,31 +52,32 @@ func dryRunPreflightPlan(t *testing.T, oracle string, usedMB int, heldMB int) (*
 	return plan, cache
 }
 
-// The dry run runs the launch's memory preflight on its own argv. Where the
-// oracle's rows do not fit the card it prints the per-device arithmetic: a
-// refusal (cmdDryRun exits 1) for an argv the --mixed-* flags pin, a report
-// for a planner-owned argv, which a launch re-plans. Where they fit it says
-// so. It writes no evidence: a dry run changes nothing a later plan reads.
+// The dry run runs the launch's memory admission. Where the oracle's rows fit
+// no re-plan, a launch plans once more from what it measured and then refuses:
+// so does the dry run (cmdDryRun exits 1), with the per-device arithmetic. Where
+// they fit it says so. It files its measurements in the private copy only.
 func TestDryRunPreflightRefusesWhatTheLaunchPreflightRefuses(t *testing.T) {
 	plan, cache := dryRunPreflightPlan(t, gatedOracleRows, 26000, 0)
-	lines, refusal := dryRunPreflight(plan)
-	if refusal != "" || len(lines) != 1 || !strings.Contains(lines[0], "does not fit") || !strings.Contains(lines[0], "re-plans") ||
-		!strings.Contains(lines[0], "model=16000 context=1200 compute=400") {
-		t.Fatalf("a planner-owned argv the oracle shows short: lines %q refusal %q", lines, refusal)
+	if lines, refusal, again := dryRunPreflight(plan, false); refusal != nil || !again || len(lines) != 1 || !strings.Contains(lines[0], "planning once more") {
+		t.Fatalf("a first plan the oracle shows short: lines %q refusal %+v again %v", lines, refusal, again)
 	}
-	plan.Req.mixedSplit = &mixedSplit{}
-	lines, refusal = dryRunPreflight(plan)
-	if refusal == "" || len(lines) != 0 || !strings.Contains(refusal, "does not fit as printed") || !strings.Contains(refusal, "Vulkan0") ||
-		!strings.Contains(refusal, "model=16000 context=1200 compute=400") {
-		t.Fatalf("a pinned argv the oracle shows short was not refused: lines %q refusal %q", lines, refusal)
-	}
-	if entries, _ := os.ReadDir(cache); len(entries) != 0 {
-		t.Fatalf("the dry run wrote %d cache entries", len(entries))
+	plan.discardScratch()
+	for _, split := range []*mixedSplit{nil, {}} {
+		plan, cache = dryRunPreflightPlan(t, gatedOracleRows, 26000, 0)
+		plan.Req.mixedSplit = split
+		lines, refusal := dryRunPreflightOnce(plan)
+		if refusal == "" || len(lines) != 0 || !strings.Contains(refusal, "a launch would refuse") || !strings.Contains(refusal, "Vulkan0") ||
+			!strings.Contains(refusal, "model=16000 context=1200 compute=400") {
+			t.Fatalf("an argv no re-plan fits was not refused (split %v): lines %q refusal %q", split, lines, refusal)
+		}
+		if entries, _ := os.ReadDir(cache); len(entries) != 0 {
+			t.Fatalf("the dry run wrote %d cache entries", len(entries))
+		}
 	}
 
 	plan, _ = dryRunPreflightPlan(t, gatedOracleRows, 10, 0)
-	lines, refusal = dryRunPreflight(plan)
-	if refusal != "" || len(lines) != 1 || !strings.Contains(lines[0], "this argv fits") {
+	lines, refusal := dryRunPreflightOnce(plan)
+	if refusal != "" || len(lines) == 0 || !strings.Contains(lines[len(lines)-1], "this argv fits") {
 		t.Fatalf("a fitting argv: lines %q refusal %q", lines, refusal)
 	}
 }
@@ -75,23 +87,25 @@ func TestDryRunPreflightRefusesWhatTheLaunchPreflightRefuses(t *testing.T) {
 // only because our own server still holds the card.
 func TestDryRunPreflightCountsOwnServerAsFree(t *testing.T) {
 	plan, _ := dryRunPreflightPlan(t, gatedOracleRows, 26000, 26000)
-	lines, refusal := dryRunPreflight(plan)
-	if refusal != "" || len(lines) != 1 || !strings.Contains(lines[0], "this argv fits") {
+	lines, refusal := dryRunPreflightOnce(plan)
+	if refusal != "" || len(lines) == 0 || !strings.Contains(lines[len(lines)-1], "this argv fits") {
 		t.Fatalf("own server's memory was not counted as free: lines %q refusal %q", lines, refusal)
 	}
 }
 
 // The dry run's fit pass takes a paged lookup tier out of the Host row as the
 // launch's does, under the contract of the exact server and fit tool. The plan
-// without a tier keeps the row as reported.
+// without a tier keeps the row as reported (priced alone: the admission would
+// re-plan it to the paged tier the contract prefers).
 func TestDryRunPreflightExcludesAPagedLookupTier(t *testing.T) {
 	const tierMB = 51881
 	oracle := fmt.Sprintf(`Vulkan0 16000 1200 400\nHost %d 0 100\n`, 600+tierMB)
-	run := func(s *placement.Strategy) (string, preflightDevice) {
+	run := func(s *placement.Strategy) (dryRun, alone string, host preflightDevice) {
 		t.Helper()
 		plan, cache := dryRunPreflightPlan(t, oracle, 10, 0)
 		plan.Model.SparseLookupBytes, plan.Model.SparseLookupKind = tierMB<<20, "ngram"
 		plan.Strategy = s
+		args := plan.ServerArgv
 		plan.Backend.Help = reviewedLazyHelp
 		dir := filepath.Dir(plan.Backend.Path)
 		sums := map[string]string{}
@@ -109,26 +123,29 @@ func TestDryRunPreflightExcludesAPagedLookupTier(t *testing.T) {
 			"oracle": string(sparseLookupOracleInclusiveV1), "prefer": "paged", "review": "test review",
 		}))
 		stop := captureStderrForPureEnv(t)
-		lines, refusal := dryRunPreflight(plan)
-		stderr := stop()
-		if refusal != "" || len(lines) != 1 || !strings.Contains(lines[0], "this argv fits") {
+		lines, refusal := dryRunPreflightOnce(plan)
+		dryRun = stop()
+		if refusal != "" || len(lines) == 0 || !strings.Contains(lines[len(lines)-1], "this argv fits") {
 			t.Fatalf("lines %q refusal %q", lines, refusal)
 		}
-		out := preflightPlacement(plan.Req, plan.Backend, &configForPreflight{CacheDir: cache, DryRun: true}, plan.Caps, plan.Model, plan.Strategy, plan.ServerArgv)
+		stop = captureStderrForPureEnv(t)
+		out := preflightPlacement(plan.Req, plan.Backend, &configForPreflight{CacheDir: cache, DryRun: true}, plan.Caps, plan.Model, s, args)
+		alone = stop()
 		for _, d := range out.Evidence.Devices {
 			if d.Name == "Host" {
-				return stderr, d
+				return dryRun, alone, d
 			}
 		}
 		t.Fatalf("no Host row in %+v", out.Evidence)
-		return "", preflightDevice{}
+		return "", "", preflightDevice{}
 	}
 	paged := plainPlan()
 	paged.SparseLookupPolicy, paged.SparseLookupMB, paged.SparseLookupBytes = placement.SparseLookupPaged, tierMB, tierMB<<20
-	if stderr, host := run(paged); host.ModelMB != 600 || host.SparseLookupExcludedMB != tierMB || !strings.Contains(stderr, "resident host model is 600 MiB") {
-		t.Errorf("paged tier: Host row %+v, stderr %q", host, stderr)
+	const resident = "resident host model is 600 MiB"
+	if dryRun, alone, host := run(paged); host.ModelMB != 600 || host.SparseLookupExcludedMB != tierMB || !strings.Contains(dryRun, resident) || !strings.Contains(alone, resident) {
+		t.Errorf("paged tier: Host row %+v, stderr %q, %q", host, dryRun, alone)
 	}
-	if stderr, host := run(plainPlan()); host.ModelMB != 600+tierMB || host.SparseLookupExcludedMB != 0 || strings.Contains(stderr, "[sparse]") {
+	if _, stderr, host := run(plainPlan()); host.ModelMB != 600+tierMB || host.SparseLookupExcludedMB != 0 || strings.Contains(stderr, "[sparse]") {
 		t.Errorf("no tier: Host row %+v, stderr %q", host, stderr)
 	}
 }
@@ -155,7 +172,7 @@ func TestDryRunPreflightNeverStartsTheServer(t *testing.T) {
 			Strategy:   plainPlan(),
 			ServerArgv: []string{be.Path, "-m", model.Path},
 		}
-		lines, refusal := dryRunPreflight(plan)
+		lines, refusal := dryRunPreflightOnce(plan)
 		if refusal != "" || len(lines) != 1 || !strings.Contains(lines[0], "not run") || !strings.Contains(lines[0], "does not start") {
 			t.Fatalf("oracle %q: lines %q refusal %q", oracle, lines, refusal)
 		}
@@ -170,7 +187,7 @@ func TestDryRunPreflightNeverStartsTheServer(t *testing.T) {
 func TestDryRunPreflightSkipsAnInventoryPlan(t *testing.T) {
 	plan, _ := dryRunPreflightPlan(t, gatedOracleRows, 26000, 0)
 	plan.Req.InventoryPath = "inv.json"
-	lines, refusal := dryRunPreflight(plan)
+	lines, refusal := dryRunPreflightOnce(plan)
 	if refusal != "" || len(lines) != 1 || !strings.Contains(lines[0], "--inventory") {
 		t.Fatalf("inventory plan: lines %q refusal %q", lines, refusal)
 	}
@@ -180,8 +197,7 @@ func TestDryRunPreflightSkipsAnInventoryPlan(t *testing.T) {
 // an AMD card in one Vulkan server): the check runs on the plan's argv under
 // the plan's device environment and sees the free memory the plan saw,
 // including our own running server's, counted free only while that server
-// still runs. A deficit on a planner-owned argv is reported (a launch
-// re-plans); on an argv the --mixed-* flags pin it is a refusal.
+// still runs. A deficit no re-plan covers is a refusal.
 func TestDryRunPreflightThroughPlanLaunch(t *testing.T) {
 	launchOrderTestEnv(t)
 	c := launchOrderCase{goldenPlanCase: goldenPlanCase{name: "mixed/dense-small/dry-run-preflight", hw: "mixed3", model: "dense-small"}}
@@ -267,7 +283,7 @@ func TestDryRunPreflightThroughPlanLaunch(t *testing.T) {
 				t.Fatalf("plan failed: %+v", perr)
 			}
 			before, _ := os.ReadDir(cache)
-			lines, refusal := dryRunPreflight(plan)
+			lines, refusal := dryRunPreflightOnce(plan)
 			if after, _ := os.ReadDir(cache); len(after) != len(before) {
 				t.Fatalf("the dry run's check wrote to the cache: %d entries before, %d after", len(before), len(after))
 			}
@@ -278,15 +294,13 @@ func TestDryRunPreflightThroughPlanLaunch(t *testing.T) {
 		if refusal != "" || len(lines) != 1 || !strings.Contains(lines[0], "this argv fits") || !strings.Contains(lines[0], "Vulkan1") {
 			t.Fatalf("fitting argv: %q %q", lines, refusal)
 		}
-		// A planner-owned argv short on the AMD card: reported, exit 0.
-		lines, refusal, _ = run(synthAMDUsed, 0, false, 40000)
-		if refusal != "" || len(lines) != 1 || !strings.Contains(lines[0], "does not fit") || !strings.Contains(lines[0], "re-plans") {
-			t.Fatalf("planner-owned deficit: %q %q", lines, refusal)
-		}
-		// Pinned by --mixed-tensor-split: the same deficit is a refusal.
-		lines, refusal, _ = run(synthAMDUsed, 0, false, 40000, "--mixed-tensor-split", "1,1")
-		if refusal == "" || !strings.Contains(refusal, "does not fit as printed") || !strings.Contains(refusal, "model=40000") {
-			t.Fatalf("pinned deficit: %q %q", lines, refusal)
+		// Weights no re-plan can seat: refused, as by a launch, whether the
+		// planner or --mixed-tensor-split owns the split.
+		for _, extra := range [][]string{nil, {"--mixed-tensor-split", "1,1"}} {
+			lines, refusal, _ = run(synthAMDUsed, 0, false, 40000, extra...)
+			if len(lines) != 0 || !strings.Contains(refusal, "a launch would refuse") || !strings.Contains(refusal, "model=40000") {
+				t.Fatalf("deficit with %v: %q %q", extra, lines, refusal)
+			}
 		}
 		// Our own live server holds 29000 MiB of the AMD card: counted free.
 		lines, refusal, plan := run(30000, 29000, true, 6000)

@@ -298,7 +298,9 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		plan.Refusal = &planError{Code: 1, Message: fmt.Sprintf("Error: %v", refused), Err: refused}
 		return plan, nil
 	}
-	if in.Policy.FitRefusal {
+	// On this host the memory oracle prices the argv and decides, as in a launch
+	// (dryRunPreflight); the estimate refuses only where it cannot run.
+	if in.Policy.FitRefusal && fromInventory {
 		if plan.Refusal = planFitRefusal(strategy); plan.Refusal != nil {
 			return plan, nil
 		}
@@ -434,12 +436,12 @@ func (p *launchPlan) settleDryRunArgv(repair argvRepair) error {
 }
 
 // adopt makes a re-planned strategy and argv the dry run's plan: explained like
-// the first one when the strategy changed, with a launch's paths.
+// the first one when the strategy changed.
 func (p *launchPlan) adopt(planned, strategy *placement.Strategy, args []string) {
 	if strategy != planned {
 		strategy = explainServingOptimization(p.Req, p.scratch, p.Model, p.Backend, p.Caps, strategy, true)
 	}
-	p.Strategy, p.ServerArgv = strategy, p.savedPaths(args)
+	p.Strategy, p.ServerArgv = strategy, args
 }
 
 // describeProcess fills in what the dry run shows beside the argv.

@@ -528,23 +528,14 @@ func TestPlanLaunchEnvironmentHasLaunchOverridesAndNoCallerLeak(t *testing.T) {
 	}
 }
 
-// cmdDryRun hands planning to planLaunch: a planning call in its body would be
-// a second planner the goldens do not witness.
-func TestCmdDryRunDoesNotPlanItself(t *testing.T) {
+// Planning has one home: neither command repeats a step of planLaunch, or the
+// two could show and start different servers again.
+func TestCommandsDoNotPlanThemselves(t *testing.T) {
 	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var body *ast.BlockStmt
-	for _, decl := range file.Decls {
-		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "cmdDryRun" {
-			body = fn.Body
-		}
-	}
-	if body == nil {
-		t.Fatal("cmdDryRun not found in main.go")
-	}
-	forbidden := map[string]bool{
+	dryRun := map[string]bool{
 		"detect.Detect": true, "loadInventory": true, "config.Load": true, "loadConfigOrExit": true,
 		"resolveModelPath": true, "parseModel": true, "warnModelCompatibility": true,
 		"resolveLaunchBackend": true, "selectBackendForModel": true, "selectBackend": true,
@@ -559,29 +550,53 @@ func TestCmdDryRunDoesNotPlanItself(t *testing.T) {
 		"planBackendProcess": true, "backendStartOptions": true, "hostExpertPinningEnv": true,
 		"os.Setenv": true, "exposedHostWarning": true,
 	}
-	planCalls := 0
-	ast.Inspect(body, func(n ast.Node) bool {
-		var name string
-		switch e := n.(type) {
-		case *ast.Ident:
-			name = e.Name
-		case *ast.SelectorExpr:
-			if pkg, ok := e.X.(*ast.Ident); ok {
-				name = pkg.Name + "." + e.Sel.Name
+	// cmdLaunch reads the config, the model and the hardware itself, and its
+	// relaunches after a load rebuild an argv.
+	launch := map[string]bool{
+		"resolveLaunchBackend": true, "normalizeArchKVRequest": true, "applyBackendFeatureCompatibility": true,
+		"preflightBackendArch": true, "applyCachedBackendCapabilities": true, "applyRememberedClaudeSelfClassify": true,
+		"claudeReviewerReservation": true, "placementOptionsFromRequest": true, "placementOptionsFromRequestCaps": true,
+		"placement.Compute": true, "claudeCodeSlotAdjust": true, "applyCalibrationDecision": true,
+		"resumeContextPlan": true, "containHostMemory": true, "confirmRequiredMMap": true,
+		"recoverPreviousClaudeRuntimeOOM": true, "validateAndRepairBackendArgs": true, "exposedHostWarning": true,
+	}
+	for _, c := range []struct {
+		fn, plan  string
+		forbidden map[string]bool
+	}{{"cmdDryRun", "planDryRun", dryRun}, {"cmdLaunch", "planLaunch", launch}} {
+		var body *ast.BlockStmt
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == c.fn {
+				body = fn.Body
 			}
-		default:
+		}
+		if body == nil {
+			t.Fatalf("%s not found in main.go", c.fn)
+		}
+		planCalls := 0
+		ast.Inspect(body, func(n ast.Node) bool {
+			var name string
+			switch e := n.(type) {
+			case *ast.Ident:
+				name = e.Name
+			case *ast.SelectorExpr:
+				if pkg, ok := e.X.(*ast.Ident); ok {
+					name = pkg.Name + "." + e.Sel.Name
+				}
+			default:
+				return true
+			}
+			if c.forbidden[name] {
+				t.Errorf("%s refers to %s; planning belongs in planLaunch", c.fn, name)
+			}
+			if name == c.plan {
+				planCalls++
+			}
 			return true
+		})
+		if planCalls != 1 {
+			t.Errorf("%s refers to %s %d times, want once", c.fn, c.plan, planCalls)
 		}
-		if forbidden[name] {
-			t.Errorf("cmdDryRun refers to %s; planning belongs in planLaunch", name)
-		}
-		if name == "planLaunch" {
-			planCalls++
-		}
-		return true
-	})
-	if planCalls != 1 {
-		t.Fatalf("cmdDryRun refers to planLaunch %d times, want once", planCalls)
 	}
 }
 

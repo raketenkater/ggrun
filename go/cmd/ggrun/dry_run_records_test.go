@@ -11,7 +11,6 @@ import (
 
 	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
-	"github.com/raketenkater/ggrun/pkg/placement"
 )
 
 // dirContents maps every file below dir to its content.
@@ -119,16 +118,4 @@ func TestDryRunTakesTheLaunchsRecoverySteps(t *testing.T) {
 			t.Fatalf("the private copy %q was not removed: %v", dir, err)
 		}
 	})
-}
-
-// A catalog chat template is written into the cache and named in the argv: the
-// dry run names the path a launch uses, not its private copy.
-func TestDryRunArgvNamesTheSavedPaths(t *testing.T) {
-	plan := &launchPlan{Req: &launchRequest{}, Config: &config.Config{CacheDir: "/saved"}, Model: &placement.ModelProfile{},
-		scratch: &config.Config{CacheDir: "/scratch/cache"}}
-	got := plan.savedPaths([]string{"/scratch/cache-other", "--chat-template-file", "/scratch/cache/chat-templates/a.jinja"})
-	want := []string{"/scratch/cache-other", "--chat-template-file", "/saved/chat-templates/a.jinja"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
-	}
 }

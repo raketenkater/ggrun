@@ -937,6 +937,9 @@ type launchRequest struct {
 	// Derived at launch, not parsed from flags: unexported, so request
 	// snapshots (the launch-flag golden) do not carry it.
 	stagedModelPath string
+	// argvCacheDir is the saved cache directory while a dry run plans on its
+	// private copy: a path the argv names is the launch's.
+	argvCacheDir string
 }
 
 const (
@@ -3879,7 +3882,11 @@ func catalogTemplateArgs(req *launchRequest, cfg *config.Config, model *placemen
 			return nil
 		}
 	}
-	path, err := chattemplate.Materialize(cfg.CacheDir, entry)
+	cacheDir := cfg.CacheDir
+	if req.argvCacheDir != "" {
+		cacheDir = req.argvCacheDir
+	}
+	path, err := chattemplate.Materialize(cacheDir, entry)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[launch] warning: chat-template override for %s unavailable: %v\n", entry.Name, err)
 		return nil
@@ -5322,7 +5329,15 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 	retainTunedBatch := func(next *placement.Strategy) *placement.Strategy {
 		return tunedBatch.retain(next)
 	}
+	dry := memoryRecovery.dryRun
 	runtimeCaps, visibleToPhysical := runtimeGPUCapabilitiesForLaunch(caps, req, strategy)
+	preflightConfig := &configForPreflight{CacheDir: cacheDir, Work: work}
+	if dry != nil {
+		// The plan's own readings stand for the live ones, which would undo
+		// the credit for our own running server.
+		runtimeCaps, visibleToPhysical = runtimeGPUCapabilitiesWithUsage(caps, req, strategy, func(int) int { return 0 })
+		preflightConfig.DryRun, preflightConfig.OwnServerHeldMB = true, dry.OwnServerHeldMB
+	}
 	raiseApplies := stagedPrefillRaiseApplies(be, runtimeCaps)
 	placementOpts := func() placement.Options {
 		opts := startBoundaryReplanOptions(placementOptionsFromRequest(req, model, be, cfg.CacheDir))
@@ -5397,7 +5412,10 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 		// without paying for the load to learn it. Re-planned args loop back
 		// here, so every retry is re-gated too.
 		if strategy != nil {
-			preflight := preflightPlacement(req, be, &configForPreflight{CacheDir: cfg.CacheDir, Work: work}, runtimeCaps, model, strategy, serverArgs)
+			preflight := preflightPlacement(req, be, preflightConfig, runtimeCaps, model, strategy, serverArgs)
+			if dry != nil {
+				dry.Last = preflight
+			}
 			if adjustment := preflight.BackendAdjustment; adjustment != nil {
 				if exactAdmission {
 					return nil, strategy, serverArgs, exactAdmissionError(exactAdmissionCompat, adjustment.Reason, nil)
@@ -5590,7 +5608,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 				}
 				return nil, strategy, serverArgs, fmt.Errorf("memory preflight failed closed: %w", preflight.Err)
 			}
-			if preflight.ProbeUnavailable != "" {
+			if preflight.ProbeUnavailable != "" && dry == nil {
 				fmt.Fprintf(os.Stderr, "[launch] %s; continuing on the planner's estimate\n", preflight.ProbeUnavailable)
 			}
 			if preflight.CompanionRejected {
@@ -5785,7 +5803,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 			ubatchRaisedArgs = formatCommand(serverArgs) // one attempt, raised or not
 			backendTag := func(s *placement.Strategy) string { return scopedProbeBackendTagForStrategy(req, model, be, s) }
 			plan, ub, ctx := chooseStagedPrefillPlan(findFitParamsBin(be.Path, model.ModelArch), admittedPlans,
-				&configForPreflight{CacheDir: cfg.CacheDir, Work: work}, runtimeCaps, model, placementOpts(), backendTag,
+				preflightConfig, runtimeCaps, model, placementOpts(), backendTag,
 				resolveCtxFlag(req.CtxFlag, model.CTXTrain) == 0)
 			if ub > 0 {
 				base := admittedPlans[plan].strategy
@@ -5808,6 +5826,9 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 					continue
 				}
 			}
+		}
+		if dry != nil {
+			return nil, strategy, serverArgs, dry.startBoundary(req, caps, strategy, serverArgs)
 		}
 		if err := validateHostMemoryContainmentWaiting(req, caps, strategy); err != nil {
 			return nil, strategy, serverArgs, err
@@ -8710,11 +8731,12 @@ func cmdDryRun(args []string) {
 
 	// planLaunch prints nothing itself; its notes print here as they happen.
 	var plan *launchPlan
-	var planErr *planError
+	var preflightLines []string
+	var planErr, preflightRefusal *planError
 	runPlan := func() {
 		in := dryRunPlanInputs(printPlanNote)
 		in.AMDHost = amdHostChecksFromConfig
-		plan, planErr = planLaunch(req, in)
+		plan, preflightLines, preflightRefusal, planErr = planDryRun(req, in)
 	}
 	if req.EmitServerArgvJSON {
 		// stdout carries the plan document and nothing else: whatever planning
@@ -8728,6 +8750,7 @@ func cmdDryRun(args []string) {
 		os.Exit(planErr.Code)
 	}
 	defer plan.discardScratch()
+	req = plan.Req
 	strategy, be, serverArgs, envPrefix := plan.Strategy, plan.Backend, plan.ServerArgv, plan.EnvPrefix
 	if plan.Refusal != nil {
 		if !req.EmitServerArgvJSON {
@@ -8739,16 +8762,13 @@ func cmdDryRun(args []string) {
 	}
 
 	if req.EmitServerArgvJSON {
-		var preflightLines []string
-		var preflightRefusal string
-		withStdoutOnStderr(func() { preflightLines, preflightRefusal = dryRunPreflight(plan) })
 		for _, line := range preflightLines {
 			fmt.Fprintln(os.Stderr, line)
 		}
-		if preflightRefusal != "" {
-			fmt.Fprintln(os.Stderr, preflightRefusal)
+		if preflightRefusal != nil {
+			printPlanNote(preflightRefusal.note())
 			plan.discardScratch()
-			os.Exit(1)
+			os.Exit(preflightRefusal.Code)
 		}
 		planJSON := struct {
 			Schema               string                          `json:"schema"`
@@ -8805,7 +8825,6 @@ func cmdDryRun(args []string) {
 		fmt.Println(verdict)
 	}
 	// The launch's own memory preflight on the argv printed below.
-	preflightLines, preflightRefusal := dryRunPreflight(plan)
 	for _, line := range preflightLines {
 		fmt.Println(line)
 	}
@@ -8827,10 +8846,10 @@ func cmdDryRun(args []string) {
 	} else {
 		printDryRunClaudeNotice(req.ClaudeCode, req.ClaudeReviewerDisabled)
 	}
-	if preflightRefusal != "" {
-		fmt.Fprintln(os.Stderr, preflightRefusal)
+	if preflightRefusal != nil {
+		printPlanNote(preflightRefusal.note())
 		plan.discardScratch()
-		os.Exit(1)
+		os.Exit(preflightRefusal.Code)
 	}
 }
 

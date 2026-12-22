@@ -33,6 +33,9 @@ func (p *launchPlan) scratchRecords() (*config.Config, error) {
 	if scratch.NgramStageDir == "" { // staged copies stay where they are
 		scratch.NgramStageDir = filepath.Join(p.Config.CacheDir, "ngram-stage")
 	}
+	if p.Req.argvCacheDir == "" {
+		p.Req.argvCacheDir = p.Config.CacheDir
+	}
 	p.scratch, p.scratchDir = &scratch, dir
 	if err := copyRecords(p.Config.CacheDir, scratch.CacheDir); err != nil {
 		p.discardScratch()
@@ -61,21 +64,6 @@ func (p *launchPlan) discardScratch() {
 	}
 	_ = os.RemoveAll(p.scratchDir)
 	p.scratch, p.scratchDir = nil, ""
-}
-
-// savedPaths returns args with paths into the private copy (a materialized chat
-// template) replaced by the ones a launch uses.
-func (p *launchPlan) savedPaths(args []string) []string {
-	if p.scratch == nil {
-		return args
-	}
-	out := append([]string(nil), args...)
-	for i, arg := range out {
-		if rest, ok := strings.CutPrefix(arg, p.scratch.CacheDir+string(filepath.Separator)); ok {
-			out[i] = filepath.Join(p.Config.CacheDir, rest)
-		}
-	}
-	return out
 }
 
 func copyRecords(from, to string) error {
