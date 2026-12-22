@@ -776,7 +776,7 @@ func classifyAdvisorFailure(cause error) string {
 		errors.As(cause, &rejected)
 	}
 	switch {
-	case strings.Contains(message, "cuda") && strings.Contains(message, "out of memory"):
+	case (strings.Contains(message, "cuda") || strings.Contains(message, "rocm")) && strings.Contains(message, "out of memory"):
 		return "cuda_oom_after_deterministic_recovery"
 	// A companion (Auto reviewer, worker) is seated before the main model is
 	// packed (placement applyCompanionReservations), so no main-model reshape

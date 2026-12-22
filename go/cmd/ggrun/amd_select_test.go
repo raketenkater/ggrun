@@ -929,3 +929,14 @@ func TestLaunchLoopStopsOnTheBackendsDeviceLines(t *testing.T) {
 		})
 	}
 }
+
+// A card's bandwidth enters older evidence keys, so a link generation that had
+// no figure before keeps none.
+func TestVendorDeviceGPUBandwidthByGeneration(t *testing.T) {
+	for gen, want := range map[int]int{0: 0, 3: 985 * 16, 5: 3938 * 16, 6: 0} {
+		g := vendorDeviceGPU(vendorDevice{Display: detect.PCIDisplay{LinkGen: gen, LinkWidth: 16}})
+		if g.BandwidthMBps != want || (g.BandwidthSource != "") != (want > 0) {
+			t.Errorf("gen %d: %d MB/s from %q, want %d", gen, g.BandwidthMBps, g.BandwidthSource, want)
+		}
+	}
+}

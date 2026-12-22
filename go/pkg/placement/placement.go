@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -107,6 +108,16 @@ type Strategy struct {
 	TensorSplit        []float64 `json:"tensor_split,omitempty"`
 	SplitMode          string    `json:"split_mode,omitempty"` // graph, layer, row
 	MainGPU            int       `json:"main_gpu,omitempty"`
+	// Devices names the selected GPUs a card-subset plan uses, as indexes into
+	// the selection in the backend's device order. TensorSplit keeps one entry
+	// per selected GPU, zero for an unused one; the argv names the devices and
+	// carries the split over exactly those. Empty means every selected GPU.
+	Devices []int `json:"devices,omitempty"`
+	// LayoutNote says in one line which layout the card-subset planner chose
+	// and why, or why it left the plan to the default planner.
+	LayoutNote string `json:"layout_note,omitempty"`
+	// subsetNeedMB is the card-subset planner's price of each selected GPU.
+	subsetNeedMB []int
 	// PlacementPolicy records which internal topology hypothesis produced the
 	// complete split. It is diagnostic provenance, not a backend flag.
 	PlacementPolicy string `json:"placement_policy,omitempty"`
@@ -907,6 +918,12 @@ type Options struct {
 	HostWeightOffload       string
 	OpOffloadMinBatchEnv    string
 	OpOffloadMinBatchEnvSet bool
+
+	// CardSubset, when set, lets the experimental card-subset planner decide
+	// the plans of its model class (see cardsubset.go).
+	CardSubset *CardSubsetOptions
+	// subset is that planner's own request to one exact-context pass.
+	subset *subsetRequest
 }
 
 // ScopedBackendCacheTag returns the cache/probe namespace for a backend and
@@ -948,7 +965,8 @@ func backendCacheTag(opts Options) string {
 	if tag == "" {
 		tag = opts.BackendTag
 	}
-	return SparseLookupScopedTag(ScopedBackendFeatureTag(ScopedBackendCacheTag(tag, opts.WorkloadProfile), opts.SWAFull),
+	return SparseLookupScopedTag(
+		CardSubsetScopedTag(ScopedBackendFeatureTag(ScopedBackendCacheTag(tag, opts.WorkloadProfile), opts.SWAFull), opts.subset != nil),
 		opts.sparseLookupPolicy)
 }
 
@@ -1203,6 +1221,9 @@ func Compute(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Str
 	}
 	if model != nil && model.SparseLookupBytes > 0 && opts.sparseLookupPolicy == "" {
 		return computeSparseLookup(caps, model, opts)
+	}
+	if opts.CardSubset != nil {
+		return computeCardSubset(caps, model, opts)
 	}
 	if opts.ContextSize > 0 {
 		return computeResolvedStrategy(caps, model, opts)
@@ -2001,6 +2022,14 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 		LoadMeasuredPromptCache(opts.CacheDir, model, s, backendCacheTag(opts), caps.GPUs)
 	}
 
+	// The card-subset planner decides the layout before any saved plan is read;
+	// a record may only confirm the decision.
+	if opts.subset != nil {
+		if err := planCardSubsetLayout(s, caps, model, totalSizeMB, kvTotalMB, opts); err != nil {
+			return nil, err
+		}
+	}
+
 	// Persist/reuse this exact placement under a key that includes kv placement,
 	// ctx, ubatch, backend, and the GPU set — computed from the now-resolved
 	// strategy so the launcher (save) and this load agree byte-for-byte.
@@ -2017,7 +2046,7 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 			placeFile = s.PlacementCachePath
 		}
 	}
-	if opts.SkipPlacementCache || opts.SkipCachedConfig {
+	if opts.SkipPlacementCache || opts.SkipCachedConfig || opts.subset != nil {
 		placeFile = ""
 	}
 	// Verified-config reuse: start directly from a full config that previously
@@ -2053,6 +2082,10 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 						fmt.Fprintf(os.Stderr, "[verified] explicit %s invalidates the saved config for this scope; re-planning\n", flag)
 						restored = nil
 					}
+				}
+				if restored != nil && opts.subset != nil && !sameCardLayout(restored, s) {
+					fmt.Fprintln(os.Stderr, "[verified] saved config has another card layout than this plan; re-planning")
+					restored = nil
 				}
 				// For MoE, rebuild the -ot from the saved GPU assignment layout
 				// when the exact OTString was not persisted (legacy fallback).
@@ -2115,8 +2148,14 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 			}
 		}
 	}
+	if opts.subset != nil {
+		return finishResolvedStrategy(s, caps, model, totalSizeMB, kvTotalMB, opts), nil
+	}
 	if placeFile != "" && model.IsMoE {
 		cache, err := LoadPlacementCache(placeFile, caps, kvTotalMB)
+		if err == nil && cache != nil && len(cache.Devices) > 0 {
+			cache = nil // a card-subset plan's record
+		}
 		cacheMMap, cacheMMapRequired := false, false
 		if err == nil && cache != nil {
 			var fits bool
@@ -2259,6 +2298,12 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 		}
 	}
 
+	return finishResolvedStrategy(s, caps, model, totalSizeMB, kvTotalMB, opts), nil
+}
+
+// finishResolvedStrategy fills the runtime settings that follow from a chosen
+// placement.
+func finishResolvedStrategy(s *Strategy, caps *detect.Capabilities, model *ModelProfile, totalSizeMB, kvTotalMB int, opts Options) *Strategy {
 	// Compute CRAM (prompt cache)
 	if !opts.SkipCachedConfig {
 		LoadMeasuredPromptCache(opts.CacheDir, model, s, backendCacheTag(opts), caps.GPUs)
@@ -2271,8 +2316,7 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 	}
 
 	s.FlashAttention = defaultFlashAttention(model, opts, s.KVPlacement)
-
-	return s, nil
+	return s
 }
 
 // resolveKVQuality applies architecture/backend correctness rules before the
@@ -3440,7 +3484,7 @@ func buildMoEOffload(s *Strategy, caps *detect.Capabilities, model *ModelProfile
 				runtimeGrowthMB = related[g.Index]
 			}
 		} else if pc != nil {
-			if newer := newerAbortEstimates(opts.CacheDir, model, caps.GPUs, s.Parallel, pc.ModTime)[g.Index]; newer > runtimeGrowthMB {
+			if newer := newerAbortEstimates(opts.CacheDir, model, caps.GPUs, s.Parallel, opts.BackendTag, pc.ModTime)[g.Index]; newer > runtimeGrowthMB {
 				runtimeGrowthMB = newer
 			}
 		}
@@ -4908,6 +4952,35 @@ func buildOTStringFromAssignments(assignments []GPUAssignment, gpus []detect.GPU
 	}
 	parts = append(parts, "exps=CPU")
 	return stringsJoin(parts, ",")
+}
+
+// SplitArgs are the flags that spread the layers: the devices of a card-subset
+// plan, the tensor split over the devices in use, and the split mode.
+func (s *Strategy) SplitArgs() []string {
+	var args []string
+	split := s.TensorSplit
+	if len(s.Devices) > 0 {
+		names := make([]string, len(s.Devices))
+		split = make([]float64, len(s.Devices))
+		for i, dev := range s.Devices {
+			names[i] = deviceName(s.BackendTag, dev)
+			if dev >= 0 && dev < len(s.TensorSplit) {
+				split[i] = s.TensorSplit[dev]
+			}
+		}
+		args = append(args, "--device", strings.Join(names, ","))
+	}
+	if len(split) > 0 {
+		values := make([]string, len(split))
+		for i, v := range split {
+			values[i] = fmt.Sprintf("%.2f", v)
+		}
+		args = append(args, "--tensor-split", strings.Join(values, ","))
+	}
+	if s.SplitMode != "" {
+		args = append(args, "--split-mode", s.SplitMode)
+	}
+	return args
 }
 
 func otStringUsesDevice(ot string, index int) bool {
@@ -6766,20 +6839,7 @@ func (s *Strategy) Args(modelPath string, port int) []string {
 		}
 	}
 
-	if len(s.TensorSplit) > 0 {
-		var splitStr string
-		for i, v := range s.TensorSplit {
-			if i > 0 {
-				splitStr += ","
-			}
-			splitStr += fmt.Sprintf("%.2f", v)
-		}
-		args = append(args, "--tensor-split", splitStr)
-	}
-
-	if s.SplitMode != "" {
-		args = append(args, "--split-mode", s.SplitMode)
-	}
+	args = append(args, s.SplitArgs()...)
 
 	if s.OTString != "" {
 		args = append(args, "-ot", s.OTString)
@@ -7952,6 +8012,9 @@ func AllocationPlacementIdentity(strategy *Strategy) string {
 		parts = append(parts, "sparse-lookup", strconv.Itoa(strategy.SparseLookupMB), string(strategy.SparseLookupPolicy),
 			string(strategy.SparseLookupCapability), strategy.SparseLookupFlag)
 	}
+	if len(strategy.Devices) > 0 {
+		parts = append(parts, "devices", fmt.Sprint(strategy.Devices))
+	}
 	if draft := strategy.Draft; draft != nil {
 		parts = append(parts,
 			string(draft.Type), draft.BackendTag, SpecCompanionIdentity(draft.Path),
@@ -8161,7 +8224,7 @@ func RuntimeGraphGrowthByGPU(cacheDir string, model *ModelProfile, ctxSize, ubat
 // This does NOT relax the compute-buffer cache either -- slot count really does
 // change that measurement.
 func RelatedModelRuntimeGraphGrowth(cacheDir string, model *ModelProfile, gpus []detect.GPU, parallel int, backendTag string) map[int]int {
-	measured, newestMeasured, estimates := relatedGrowthEvidence(cacheDir, model, gpus, parallel)
+	measured, newestMeasured, estimates := relatedGrowthEvidence(cacheDir, model, gpus, parallel, backendTag)
 	byDevice := map[int]int{}
 	for dev, v := range measured {
 		byDevice[dev] = v
@@ -8181,8 +8244,8 @@ func RelatedModelRuntimeGraphGrowth(cacheDir string, model *ModelProfile, gpus [
 
 // RelatedMeasuredRuntimeGraphGrowth is the measured-only view of the related
 // keys: per device, the largest growth that was observed rather than guessed.
-func RelatedMeasuredRuntimeGraphGrowth(cacheDir string, model *ModelProfile, gpus []detect.GPU, parallel int) map[int]int {
-	measured, _, _ := relatedGrowthEvidence(cacheDir, model, gpus, parallel)
+func RelatedMeasuredRuntimeGraphGrowth(cacheDir string, model *ModelProfile, gpus []detect.GPU, parallel int, backendTag string) map[int]int {
+	measured, _, _ := relatedGrowthEvidence(cacheDir, model, gpus, parallel, backendTag)
 	if len(measured) == 0 {
 		return nil
 	}
@@ -8200,8 +8263,8 @@ type carriedEstimate struct {
 // any related key after since. An exact key's own measurement is evidence only
 // up to the next abort: MiniMax-M3 planned on a key holding a 22 MiB measurement
 // while a newer abort on another key had filed 3,204 MiB.
-func newerAbortEstimates(cacheDir string, model *ModelProfile, gpus []detect.GPU, parallel int, since time.Time) map[int]int {
-	_, _, estimates := relatedGrowthEvidence(cacheDir, model, gpus, parallel)
+func newerAbortEstimates(cacheDir string, model *ModelProfile, gpus []detect.GPU, parallel int, backendTag string, since time.Time) map[int]int {
+	_, _, estimates := relatedGrowthEvidence(cacheDir, model, gpus, parallel, backendTag)
 	out := map[int]int{}
 	for dev, list := range estimates {
 		for _, e := range list {
@@ -8213,7 +8276,10 @@ func newerAbortEstimates(cacheDir string, model *ModelProfile, gpus []detect.GPU
 	return out
 }
 
-func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.GPU, parallel int) (measured map[int]int, newestMeasured map[int]time.Time, estimates map[int][]carriedEstimate) {
+// relatedGrowthEvidence reads every probe file of the model on these GPUs. Of
+// the backend tag only the card-subset scope counts: growth under one planner's
+// plans says nothing about the other's.
+func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.GPU, parallel int, backendTag string) (measured map[int]int, newestMeasured map[int]time.Time, estimates map[int][]carriedEstimate) {
 	if model == nil || cacheDir == "" {
 		return nil, nil, nil
 	}
@@ -8222,6 +8288,7 @@ func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.G
 	// across re-measurements of the link, so only the STABLE identity must match.
 	wantSig := gpuIdentityHash(gpus)
 	wantParallel := probeParallelKey(parallel)
+	wantSubset := strings.Contains(backendTag, cardSubsetTag)
 	exactByDevice := map[int]int{}
 	// An abort's estimate is carried only while it is the newest evidence for
 	// its device. Automatic context lands on a different key from launch to
@@ -8251,7 +8318,7 @@ func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.G
 		var headerKV, sig string
 		var par int
 		fileSchema := 1
-		matched := false
+		matched, subset := false, false
 		hasEstimate := map[int]bool{}
 		growth := map[int]int{}
 		for _, line := range lines {
@@ -8270,6 +8337,7 @@ func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.G
 			}
 			// Key line: "# ctx=.. ubatch=.. kv_quality=.. kv_placement=.. backend=.. gpu_sig=.. parallel=.."
 			if strings.HasPrefix(line, "# ctx=") {
+				subset = strings.Contains(line, cardSubsetTag)
 				for _, kv := range strings.Fields(line) {
 					switch {
 					case strings.HasPrefix(kv, "gpu_sig="):
@@ -8302,7 +8370,7 @@ func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.G
 				}
 			}
 		}
-		if !matched {
+		if !matched || subset != wantSubset {
 			continue
 		}
 		// Same reasoning as loadProbeCache: an ungated growth figure carried
@@ -10772,7 +10840,12 @@ func StrategyDeviceKVCacheMB(model *ModelProfile, s *Strategy, kvType string, sw
 	}
 	shape := kvShapeForStrategy(s, swaFull)
 	shape.KVType = kvType
-	return deviceKVCacheMB(model, shape, s.KVPlacement, s.TensorSplit, device)
+	split := s.TensorSplit
+	if len(s.Devices) > 0 {
+		view, _ := deviceView(s, nil)
+		split, device = view.TensorSplit, slices.Index(s.Devices, device)
+	}
+	return deviceKVCacheMB(model, shape, s.KVPlacement, split, device)
 }
 
 func deviceKVCacheMB(model *ModelProfile, shape kvCacheShape, kvPlacement string, tensorSplit []float64, device int) int {

@@ -575,6 +575,10 @@ func recoverPreflightOOM(
 	if !outcome.DoesNotFit || outcome.Device < 0 || model == nil || strategy == nil {
 		return nil, nil, "", fmt.Errorf("invalid preflight allocation failure")
 	}
+	if usesCardSubset(strategy) {
+		next, nextArgs, err := replanCardSubset(req, cfg, model, be, caps, strategy, serverArgs, outcome.Device, outcome.DeficitMB, recovery)
+		return next, nextArgs, "layout-replanned", err
+	}
 	// The plan entering this round is evidence of how far the derate ladder has
 	// climbed, even though it did not fit. A later context re-plan must not fall
 	// below it.

@@ -3,8 +3,10 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -127,7 +129,7 @@ func oneLaunchInputs(t *testing.T, host oneLaunchHost, model *placement.ModelPro
 	} else {
 		savedRoot, savedDisplays := amdgpuSysfsRoot, hostPCIDisplays
 		t.Cleanup(func() { amdgpuSysfsRoot, hostPCIDisplays = savedRoot, savedDisplays })
-		amdPlanHost(t, &in, len(host.devices), root)
+		amdPlanHost(t, &in, len(host.devices), nil, root)
 		amdgpuSysfsRoot, hostPCIDisplays = root, in.HostDisplays
 		for k := range host.devices {
 			newFakeCard(t, root, mi50Address(k), 110)
@@ -277,18 +279,25 @@ func TestOneLaunchPlan(t *testing.T) {
 		model     func() *placement.ModelProfile
 		host      oneLaunchHost
 		computeMB int
-		lazy      bool // the argv says --lazy-mode on
+		lazy      bool   // the argv says --lazy-mode on
+		subset    string // GGRUN_PLANNER=subset: the argv's --device, "all" without one
 	}{
-		{"nvidia/moe-ngram", amdPlanMoENgram, oneLaunchNVIDIA3, 5000, false},
-		{"nvidia/moe-lookup", amdPlanMoELookup, oneLaunchNVIDIA3, 600, true},
-		{"nvidia/dense-27b", amdPlanDense27B, oneLaunchNVIDIA24, 600, false},
-		{"nvidia/dense-27b/three-cards", amdPlanDense27B, oneLaunchNVIDIA3, 5000, false},
-		{"amd/moe-ngram", amdPlanMoENgram, oneLaunchAMD6, 600, false},
-		{"amd/moe-ngram/loader-contract", amdPlanMoENgram, oneLaunchAMD6Lazy, 600, true},
-		{"amd/moe-lookup", amdPlanMoELookup, oneLaunchAMD6, 5000, true},
-		{"amd/dense-27b", amdPlanDense27B, oneLaunchAMD6, 600, false},
+		{"nvidia/moe-ngram", amdPlanMoENgram, oneLaunchNVIDIA3, 5000, false, ""},
+		{"nvidia/moe-lookup", amdPlanMoELookup, oneLaunchNVIDIA3, 600, true, ""},
+		{"nvidia/dense-27b", amdPlanDense27B, oneLaunchNVIDIA24, 600, false, ""},
+		{"nvidia/dense-27b/three-cards", amdPlanDense27B, oneLaunchNVIDIA3, 5000, false, ""},
+		{"amd/moe-ngram", amdPlanMoENgram, oneLaunchAMD6, 600, false, ""},
+		{"amd/moe-ngram/loader-contract", amdPlanMoENgram, oneLaunchAMD6Lazy, 600, true, ""},
+		{"amd/moe-lookup", amdPlanMoELookup, oneLaunchAMD6, 5000, true, ""},
+		{"amd/dense-27b", amdPlanDense27B, oneLaunchAMD6, 600, false, ""},
+		{"amd/moe-ngram/card-subset", amdPlanMoENgram, oneLaunchAMD6Lazy, 600, true, "ROCm0,ROCm1,ROCm4"},
+		{"amd/moe-ngram/card-subset/less-context", amdPlanMoENgram, oneLaunchAMD6Lazy, 25370, true, "ROCm0,ROCm1,ROCm4"},
+		{"amd/moe-ngram/card-subset/default-planner", amdPlanMoENgram, oneLaunchAMD6Lazy, 28000, true, "all"},
 	} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.name}}, func(t *testing.T) {
+			if c.subset != "" {
+				t.Setenv("GGRUN_PLANNER", "subset")
+			}
 			cfg := config.Defaults()
 			path := c.model().Path
 			port := oneLaunchFreePort(t)
@@ -313,9 +322,14 @@ func TestOneLaunchPlan(t *testing.T) {
 				if got := at >= 0 && at+1 < len(argv) && argv[at+1] == "on"; got != c.lazy {
 					t.Errorf("%s: %s on is %v, want %v: %q", from, placement.SparseLookupLazyFlag, got, c.lazy, argv)
 				}
+				if devices := argValue(argv, "--device"); c.subset != "" && cmp.Or(devices, "all") != c.subset {
+					t.Errorf("%s: --device %q, want %s: %q", from, devices, c.subset, argv)
+				}
 			}
 			if !slices.Equal(first, launch) {
 				replanned++
+			} else if c.subset != "" && c.computeMB > 600 {
+				t.Error("the memory admission kept the card-subset plan")
 			}
 		})
 	}
@@ -475,6 +489,96 @@ func TestOneLaunchPlanPassesTheStagedModel(t *testing.T) {
 		}
 		if dry, _ := plan(false); modelArg(dry) != staged {
 			t.Errorf("dry run: -m %q, a launch staged %q", modelArg(dry), staged)
+		}
+	})
+}
+
+// A dry run with the card-subset planner takes the launch's re-plans with the
+// saved layout results, writes nothing to them, and says once which layout it
+// ends with. A second plan starts with the planner's state of a new launch.
+func TestDryRunWithTheCardSubsetPlanner(t *testing.T) {
+	launchOrderTestEnv(t)
+	oneLaunchFakeSMI(t)
+	const amd = "amd:0,amd:1,amd:2,amd:3,amd:4,amd:5"
+	for _, c := range []struct {
+		name      string
+		computeMB int
+		args      []string
+		results   []placement.LayoutResult
+		line      string // the one layout line, up to the reason
+		plans     int
+		devices   []int
+		refused   bool
+	}{
+		{name: "saved result", computeMB: 600, results: []placement.LayoutResult{amdPlanLayoutResult("layer", []int{16, 8, 8, 4}, []float64{12.5, 12, 12, 12.5}, 400, 25)},
+			line: "layer split on 4 of 6 cards", plans: 1, devices: []int{4, 0, 1, 2}},
+		{name: "saved result refused", computeMB: 25370, results: []placement.LayoutResult{amdPlanLayoutResult("layer", []int{16, 8, 8, 4}, []float64{12.5, 12, 12, 12.5}, 400, 25)},
+			line: "less context on the same cards after a memory refusal", plans: 1, devices: []int{4, 0, 1, 2}},
+		{name: "default planner", computeMB: 28000, line: "so the default planner runs", plans: 1},
+		{name: "not its class", computeMB: 5000, args: []string{"--kv", "cpu"}, line: "the KV cache is not on the cards, so the default planner runs", plans: 1},
+		{name: "planned twice", computeMB: 1000000, line: "layer split on 3 of 6 cards", plans: 2, devices: []int{0, 1, 4}, refused: true},
+	} {
+		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.name}}, func(t *testing.T) {
+			t.Setenv("GGRUN_PLANNER", "subset")
+			model := amdPlanMoENgram()
+			req, in, _ := oneLaunchInputs(t, oneLaunchAMD6Lazy, model, c.computeMB, append([]string{model.Path, "--gpus", amd}, c.args...))
+			for _, result := range c.results {
+				saveLayoutResult(t, "cache", result)
+			}
+			if err := os.MkdirAll("cache", 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// All but what every dry run keeps about the backend's files and the
+			// model's chat template.
+			records := func() map[string]string {
+				files := dirContents(t, "cache")
+				maps.DeleteFunc(files, func(path, _ string) bool {
+					return path == "cache/arch-literals.json" || strings.HasPrefix(path, "cache/chat-templates/")
+				})
+				return files
+			}
+			before := records()
+			plans, said := 0, ""
+			in.Model = func(string) (*placement.ModelProfile, error) { plans++; return model, nil }
+			in.Note = func(n planNote) { said += n.Text }
+			stop := captureStderrForPureEnv(t)
+			plan, lines, refusal, planErr := planDryRun(req, in)
+			said += strings.Join(lines, "\n") + stop()
+			if planErr != nil || plan.Refusal != nil || (refusal != nil) != c.refused || plans != c.plans {
+				t.Fatalf("%d plans, refusal %+v, error %+v", plans, refusal, planErr)
+			}
+			defer plan.discardScratch()
+			if n := strings.Count(said, "layout: "); n != 1 || !strings.Contains(said, c.line) || strings.Contains(said, "[planner]") {
+				t.Errorf("%d layout lines, want one with %q:\n%s", n, c.line, said)
+			}
+			st := plan.Req.cardSubset
+			if !slices.Equal(plan.Strategy.Devices, c.devices) || st.off != (c.devices == nil) {
+				t.Errorf("devices %v, want %v; planner off %v", plan.Strategy.Devices, c.devices, st.off)
+			}
+			if c.plans == 2 && (plan.Req == req || len(st.refused) == 0) {
+				t.Errorf("the second plan did not ask the planner again: %d refusals", len(st.refused))
+			}
+			if after := records(); !reflect.DeepEqual(before, after) {
+				t.Errorf("the dry run changed the saved records:\n%v\n%v", before, after)
+			}
+			if copied, err := placement.LoadLayoutResults(plan.scratch.CacheDir); err != nil || len(copied) != len(c.results) {
+				t.Errorf("%d layout results in the private copy, want %d: %v", len(copied), len(c.results), err)
+			}
+		})
+	}
+	// The planner that made the first plan is fixed before the admission, as in
+	// a launch, so its re-plans cannot switch to the other one.
+	launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "settled before the admission"}}, func(t *testing.T) {
+		t.Setenv("GGRUN_PLANNER", "subset")
+		model := amdPlanMoENgram()
+		req, in, _ := oneLaunchInputs(t, oneLaunchAMD6Lazy, model, 600, []string{model.Path, "--gpus", amd, "--kv", "cpu"})
+		plan, planErr := planLaunch(req, in)
+		if planErr != nil || plan.Refusal != nil || req.cardSubset.off {
+			t.Fatalf("plan %+v, error %+v, planner off %v", plan, planErr, req.cardSubset.off)
+		}
+		defer plan.discardScratch()
+		if _, refusal, _ := dryRunPreflight(plan, false); refusal != nil || !req.cardSubset.off {
+			t.Fatalf("refusal %+v, planner off %v", refusal, req.cardSubset.off)
 		}
 	})
 }

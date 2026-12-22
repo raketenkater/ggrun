@@ -282,3 +282,53 @@ func TestCanonicalPCIAddress(t *testing.T) {
 		}
 	}
 }
+
+// The narrowest link to the root is read at the speed both ends support, so an
+// idle link counts in full, and a switch's inside is not a link of its own.
+func TestReadPCIDisplaysRootLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the sysfs fixture uses symlinks")
+	}
+	link := func(speed, width, nowSpeed, nowWidth string) map[string]string {
+		return map[string]string{"vendor": "0x1002", "max_link_speed": speed + " GT/s PCIe", "max_link_width": width,
+			"current_link_speed": nowSpeed + " GT/s PCIe", "current_link_width": nowWidth}
+	}
+	for _, c := range []struct {
+		name       string
+		port, up   map[string]string // the root port and the card's upstream port
+		gen, width int
+	}{
+		{"idle link", link("8.0", "16", "2.5", "16"), link("16.0", "16", "2.5", "16"), 3, 16},
+		{"narrow slot", link("8.0", "4", "8.0", "4"), link("16.0", "16", "8.0", "4"), 3, 4},
+		{"narrow cable in a wide slot", link("8.0", "16", "8.0", "1"), link("16.0", "16", "8.0", "1"), 3, 1},
+		{"slow port", link("5.0", "16", "5.0", "16"), link("16.0", "16", "5.0", "16"), 2, 16},
+		{"unknown width", map[string]string{"vendor": "0x8086", "max_link_speed": "8.0 GT/s PCIe"}, link("16.0", "16", "8.0", "16"), 0, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			port := fixtureFunction(t, root, filepath.Join(root, "sys", "devices", "pci0000:16"), "0000:16:00.0", "pcieport", c.port)
+			up := fixtureFunction(t, root, port, "0000:17:00.0", "pcieport", c.up)
+			// The switch's downstream port and the card: a full internal link.
+			down := fixtureFunction(t, root, up, "0000:18:00.0", "pcieport", link("16.0", "16", "16.0", "16"))
+			card := link("16.0", "16", "16.0", "16")
+			card["device"], card["class"] = "0x66a1", "0x038000"
+			fixtureFunction(t, root, down, "0000:19:00.0", "amdgpu", card)
+			got, err := ReadPCIDisplays(root)
+			if err != nil || len(got) != 1 {
+				t.Fatalf("inventory %+v, %v", got, err)
+			}
+			if got[0].RootLinkGen != c.gen || got[0].RootLinkWidth != c.width {
+				t.Fatalf("root link Gen%d x%d, want Gen%d x%d", got[0].RootLinkGen, got[0].RootLinkWidth, c.gen, c.width)
+			}
+		})
+	}
+}
+
+func TestPCIeLinkMBps(t *testing.T) {
+	if a, b := PCIeLinkMBps(4, 4), PCIeLinkMBps(3, 8); a <= 0 || a-b > 100 || b-a > 100 {
+		t.Fatalf("Gen4 x4 = %d MB/s, Gen3 x8 = %d MB/s; want the same class", a, b)
+	}
+	if PCIeLinkMBps(0, 16) != 0 || PCIeLinkMBps(3, 0) != 0 || PCIeLinkMBps(9, 16) != 0 {
+		t.Fatal("an unknown link must have no bandwidth")
+	}
+}

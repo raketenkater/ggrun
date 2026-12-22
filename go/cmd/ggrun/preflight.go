@@ -1804,7 +1804,7 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 		if !cfg.DryRun {
 			fmt.Fprintf(os.Stderr, "[launch] preflight: placement does not fit (%s) - re-planning before load\n", summary)
 		}
-		if fitBin != "" && model != nil && model.IsMoE && strategy != nil {
+		if fitBin != "" && model != nil && model.IsMoE && strategy != nil && !usesCardSubset(strategy) {
 			// The re-plan below may fall through pkg/placement's ubatch-fit
 			// ladder (maximizeMoEGPUFitByUBatch). Without this, a ladder rung
 			// that was never measured here falls back to the first-launch

@@ -123,6 +123,8 @@ func main() {
 		cmdKVProbe(args[1:])
 	case "probe-reset":
 		cmdProbeReset(args[1:])
+	case "layout-result":
+		cmdLayoutResult(args[1:])
 	case "cache":
 		cmdCache(args[1:])
 	case "download":
@@ -282,7 +284,7 @@ Launch flags:
 
 func knownCommand(cmd string) bool {
 	switch cmd {
-	case "help", "--help", "-h", "version", "--version", "-v", "detect", "launch", "benchmark", "freetoken", "daemon", "status", "claude-status", "claude-workflow-hook", "gateway-token", "dry-run", "probe", "probe-reset", "cache", "memory-probe", "kv-probe", "download", "tune", "spec-test", "recommend", "support", "advisor", "models", "gui", "tui", "config", "backend", "backends", "claude", "update", "--update":
+	case "help", "--help", "-h", "version", "--version", "-v", "detect", "launch", "benchmark", "freetoken", "daemon", "status", "claude-status", "claude-workflow-hook", "gateway-token", "dry-run", "probe", "probe-reset", "layout-result", "cache", "memory-probe", "kv-probe", "download", "tune", "spec-test", "recommend", "support", "advisor", "models", "gui", "tui", "config", "backend", "backends", "claude", "update", "--update":
 		return true
 	default:
 		return false
@@ -850,6 +852,9 @@ type launchRequest struct {
 	// amdProfile is the COMPUTE power profile plan of a Vulkan AMD selection
 	// (amd_profile.go); nil otherwise.
 	amdProfile *amdProfilePlan
+	// cardSubset is the experimental card-subset planner's state for this
+	// launch (card_subset.go); nil when it is off.
+	cardSubset *cardSubsetState
 	// verifiedScopeKey is this launch's verified-config key, fixed at the
 	// first computation so lookup and save agree.
 	verifiedScopeKey   string
@@ -1667,6 +1672,9 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 		return nil, err
 	}
 	req.ExtraArgs = normalizePlacementAwareExtraArgs(req, req.ExtraArgs)
+	if req.cardSubset, err = cardSubsetFromEnv(os.Getenv); err != nil {
+		return nil, err
+	}
 	return req, nil
 }
 
@@ -1830,7 +1838,8 @@ func scopedProbeBackendTagForStrategy(req *launchRequest, model *placement.Model
 		swaFull = strategy.SWAFull
 		policy = strategy.SparseLookupPolicy
 	}
-	return placement.SparseLookupScopedTag(placement.ScopedBackendFeatureTag(tag, swaFull), policy)
+	tag = placement.CardSubsetScopedTag(placement.ScopedBackendFeatureTag(tag, swaFull), usesCardSubset(strategy))
+	return placement.SparseLookupScopedTag(tag, policy)
 }
 
 // resolveKVCacheTypeFlags turns llama.cpp's direct K/V flags into one planned
@@ -3161,6 +3170,14 @@ func warnIfContextForcesOffload(caps *detect.Capabilities, model *placement.Mode
 		return
 	}
 	fitOpts := opts
+	if opts.CardSubset != nil {
+		// The card-subset planner keeps the cache on the cards at the typed
+		// context, and its own automatic plan uses fewer cards.
+		if plan, err := placement.Compute(caps, model, opts); err == nil && usesCardSubset(plan) {
+			return
+		}
+		fitOpts.CardSubset = nil
+	}
 	fitOpts.ContextSize = 0
 	// A prompt hook would block on a background comparison, and this must never
 	// ask the user anything.
@@ -3300,6 +3317,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 			applyClaudeCodeRuntimePolicy(strategy, model, req.BatchSizeSet, req.UBatchSizeSet, false)
 		}
 	}
+	opts.CardSubset = req.cardSubset.options(req, cacheDir)
 	warnIfContextForcesOffload(caps, model, req, opts, userSetCtx)
 	attachVerifiedScopeKey(&opts, req, model, be, caps)
 	return opts
@@ -3961,7 +3979,7 @@ func claudeLaunchLogScope(req *launchRequest, model *placement.ModelProfile, be 
 		"claude-server-log-v2",
 		requestWorkloadProfile(req, model),
 		evidenceBackendCacheTag(be),
-		recoveryLaunchIdentity(serverArgs),
+		recoveryLaunchIdentity(req.cardSubset.withoutPlannedDevices(req, serverArgs)),
 	}, "\x00")
 	sum := sha256.Sum256([]byte(material))
 	return fmt.Sprintf("%x", sum[:12])
@@ -5354,10 +5372,10 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 	// holds for the full-config layer just as it does for the MoE .place cache
 	// (support.go:559-576). The deferred check covers every error return and only
 	// fires when the launch actually failed (the named launchErr is non-nil).
-	reusedFromVerified := strategy != nil && strategy.VerifiedConfigReused
+	reusedFromVerified, reused := strategy != nil && strategy.VerifiedConfigReused, strategy
 	defer func() {
 		if reusedFromVerified && verifiedConfigStaleAfter(launchErr) && req != nil && cfg != nil && model != nil && be != nil && caps != nil {
-			if key := verifiedConfigScopeKey(req, model, be, caps); key != "" {
+			if key := placement.VerifiedScopeKeyFor(verifiedConfigScopeKey(req, model, be, caps), reused); key != "" {
 				if delErr := placement.DeleteVerifiedConfig(cfg.CacheDir, key); delErr != nil {
 					fmt.Fprintf(os.Stderr, "[launch] warning: could not delete stale verified config: %v\n", delErr)
 				} else {
@@ -5638,12 +5656,14 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 					continue
 				}
 				memoryRecovery.reject(serverArgs)
-				memoryRecovery.rejectContext(strategy,
-					contextReclaimTokens(model, strategy, serverArgs, preflight.DeficitMB, preflight.Device))
-				memoryRecovery.notePricedContextStep(strategy,
-					majorityDevicePricedTokens(model, strategy, serverArgs, preflight.DeficitMB, preflight.Device))
-				if contextDeficitOutstripsDevice(model, strategy, serverArgs, preflight.DeficitMB, preflight.Device) {
-					memoryRecovery.rejectContextOutstripped(strategy)
+				if !usesCardSubset(strategy) { // that planner keeps its own refusals
+					memoryRecovery.rejectContext(strategy,
+						contextReclaimTokens(model, strategy, serverArgs, preflight.DeficitMB, preflight.Device))
+					memoryRecovery.notePricedContextStep(strategy,
+						majorityDevicePricedTokens(model, strategy, serverArgs, preflight.DeficitMB, preflight.Device))
+					if contextDeficitOutstripsDevice(model, strategy, serverArgs, preflight.DeficitMB, preflight.Device) {
+						memoryRecovery.rejectContextOutstripped(strategy)
+					}
 				}
 				if exactAdmission {
 					return nil, strategy, serverArgs, exactAdmissionError(exactAdmissionMemory, fmt.Sprintf(" on CUDA%d (%d MiB deficit)", preflight.Device, preflight.DeficitMB), nil)
@@ -5670,7 +5690,10 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 					strategy, serverArgs, oomPenalty, preflight, memoryRecovery,
 				)
 				if rerr != nil {
-					return nil, strategy, serverArgs, &preflightUnresolvedError{fmt.Errorf("memory preflight recovery failed closed: %w", rerr)}
+					return nil, strategy, serverArgs, &preflightUnresolvedError{fmt.Errorf("memory preflight recovery failed closed: %w%s", rerr, cardSubsetAdvice(strategy))}
+				}
+				if len(next.Devices) != len(strategy.Devices) {
+					preflightReplans = 0 // each card set, and then the default planner, starts over
 				}
 				strategy, serverArgs = next, nextArgs
 				fmt.Fprintf(os.Stderr,
@@ -5709,11 +5732,15 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 				if preflight.Evidence.Level == memoryEvidenceAllocated {
 					measuredProductionArgs = formatCommand(serverArgs)
 				}
-			} else if preflight.Evidence.Level != memoryEvidenceNone && strategy != nil && strategy.VerifiedConfigReused {
-				// The saved config just passed this launch's exact preflight.
-				// Recomputing from the original request can change the argv and
-				// turn the next optional search into another full reload.
-				fmt.Fprintln(os.Stderr, "[launch] verified config passed exact preflight; keeping that argv rather than re-planning")
+			} else if preflight.Evidence.Level != memoryEvidenceNone && strategy != nil && (strategy.VerifiedConfigReused || usesCardSubset(strategy)) {
+				// The saved config or chosen layout just passed this launch's exact
+				// preflight. Recomputing from the original request can change the
+				// argv and turn the next optional search into another full reload.
+				kept := "verified config"
+				if !strategy.VerifiedConfigReused {
+					kept = "card layout"
+				}
+				fmt.Fprintf(os.Stderr, "[launch] %s passed exact preflight; keeping that argv rather than re-planning\n", kept)
 				if preflight.Evidence.Level == memoryEvidenceAllocated {
 					measuredProductionArgs = formatCommand(serverArgs)
 				}
@@ -5959,11 +5986,11 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 		}
 		if retries >= maxRetries {
 			if ok {
-				return p, strategy, serverArgs, fmt.Errorf("CUDA OOM on device %d allocating %d MiB (retry budget exhausted after %d attempts): %w", device, allocMB, retries, err)
+				return p, strategy, serverArgs, fmt.Errorf("CUDA OOM on device %d allocating %d MiB (retry budget exhausted after %d attempts): %w%s", device, allocMB, retries, err, cardSubsetAdvice(strategy))
 			}
 			if warmup {
 				recordWarmupCUDAOOM(req, cfg.CacheDir, model, strategy, be, runtimeCaps, device)
-				return p, strategy, serverArgs, fmt.Errorf("CUDA OOM on device %d during warmup (retry budget exhausted after %d attempts): %w", device, retries, err)
+				return p, strategy, serverArgs, fmt.Errorf("CUDA OOM on device %d during warmup (retry budget exhausted after %d attempts): %w%s", device, retries, err, cardSubsetAdvice(strategy))
 			}
 			return p, strategy, serverArgs, err
 		}
@@ -5993,6 +6020,17 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 				strategy.UBatchSize, raiseBase.UBatchSize, raiseBase.ContextSize)
 			strategy, serverArgs = raiseBase, raiseBaseArgs
 			raiseBase, raiseBaseArgs = nil, nil
+			retries++
+			continue
+		}
+
+		if usesCardSubset(strategy) {
+			next, nextArgs, replanErr := replanCardSubset(req, cfg, model, be, caps, strategy, serverArgs, device,
+				oomOvershoot(caps, physicalGPUIndex(device, visibleToPhysical), allocMB), memoryRecovery)
+			if replanErr != nil {
+				return p, strategy, serverArgs, fmt.Errorf("out of memory on device %d and no other layout: %w: %w%s", device, replanErr, err, cardSubsetAdvice(strategy))
+			}
+			strategy, serverArgs = next, nextArgs
 			retries++
 			continue
 		}
@@ -6145,7 +6183,7 @@ func startupLogCUDAOOMDetailed(logData string) (device int, allocMB int, isCompu
 	return 0, 0, false, false
 }
 
-var backendBufferOOMPattern = regexp.MustCompile(`failed to allocate (?:CUDA|Vulkan)(\d+) buffer of size (\d+)`)
+var backendBufferOOMPattern = regexp.MustCompile(`failed to allocate (?:CUDA|ROCm|Vulkan)(\d+) buffer of size (\d+)`)
 
 const unknownRuntimeCUDAOOMReserveMinMB = 2048
 
@@ -6241,7 +6279,7 @@ func runtimeLogCUDAOOM(logData string, caps *detect.Capabilities, model *placeme
 		isOOM := false
 		for j := i - 1; j >= 0 && j >= i-3; j-- {
 			lower := strings.ToLower(lines[j])
-			if strings.Contains(lower, "cuda error: out of memory") {
+			if sizelessOOMLine(lower) {
 				isOOM = true
 				break
 			}
@@ -6257,6 +6295,13 @@ func runtimeLogCUDAOOM(logData string, caps *detect.Capabilities, model *placeme
 		return device, sizelessCUDAOOMReserveMB(caps, model, device, prior), true, suspect, true
 	}
 	return 0, 0, false, "", false
+}
+
+// sizelessOOMLine recognizes ggml's out-of-memory line without a size, in the
+// name of the CUDA backend or of its HIP build. The device number after it is
+// the backend's own ordinal, whatever the order of --device.
+func sizelessOOMLine(lower string) bool {
+	return strings.Contains(lower, "cuda error: out of memory") || strings.Contains(lower, "rocm error: out of memory")
 }
 
 // cublasCeilingFreeMB is how little VRAM a device may have left, sampled after
@@ -6410,7 +6455,7 @@ func warmupCUDAOOM(logData string) (int, bool) {
 		return 0, false
 	}
 	for i := start + 1; i < len(lines); i++ {
-		if !strings.Contains(strings.ToLower(lines[i]), "cuda error: out of memory") {
+		if !sizelessOOMLine(strings.ToLower(lines[i])) {
 			continue
 		}
 		for j := i + 1; j < len(lines) && j <= i+3; j++ {
@@ -7156,7 +7201,7 @@ func saveVerifiedConfigForLaunch(cfg *config.Config, req *launchRequest, model *
 	// The same strategy-free scope key the reuse path hashes against must be
 	// used here, so a record saved after StateActive is found by the next
 	// launch's pre-Compute lookup (which cannot know the final strategy yet).
-	scopeKey := verifiedConfigScopeKey(req, model, be, caps)
+	scopeKey := placement.VerifiedScopeKeyFor(verifiedConfigScopeKey(req, model, be, caps), strategy)
 	vc := placement.VerifiedConfigToRecord(
 		scopeKey,
 		filepath.Base(model.Path),
@@ -7539,6 +7584,7 @@ func cmdLaunch(args []string) {
 		}
 	}
 
+	req.cardSubset.settle(strategy, true)
 	fmt.Printf("[launch] %s\n", displayCommand(serverArgs))
 	if memMax := backendMemoryMaxMB(req, caps); memMax > 0 {
 		fmt.Printf("[launch] backend memory scope: MemoryMax=%d MiB\n", memMax)
@@ -8126,7 +8172,7 @@ func cmdLaunch(args []string) {
 		}
 		if runtimeOOMRetries >= maxRuntimeOOMRetries {
 			claudeAuto.stop()
-			fmt.Fprintf(os.Stderr, "[launch] server crashed (%s, %d MiB) after %d recovery attempt(s) — giving up. The failed profile and placement cache were revoked; the recorded deficit will drive the next launch.\n", what, allocMB, runtimeOOMRetries)
+			fmt.Fprintf(os.Stderr, "[launch] server crashed (%s, %d MiB) after %d recovery attempt(s) — giving up. The failed profile and placement cache were revoked; the recorded deficit will drive the next launch.%s\n", what, allocMB, runtimeOOMRetries, cardSubsetAdvice(strategy))
 			os.Exit(1)
 		}
 
@@ -8144,6 +8190,9 @@ func cmdLaunch(args []string) {
 		}
 
 		nextStrategy, nextArgs, err := escalateSizelessRuntimeOOM(estimated, func() (*placement.Strategy, []string, error) {
+			if usesCardSubset(strategy) {
+				return replanCardSubset(req, cfg, model, be, caps, strategy, serverArgs, device, allocMB, launchRecovery)
+			}
 			return replanAfterRuntimeOOM(req, cfg, model, be, caps, serverArgs, strategy, launchRecovery)
 		}, func() error {
 			prior := placement.RuntimeGraphGrowthByGPU(cfg.CacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, cacheBackendTag, growthCaps.GPUs, strategy.Parallel)
@@ -8311,7 +8360,7 @@ func invalidateRuntimeOOMLaunch(req *launchRequest, cfg *config.Config, model *p
 	// verified-config record is scoped by the same strategy-free key the reuse
 	// path hashes against, so delete it so the OOM'd placement is never
 	// replayed verbatim on the next launch.
-	if key := verifiedConfigScopeKey(req, model, be, caps); key != "" {
+	if key := placement.VerifiedScopeKeyFor(verifiedConfigScopeKey(req, model, be, caps), strategy); key != "" {
 		if err := placement.DeleteVerifiedConfig(cfg.CacheDir, key); err != nil {
 			return fmt.Errorf("remove stale verified config: %w", err)
 		}
@@ -8791,6 +8840,7 @@ func cmdDryRun(args []string) {
 			ResourceLedger       *placement.ResourceLedger       `json:"resource_ledger,omitempty"`
 			OptimizationBoundary *placement.OptimizationBoundary `json:"optimization_boundary,omitempty"`
 			CachedOptimization   *placement.CalibrationDecision  `json:"cached_optimization,omitempty"`
+			LayoutResult         *placement.LayoutResult         `json:"layout_result,omitempty"`
 			InheritedEnvironment []string                        `json:"inherited_environment,omitempty"`
 		}{
 			Schema:               "ggrun-server-plan-v1",
@@ -8809,6 +8859,7 @@ func cmdDryRun(args []string) {
 			ResourceLedger:       strategy.ResourceLedger,
 			OptimizationBoundary: strategy.OptimizationBoundary,
 			CachedOptimization:   req.AppliedCalibration,
+			LayoutResult:         layoutResultTemplate(plan),
 			InheritedEnvironment: plan.InheritedEnv,
 		}
 		if err := json.NewEncoder(os.Stdout).Encode(planJSON); err != nil {

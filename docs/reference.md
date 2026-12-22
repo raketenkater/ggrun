@@ -223,6 +223,8 @@ The `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental
 - `GGRUN_NGRAM_STAGING`
 - `GGRUN_NO_WHATS_NEW`
 - `GGRUN_PARALLEL`
+- `GGRUN_PLANNER`
+- `GGRUN_PLANNER_LAYOUT`
 - `GGRUN_PORT`
 - `GGRUN_QUEUE_WAIT_SECONDS`
 - `GGRUN_RAM_BUDGET`

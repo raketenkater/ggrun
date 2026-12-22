@@ -472,7 +472,7 @@ func applyCalibrationDecision(req *launchRequest, cfg *config.Config, model *pla
 	if req == nil || cfg == nil || model == nil || be == nil || caps == nil || strategy == nil {
 		return strategy
 	}
-	if req.Calibrate == calibrateOff {
+	if req.Calibrate == calibrateOff || usesCardSubset(strategy) {
 		return strategy
 	}
 	// --no-cached-config is the escape hatch for a stale cached decision: do not

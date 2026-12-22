@@ -23,6 +23,7 @@
 - Experimental AMD selection (`GGRUN_EXPERIMENTAL_AMD=1`): `amd:`/`pci:` selectors
   work on hosts whose GPUs are all AMD, and identical AMD cards can be selected on
   a Vulkan build, each with its own memory admission.
+- Experimental card choice for MoE models that fit in AMD card memory (`GGRUN_PLANNER=subset`, off by default): the launch uses the fewest cards that hold the model and its context, or the fastest layout saved with `ggrun layout-result add`, and says which and why.
 - Opt-in mixed-vendor Vulkan mode (`--mixed-vendor-vulkan`, `--mixed-cards`, `MIXED_VENDOR_VULKAN`): one Vulkan server over NVIDIA and AMD cards chosen by PCI address, admitted through the fit tool of the same build.
 - Temperature stop on every launch that selects AMD cards (Linux): each card stops at its own critical junction and memory temperature, or lower with `AMD_JUNCTION_STOP_C`, `AMD_JUNCTION_CRIT_MARGIN_C` and `AMD_MEM_STOP_C`; a card that cannot be read or is in use is refused; `AMD_POWER_CAP_W` and `AMD_FAN_SERVICE` add checks. After a stop ggrun exits with status 4. The `MIXED_` names of these keys still work.
 - Mixed-vendor mode: placement flags (`--mixed-tensor-split`, `--mixed-expert-layers`, `--mixed-split-mode layer`, `--mixed-placement dense-fast`) whose argv the fit tool still has to admit. Opt-in and not yet proven on a live load; a watchdog killed after ggrun has exited leaves the server unwatched.
@@ -47,6 +48,7 @@
 
 ### Fixed
 
+- An out-of-memory failure of a ROCm (HIP) backend at the start, during warm-up or while serving is recognized like a CUDA one and starts the same recovery.
 - `ggrun dry-run` runs the launch's memory preflight on the argv it prints and shows the per-device result; it exits 1 when the preflight fails closed or when an argv pinned by the `--mixed-*` split flags does not fit as printed. It starts no server and writes no measurements.
 - A backend that reports a lost GPU device while serving (Vulkan `device lost`) is stopped and restarted with the same placement, with a notice, instead of failing every later request until it aborts; at most three such restarts per session.
 - Mixed-vendor and AMD-selected launches record the compute buffers their Vulkan or ROCm devices report, kept apart from CUDA launches of the same build; a launch placed by the mixed split flags records none.

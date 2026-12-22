@@ -42,6 +42,11 @@ type PCIDisplay struct {
 	LinkGen   int    `json:"link_gen,omitempty"`
 	LinkWidth int    `json:"link_width,omitempty"`
 	LinkAt    string `json:"link_at,omitempty"`
+	// RootLinkGen and RootLinkWidth are the narrowest link between the card
+	// and the root complex at the speed both of its ends support, which does
+	// not drop when the link idles. Zero is unknown.
+	RootLinkGen   int `json:"root_link_gen,omitempty"`
+	RootLinkWidth int `json:"root_link_width,omitempty"`
 	// KFDUniqueID is the amdgpu unique id (hex), as ROCm names the device
 	// (GPU-<id>); GFXTarget is the KFD graphics target, e.g. gfx906.
 	KFDUniqueID string `json:"kfd_unique_id,omitempty"`
@@ -164,6 +169,7 @@ func ReadPCIDisplays(root string) ([]PCIDisplay, error) {
 			}
 		}
 		readSlotLink(dir, &d)
+		d.RootLinkGen, d.RootLinkWidth = readRootLink(dir)
 		out = append(out, d)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Address < out[j].Address })
@@ -241,6 +247,52 @@ func readSlotLink(dir string, d *PCIDisplay) {
 	if address, ok := CanonicalPCIAddress(filepath.Base(at)); ok {
 		d.LinkAt = address
 	}
+}
+
+// readRootLink returns the narrowest PCIe link between a function and the root
+// complex. Upwards from the function, every other hop is a link (a device and
+// the port above it); the hops between are the inside of a switch. A link's
+// speed is the lower of its two ends' maximum. Its width is too, unless fewer
+// lanes were negotiated: a narrow cable or slot is wired that way for good.
+func readRootLink(dir string) (gen, width int) {
+	device, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return 0, 0
+	}
+	for {
+		port := filepath.Dir(device)
+		if _, ok := CanonicalPCIAddress(filepath.Base(port)); !ok {
+			return gen, width
+		}
+		linkGen := min(pcieGenFromSpeed(readSysfs(device, "max_link_speed")), pcieGenFromSpeed(readSysfs(port, "max_link_speed")))
+		deviceWidth, _ := readSysfsInt(device, "max_link_width")
+		portWidth, _ := readSysfsInt(port, "max_link_width")
+		linkWidth := int(min(deviceWidth, portWidth))
+		if now, ok := readSysfsInt(device, "current_link_width"); ok && now > 0 {
+			linkWidth = min(linkWidth, int(now))
+		}
+		if linkGen <= 0 || linkWidth <= 0 {
+			return 0, 0
+		}
+		if gen == 0 || PCIeLinkMBps(linkGen, linkWidth) < PCIeLinkMBps(gen, width) {
+			gen, width = linkGen, linkWidth
+		}
+		device = filepath.Dir(port)
+		if _, ok := CanonicalPCIAddress(filepath.Base(device)); !ok {
+			return gen, width
+		}
+	}
+}
+
+// pcieLaneMBps is one PCIe lane's payload rate by generation.
+var pcieLaneMBps = [...]int{0, 250, 500, 985, 1969, 3938, 7563}
+
+// PCIeLinkMBps is the bandwidth of a PCIe link, zero when it is unknown.
+func PCIeLinkMBps(gen, width int) int {
+	if gen <= 0 || gen >= len(pcieLaneMBps) || width <= 0 {
+		return 0
+	}
+	return pcieLaneMBps[gen] * width
 }
 
 // pcieGenFromSpeed maps a sysfs link speed ("8.0 GT/s PCIe") to a generation.

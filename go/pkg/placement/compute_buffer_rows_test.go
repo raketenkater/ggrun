@@ -228,3 +228,31 @@ func TestLedgerChargesANonOwnerRowAsOwnerWhenGivenLayers(t *testing.T) {
 			device(owner).GraphMB, device(expert).GraphMB)
 	}
 }
+
+// Without RequireMeasuredBuffers the ledger adds the cold estimate for a card
+// whose own graph is unmeasured. It never lowers a larger measured charge the
+// card already borrowed, and still raises a smaller one.
+func TestLedgerEstimateNeverLowersAMeasuredCharge(t *testing.T) {
+	model := &ModelProfile{Path: "models/Ledger-Model.gguf", Basename: "Ledger-Model", NumLayers: 48, HiddenSize: 2560, IsMoE: true, TotalSizeMB: 30000}
+	gpus := []detect.GPU{{Index: 0, VRAMTotalMB: 32768}, {Index: 1, VRAMTotalMB: 32768}}
+	caps := &detect.Capabilities{GPUs: gpus, RAM: detect.RAMInfo{TotalMB: 131072, FreeMB: 131072}, CPU: detect.CPUInfo{Cores: 16}}
+	estimate := firstLaunchComputeBufMBForGPUParallelAtContext(model, 2048, 1, 32768, 0, nil)
+	for name, measured := range map[string]int{"larger": estimate + 2000, "smaller": estimate / 2} {
+		dir := t.TempDir()
+		compute := map[int]int{0: measured, 1: 300}
+		if err := writeProbeCacheForModel(dir, model, 32768, 2048, "q5_1", "gpu", "llama", gpus, 1, compute, nil, nil, 0,
+			probeMeasurements{ComputeBufEvidence: "live-allocated", ComputeNonOwner: launchRoles(compute, map[int]bool{1: true})}); err != nil {
+			t.Fatal(err)
+		}
+		s := &Strategy{Type: MoEOffload, ContextSize: 32768, UBatchSize: 2048, KVQuality: "q5_1", KVPlacement: "gpu",
+			Parallel: 1, TensorSplit: []float64{0.5, 0.5}}
+		ledger := BuildResourceLedger(caps, model, s, Options{CacheDir: dir, BackendTag: "llama", BackendCacheTag: "llama"})
+		overhead := PlanningCUDAOverheadByGPU(dir, gpus)[1]
+		if got, want := ledger.Devices[1].GraphMB-overhead, max(measured, estimate); got != want {
+			t.Errorf("%s measured row (%d MiB, estimate %d): card 1 charged %d MiB of graph, want %d", name, measured, estimate, got, want)
+		}
+		if len(ledger.MissingComputeGPUs) != 0 {
+			t.Errorf("%s: cards %v still count as unpriced", name, ledger.MissingComputeGPUs)
+		}
+	}
+}

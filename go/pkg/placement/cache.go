@@ -18,6 +18,7 @@ type CacheEntry struct {
 	GPUAssignments []GPUAssignment `json:"gpu_assignments"`     // cuda_idx:start:count
 	OTString       string          `json:"ot_string,omitempty"` // exact -ot (preserves sub-layer pins)
 	TensorSplit    []float64       `json:"tensor_split,omitempty"`
+	Devices        []int           `json:"devices,omitempty"` // Strategy.Devices
 	SplitMode      string          `json:"split_mode,omitempty"`
 	NCPUMoE        int             `json:"n_cpu_moe"`
 	BatchSize      int             `json:"batch_size"`
@@ -92,6 +93,8 @@ func LoadPlacementCache(cachePath string, caps *detect.Capabilities, kvTotalMB i
 			entry.OTString = val
 		case "CACHED_TENSOR_SPLIT":
 			entry.TensorSplit = parseTensorSplit(val)
+		case "CACHED_DEVICES":
+			entry.Devices = parseDeviceOrdinals(val)
 		case "CACHED_SPLIT_MODE":
 			entry.SplitMode = val
 		case "CACHED_NCPUMOE":
@@ -167,6 +170,7 @@ func StrategyToCacheEntry(s *Strategy) *CacheEntry {
 	entry := &CacheEntry{
 		OTString:      s.OTString,
 		TensorSplit:   append([]float64(nil), s.TensorSplit...),
+		Devices:       append([]int(nil), s.Devices...),
 		SplitMode:     s.SplitMode,
 		NCPUMoE:       s.NCPUMoE,
 		BatchSize:     s.BatchSize,
@@ -209,6 +213,9 @@ func SavePlacementCache(cachePath string, entry *CacheEntry) error {
 			split = append(split, fmt.Sprintf("%.2f", v))
 		}
 		parts = append(parts, fmt.Sprintf("CACHED_TENSOR_SPLIT=\"%s\"", strings.Join(split, ",")))
+	}
+	if len(entry.Devices) > 0 {
+		parts = append(parts, fmt.Sprintf("CACHED_DEVICES=\"%s\"", strings.Trim(fmt.Sprint(entry.Devices), "[]")))
 	}
 	if entry.SplitMode != "" {
 		parts = append(parts, fmt.Sprintf("CACHED_SPLIT_MODE=\"%s\"", entry.SplitMode))
@@ -254,6 +261,16 @@ func snapshotPlanFreeVRAM(caps *detect.Capabilities) map[int]int {
 	out := make(map[int]int, len(caps.GPUs))
 	for _, g := range caps.GPUs {
 		out[g.Index] = g.VRAMFreeMB()
+	}
+	return out
+}
+
+func parseDeviceOrdinals(s string) []int {
+	var out []int
+	for _, field := range strings.Fields(s) {
+		if dev, err := strconv.Atoi(field); err == nil && dev >= 0 {
+			out = append(out, dev)
+		}
 	}
 	return out
 }

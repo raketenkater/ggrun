@@ -96,6 +96,7 @@ func cmdMemoryProbe(args []string) {
 		os.Exit(1)
 	}
 	claudeCodeSlotAdjust(strategy, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
+	req.cardSubset.settle(strategy, true)
 	runtimeCaps, visibleToPhysical := runtimeGPUCapabilities(caps, req)
 	oomPenalty := map[int]int{}
 	// This command previews the launch plan, so it has to converge the same way a
@@ -110,7 +111,8 @@ func cmdMemoryProbe(args []string) {
 	recovery := newLaunchMemoryRecovery()
 	progress := newProbeSearchProgress(strategy)
 
-	for attempt := 1; attempt <= memoryProbeMaxAttempts; attempt++ {
+	maxAttempts := memoryProbeMaxAttempts
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if err := confirmRequiredMMap(req, strategy, os.Stdin, os.Stderr, stdinIsTerminal()); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
@@ -145,12 +147,14 @@ func cmdMemoryProbe(args []string) {
 			// Same order as the launch path: record the disproof before recovering
 			// from it, so the next proposal is bounded by it.
 			recovery.reject(serverArgs)
-			recovery.rejectContext(strategy,
-				contextReclaimTokens(model, strategy, serverArgs, outcome.DeficitMB, outcome.Device))
-			recovery.notePricedContextStep(strategy,
-				majorityDevicePricedTokens(model, strategy, serverArgs, outcome.DeficitMB, outcome.Device))
-			if contextDeficitOutstripsDevice(model, strategy, serverArgs, outcome.DeficitMB, outcome.Device) {
-				recovery.rejectContextOutstripped(strategy)
+			if !usesCardSubset(strategy) {
+				recovery.rejectContext(strategy,
+					contextReclaimTokens(model, strategy, serverArgs, outcome.DeficitMB, outcome.Device))
+				recovery.notePricedContextStep(strategy,
+					majorityDevicePricedTokens(model, strategy, serverArgs, outcome.DeficitMB, outcome.Device))
+				if contextDeficitOutstripsDevice(model, strategy, serverArgs, outcome.DeficitMB, outcome.Device) {
+					recovery.rejectContextOutstripped(strategy)
+				}
 			}
 			next, nextArgs, method, replanErr := recoverPreflightOOM(
 				req, cfg, model, be, caps, runtimeCaps, visibleToPhysical,
@@ -162,6 +166,9 @@ func cmdMemoryProbe(args []string) {
 			}
 			progress.record(strategy, next, outcome.DeficitMB,
 				contextReclaimTokens(model, strategy, serverArgs, outcome.DeficitMB, outcome.Device))
+			if len(next.Devices) != len(strategy.Devices) {
+				maxAttempts = attempt + memoryProbeMaxAttempts // each card set starts over
+			}
 			strategy = next
 			fmt.Fprintf(os.Stderr,
 				"[memory-probe] %s after CUDA%d allocation %d MiB (deficit %d MiB, next=%s)\n",
@@ -186,7 +193,7 @@ func cmdMemoryProbe(args []string) {
 		}
 		claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
 		nextArgs := buildLaunchServerArgs(req, cfg, be, caps, model, next)
-		if formatCommand(nextArgs) != formatCommand(serverArgs) {
+		if formatCommand(nextArgs) != formatCommand(serverArgs) && !usesCardSubset(strategy) {
 			strategy = next
 			continue
 		}
@@ -216,7 +223,7 @@ func cmdMemoryProbe(args []string) {
 		}
 		return
 	}
-	fmt.Fprintf(os.Stderr, "Error: memory probe did not reach a fixed point after %d attempts\n", memoryProbeMaxAttempts)
+	fmt.Fprintf(os.Stderr, "Error: memory probe did not reach a fixed point after %d attempts\n", maxAttempts)
 	// "N attempts" alone cannot distinguish a search that is stuck from one that
 	// is merely slow, and the difference decides whether the user should retry,
 	// name a smaller -ctx, or report a bug. Diagnosing the GLM-5.3-Flash case

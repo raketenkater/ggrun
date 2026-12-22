@@ -46,11 +46,17 @@ type amdPlanCase struct {
 	lazy  bool // the backend has a reviewed lazy lookup-table loader
 	args  []string
 	local bool // a local loader contract covers the backend and prefers paged tables
+
+	planner string                   // GGRUN_PLANNER; the fields below are for subset
+	layout  string                   // GGRUN_PLANNER_LAYOUT
+	links   []int                    // link widths instead of amdPlanLinks
+	results []placement.LayoutResult // saved layout results
 }
 
 type amdPlanRecord struct {
 	goldenPlanRecord
 	EnvUnset []string `json:"environment_unset,omitempty"`
+	Layout   string   `json:"layout,omitempty"`
 }
 
 func amdPlanCases() []amdPlanCase {
@@ -77,7 +83,7 @@ func amdPlanCases() []amdPlanCase {
 	cases = append(cases, amdPlanCase{name: "nvidia24/dense-30b/typed-argv", model: amdPlanDense30B, args: strings.Fields(
 		"--gpus 0 --spec off --no-swa-full -ctx 262144 --kv-quality q8_0 --calibrate off --spec-type draft-dflash " +
 			"--model-draft /models/draft.gguf --device-draft CUDA0 --spec-draft-ngl 99 --spec-draft-n-max 5 --host 172.17.0.1")})
-	return cases
+	return append(cases, amdPlanSubsetCases()...)
 }
 
 // amdPlanRuns expands (count, value) pairs into per-layer byte sizes.
@@ -304,8 +310,11 @@ func amdPlanDense27B() *placement.ModelProfile {
 // amdPlanHost turns in into an AMD case's host: detected as six AMD cards with
 // about 240 GB of RAM, the PCI inventory a sysfs fixture and a HIP listing of
 // the selected cards.
-func amdPlanHost(t *testing.T, in *planInputs, selected int, root string) {
+func amdPlanHost(t *testing.T, in *planInputs, selected int, links []int, root string) {
 	t.Helper()
+	if links == nil {
+		links = amdPlanLinks[:]
+	}
 	in.Detect = func() (*detect.Capabilities, error) {
 		caps, err := planLaunchSilentInventory(filepath.Join(root, "inventory.json"))
 		if err != nil {
@@ -323,7 +332,7 @@ func amdPlanHost(t *testing.T, in *planInputs, selected int, root string) {
 			if displays[i].Vendor != "amd" {
 				continue
 			}
-			displays[i].VRAMTotalMB, displays[i].LinkGen, displays[i].LinkWidth = amdPlanCardMB, 3, amdPlanLinks[k]
+			displays[i].VRAMTotalMB, displays[i].LinkGen, displays[i].LinkWidth = amdPlanCardMB, 3, links[k]
 			k++
 		}
 		return displays
@@ -389,6 +398,11 @@ func amdPlanDryRun(t *testing.T, c amdPlanCase) amdPlanRecord {
 	// launch scope hashes that path.
 	t.Chdir(t.TempDir())
 	t.Setenv("LLM_CACHE_DIR", "cache")
+	t.Setenv("GGRUN_PLANNER", c.planner)
+	t.Setenv("GGRUN_PLANNER_LAYOUT", c.layout)
+	for _, result := range c.results {
+		saveLayoutResult(t, "cache", result)
+	}
 	goldenPlanUnsetenv(t, "CUDA_VISIBLE_DEVICES", "GGML_VK_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL")
 
 	root := fakeMI50Sysfs(t, len(amdPlanLinks), false)
@@ -429,7 +443,7 @@ func amdPlanDryRun(t *testing.T, c amdPlanCase) amdPlanRecord {
 	in := goldenPlanInputs(t, c.name, model, be, nil)
 	in.Inventory = planLaunchSilentInventory
 	if c.cards > 0 {
-		amdPlanHost(t, &in, c.cards, root)
+		amdPlanHost(t, &in, c.cards, c.links, root)
 	}
 	plan, planErr := planLaunch(req, in)
 	switch {
@@ -443,7 +457,7 @@ func amdPlanDryRun(t *testing.T, c amdPlanCase) amdPlanRecord {
 	default:
 		record.Outcome = "plan"
 		record.Plan = goldenPlanJSONOf(plan)
-		record.EnvUnset = plan.EnvUnset
+		record.EnvUnset, record.Layout = plan.EnvUnset, plan.Strategy.LayoutNote
 		if got := plan.Strategy.SparseLookupPolicy; c.local && got != placement.SparseLookupPaged {
 			t.Errorf("%s: lookup policy %q, want paged", c.name, got)
 		}
