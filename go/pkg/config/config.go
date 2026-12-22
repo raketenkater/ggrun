@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/raketenkater/ggrun/pkg/backends"
+	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/websearch"
 )
 
@@ -68,6 +69,13 @@ type Config struct {
 	// SearXNG's stock local address.
 	SearchBackend    string `json:"search_backend,omitempty"`
 	SearchSearXNGURL string `json:"search_searxng_url,omitempty"`
+
+	// ReservedGPUs are cards a launch without --gpus never uses, as a comma
+	// list of GPU UUIDs (GPU-..., as nvidia-smi prints them) and
+	// pci:<address>. When only AMD cards are left, such a launch runs on them
+	// with AMDLlamaServer, the llama-server for AMD cards. Empty is unset.
+	ReservedGPUs   string `json:"reserved_gpus,omitempty"`
+	AMDLlamaServer string `json:"amd_llama_server,omitempty"`
 
 	// Mixed-vendor Vulkan mode (opt-in, off by default): one Vulkan backend
 	// over NVIDIA and AMD cards chosen by PCI address. MixedCards is the card
@@ -129,6 +137,7 @@ var DefaultKeys = []string{
 	"TUNE_ROUNDS", "VISION", "PARALLEL", "HOST", "SPEC",
 	"SUPPORT_EXPERT", "SUPPORT_ONLINE", "SUPPORT_MODEL", "CLAUDE_PENALTIES",
 	"SEARCH_BACKEND", "SEARCH_SEARXNG_URL",
+	"RESERVED_GPUS", "AMD_LLAMA_SERVER",
 	"AMD_JUNCTION_STOP_C", "AMD_JUNCTION_CRIT_MARGIN_C", "AMD_MEM_STOP_C", "AMD_POWER_CAP_W", "AMD_FAN_SERVICE",
 	"MIXED_VENDOR_VULKAN", "MIXED_CARDS", "MIXED_REQUIRE_RAM_OFFLINE",
 	"MIXED_RAM_OFFLINE_FIX", "MIXED_RAM_WAIVER_FILE", "MIXED_QUEUE_HOLD_FILE",
@@ -347,6 +356,7 @@ var EnvKeys = []string{
 	"LLM_VISION", "LLM_PARALLEL", "LLM_HOST", "LLM_SPEC",
 	"LLM_SUPPORT_EXPERT", "LLM_SUPPORT_ONLINE", "LLM_SUPPORT_MODEL", "LLM_CLAUDE_PENALTIES",
 	"LLM_SEARCH_BACKEND", "LLM_SEARCH_SEARXNG_URL",
+	"LLM_RESERVED_GPUS", "LLM_AMD_LLAMA_SERVER",
 	"LLM_AMD_JUNCTION_STOP_C", "LLM_AMD_JUNCTION_CRIT_MARGIN_C", "LLM_AMD_MEM_STOP_C", "LLM_AMD_POWER_CAP_W", "LLM_AMD_FAN_SERVICE",
 	"LLM_MIXED_VENDOR_VULKAN", "LLM_MIXED_CARDS", "LLM_MIXED_REQUIRE_RAM_OFFLINE",
 	"LLM_MIXED_RAM_OFFLINE_FIX", "LLM_MIXED_RAM_WAIVER_FILE", "LLM_MIXED_QUEUE_HOLD_FILE",
@@ -581,6 +591,13 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 			return err
 		}
 		cfg.SearchSearXNGURL = u
+	case "RESERVED_GPUS":
+		if _, err := detect.ParseReservedGPUs(val); err != nil {
+			return err
+		}
+		cfg.ReservedGPUs = val
+	case "AMD_LLAMA_SERVER":
+		cfg.AMDLlamaServer = val
 	case "MIXED_VENDOR_VULKAN":
 		cfg.MixedVendorVulkan = parseBool(val)
 	case "MIXED_CARDS":
@@ -864,13 +881,15 @@ func (c *Config) Save() error {
 	if c.SearchSearXNGURL != "" {
 		fmt.Fprintf(&b, "LLM_SEARCH_SEARXNG_URL=%q\n", c.SearchSearXNGURL)
 	}
-	// The AMD, mixed-vendor and staging keys are written only when set, so a
-	// config file that never used them keeps its shape.
+	// The AMD, mixed-vendor and staging keys and the reserved cards are written
+	// only when set, so a config file that never used them keeps its shape.
 	for _, kv := range []struct {
 		key string
 		set bool
 		val string
 	}{
+		{"LLM_RESERVED_GPUS", c.ReservedGPUs != "", strconv.Quote(c.ReservedGPUs)},
+		{"LLM_AMD_LLAMA_SERVER", c.AMDLlamaServer != "", strconv.Quote(c.AMDLlamaServer)},
 		{"LLM_MIXED_VENDOR_VULKAN", c.MixedVendorVulkan, strconv.FormatBool(c.MixedVendorVulkan)},
 		{"LLM_MIXED_CARDS", c.MixedCards != "", strconv.Quote(c.MixedCards)},
 		{"LLM_AMD_FAN_SERVICE", c.AMDFanService != "", strconv.Quote(c.AMDFanService)},
@@ -1002,6 +1021,10 @@ func (c *Config) Show() string {
 			val = c.SearchBackend
 		case "SEARCH_SEARXNG_URL":
 			val = c.SearchSearXNGURL
+		case "RESERVED_GPUS":
+			val = c.ReservedGPUs
+		case "AMD_LLAMA_SERVER":
+			val = c.AMDLlamaServer
 		case "MIXED_VENDOR_VULKAN":
 			val = strconv.FormatBool(c.MixedVendorVulkan)
 		case "MIXED_CARDS":

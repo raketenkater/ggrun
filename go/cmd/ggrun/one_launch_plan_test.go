@@ -49,7 +49,7 @@ func oneLaunchBackend(t *testing.T, arch string, devices []string, computeMB, ho
 	started = filepath.Join(dir, "started")
 	bin := filepath.Join(dir, "llama-server")
 	script := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --version ] && exit 0; done\n" +
-		"[ -e '" + started + "' ] || printf '%s\\n' \"$@\" > '" + started + "'\nexit 1\n"
+		"[ -e '" + started + "' ] || printf '%s\\n' \"$@\" > '" + started + "'\nexit 1\n\x00" + arch + "\x00\n"
 	oracle := `#!/bin/sh
 ub=512; ctx=0; dev=` + strings.Join(devices, ",") + `; prev=
 for a in "$@"; do
@@ -84,6 +84,7 @@ type oneLaunchHost struct {
 	inventory string // goldenPlanInventories; "" is the AMD host
 	devices   []string
 	contract  bool // a local loader contract covers the backend and prefers paged tables
+	reserved  bool // beside a reserved NVIDIA card: RESERVED_GPUS, not --gpus, selects the AMD cards
 }
 
 var (
@@ -91,6 +92,7 @@ var (
 	oneLaunchNVIDIA3  = oneLaunchHost{inventory: "mixed3", devices: []string{"CUDA0", "CUDA1", "CUDA2"}}
 	oneLaunchAMD6     = oneLaunchHost{devices: []string{"ROCm0", "ROCm1", "ROCm2", "ROCm3", "ROCm4", "ROCm5"}}
 	oneLaunchAMD6Lazy = oneLaunchHost{devices: oneLaunchAMD6.devices, contract: true}
+	oneLaunchReserved = oneLaunchHost{devices: oneLaunchAMD6.devices, reserved: true}
 )
 
 // oneLaunchInputs is a dry run's request and inputs on the simulated host, with
@@ -109,6 +111,11 @@ func oneLaunchInputs(t *testing.T, host oneLaunchHost, model *placement.ModelPro
 	be, started := oneLaunchBackend(t, model.ModelArch, host.devices, computeMB, hostMB)
 	if host.contract {
 		amdPlanWriteContract(t, filepath.Dir(started))
+	}
+	var reserved *reservedHost
+	if host.reserved {
+		reserved = newReservedHost(t, map[string]string{synthNV0: reservedUUID})
+		t.Setenv("LLM_AMD_LLAMA_SERVER", filepath.Join(filepath.Dir(started), "llama-server"))
 	}
 	req, err := parseLaunchArgs(args)
 	if err != nil {
@@ -136,6 +143,9 @@ func oneLaunchInputs(t *testing.T, host oneLaunchHost, model *placement.ModelPro
 		}
 		resetStartHooks(t)
 		fakeAdmissionListing(t, mi50HIPListing(make([]int, len(host.devices))), nil)
+	}
+	if reserved != nil {
+		reserved.use(t, &in)
 	}
 	in.RepairArgv = validateAndRepairBackendArgs
 	return req, in, started
@@ -293,6 +303,8 @@ func TestOneLaunchPlan(t *testing.T) {
 		{"amd/moe-ngram/card-subset", amdPlanMoENgram, oneLaunchAMD6Lazy, 600, true, "ROCm0,ROCm1,ROCm4"},
 		{"amd/moe-ngram/card-subset/less-context", amdPlanMoENgram, oneLaunchAMD6Lazy, 25370, true, "ROCm0,ROCm1,ROCm4"},
 		{"amd/moe-ngram/card-subset/default-planner", amdPlanMoENgram, oneLaunchAMD6Lazy, 28000, true, "all"},
+		{"reserved/moe-lookup", amdPlanMoELookup, oneLaunchReserved, 5000, true, ""},
+		{"reserved/dense-27b", amdPlanDense27B, oneLaunchReserved, 600, false, ""},
 	} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.name}}, func(t *testing.T) {
 			if c.subset != "" {
@@ -305,7 +317,11 @@ func TestOneLaunchPlan(t *testing.T) {
 			// What the screen sends when nothing on it was changed; the cards are
 			// the ones `ggrun tui --gpus` was opened with.
 			screen := &tui.LaunchRequest{ModelPath: path, Port: port, CtxFlag: "fit", KVPlacement: "auto", SupportExpert: "auto"}
-			if c.host.inventory == "" {
+			if c.host.reserved {
+				// A configured backend is for the other cards; the screen shows it.
+				t.Setenv("LLM_BACKEND", "vulkan")
+				screen.Backend = "auto"
+			} else if c.host.inventory == "" {
 				args, screen.GPUs = append(args, "--gpus", allAMD), allAMD
 			}
 			dry, _ := oneLaunchArgv(t, c.host, c.model(), c.computeMB, false, args)

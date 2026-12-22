@@ -21,6 +21,7 @@ import (
 
 // installedBackendPaths lists the backend binaries a default launch can pick:
 // APP_HOME builds, backends found on PATH, and registered non-helper forks.
+// On the AMD cards RESERVED_GPUS leaves that is AMD_LLAMA_SERVER alone.
 // It only stats files; probing them is the arch check's job.
 func installedBackendPaths(caps *detect.Capabilities) []string {
 	seen := map[string]bool{}
@@ -34,6 +35,10 @@ func installedBackendPaths(caps *detect.Capabilities) []string {
 		if st, err := os.Stat(path); err == nil && !st.IsDir() {
 			paths = append(paths, path)
 		}
+	}
+	if caps != nil && caps.AMDDefault != nil {
+		add(caps.AMDDefault.Server)
+		return paths
 	}
 	for _, path := range backendSearchPaths(backends.AppHome()) {
 		add(path)
@@ -139,7 +144,9 @@ func enableInstalledArchSupport() {
 	})
 	accel := defaultAccel()
 	recommend.SetBackendRoute(func(caps *detect.Capabilities, arch string, mainline bool) bool {
-		return backendBuildRoute(arch, mainline, pinned, buildCanStart(tools, hostHasNVIDIAGPU(caps), accel))
+		// A launch on the AMD cards RESERVED_GPUS leaves offers no build.
+		amdDefault := caps != nil && caps.AMDDefault != nil
+		return backendBuildRoute(arch, mainline, pinned || amdDefault, buildCanStart(tools, hostHasNVIDIAGPU(caps), accel))
 	})
 	enableSharedBackendSupport(pinned, tools, accel)
 	var candidates []autoBackendCandidate
@@ -202,6 +209,9 @@ func backendNames(caps *detect.Capabilities) map[string]string {
 			}
 		}
 	}
+	if caps != nil && caps.AMDDefault != nil {
+		names[caps.AMDDefault.Server] = "AMD_LLAMA_SERVER"
+	}
 	for _, b := range backends.Load() {
 		names[strings.TrimSpace(b.Path)] = b.Tag
 	}
@@ -260,6 +270,9 @@ func enableSharedBackendSupport(pinned, tools bool, accel string) {
 		return got
 	}
 	blocked := func(caps *detect.Capabilities) string {
+		if caps != nil && caps.AMDDefault != nil {
+			return "a launch on the AMD cards uses AMD_LLAMA_SERVER, which ggrun does not build"
+		}
 		return buildBlockedReason(runtime.GOOS, pinned, tools, hostHasNVIDIAGPU(caps), accel)
 	}
 	localTypes := localRowTypes()

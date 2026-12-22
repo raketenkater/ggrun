@@ -384,8 +384,37 @@ func sessionModel() Model {
 	return m
 }
 
-func (m *Model) loadHardwareAndModels() {
+// detectHardware is the hardware a launch from this session uses: all detected
+// GPUs when the TUI was opened with --gpus or --cpu (restrictedCapabilities
+// narrows them) or RESERVED_GPUS is not set, otherwise the cards it leaves.
+func detectHardware() *detect.Capabilities {
 	caps, _ := detect.Detect()
+	return unreservedHardware(caps, detect.HostCards)
+}
+
+func unreservedHardware(caps *detect.Capabilities, read detect.CardReaders) *detect.Capabilities {
+	cfg, err := config.Load()
+	if err != nil || hardwareRestriction.gpus != "" || hardwareRestriction.cpuOnly {
+		return caps
+	}
+	free, err := detect.ReserveGPUs(cfg.ReservedGPUs, caps, read)
+	if err != nil {
+		return caps
+	}
+	return free.View(caps, strings.TrimSpace(cfg.AMDLlamaServer))
+}
+
+// amdDefault is set when launches run on the AMD cards RESERVED_GPUS leaves:
+// with AMD_LLAMA_SERVER, whatever backend is configured or routed.
+func amdDefault(caps *detect.Capabilities) *detect.AMDDefault {
+	if caps == nil {
+		return nil
+	}
+	return caps.AMDDefault
+}
+
+func (m *Model) loadHardwareAndModels() {
+	caps := detectHardware()
 	m.caps = caps
 	m.models = loadRecognizedModels(m.modelDir, m.cacheDir, m.backend, caps)
 	m.refreshRecommendations()
@@ -406,7 +435,7 @@ type startupReadyMsg struct {
 
 func loadHardwareAndModelsCmd(modelDir, cacheDir, backend string, ramLimit, vramHeadroomMB, ramHeadroomMB, ramBudgetMB int) tea.Cmd {
 	return func() tea.Msg {
-		caps, _ := detect.Detect()
+		caps := detectHardware()
 		models := loadRecognizedModels(modelDir, cacheDir, backend, caps)
 		tmp := Model{
 			caps:            caps,
@@ -1130,6 +1159,11 @@ func (m Model) requestBackend() string {
 	configured := strings.TrimSpace(m.backend)
 	if configured == "" || strings.EqualFold(configured, "auto") {
 		return configured
+	}
+	if amdDefault(m.caps) != nil {
+		// As --backend it would replace AMD_LLAMA_SERVER; the CLI's configured
+		// backend does not.
+		return "auto"
 	}
 	return m.effectiveBackend()
 }
@@ -1895,7 +1929,12 @@ func (m Model) viewModelConfig() string {
 	kvQualityLabel := kvQualityLabel(m.kvQuality)
 
 	section("Backend, context & memory")
+	amd := amdDefault(m.caps)
 	switch {
+	case amd != nil && amd.Server == "":
+		statline("Backend", "none for the AMD cards: set AMD_LLAMA_SERVER")
+	case amd != nil:
+		statline("Backend", "AMD_LLAMA_SERVER "+truncateCols(amd.Server, m.screenWidth()-48))
 	case model.AutoBackend != "":
 		statline("Backend", model.AutoBackend+" (auto-selected for "+model.Architecture+")")
 	case m.selectedBackendRecipe() != nil:
@@ -2707,9 +2746,19 @@ func hwSummary(caps *detect.Capabilities) string {
 		return fmt.Sprintf("%dGB RAM, %d cores (no GPU)", ramGB, caps.CPU.Cores)
 	}
 	parts := make([]string, 0, len(caps.GPUs))
-	for _, g := range caps.GPUs {
+	same := 1
+	for i, g := range caps.GPUs {
 		name := strings.TrimPrefix(g.Name, "NVIDIA GeForce ")
-		parts = append(parts, fmt.Sprintf("%s %.0fG", name, float64(g.VRAMTotalMB)/1024))
+		part := fmt.Sprintf("%s %.0fG", name, float64(g.VRAMTotalMB)/1024)
+		if caps.AMDDefault != nil {
+			// PCI inventory names are long: one entry for identical cards.
+			if i+1 < len(caps.GPUs) && caps.GPUs[i+1].Name == g.Name && caps.GPUs[i+1].VRAMTotalMB == g.VRAMTotalMB {
+				same++
+				continue
+			}
+			part, same = fmt.Sprintf("%d x %s", same, part), 1
+		}
+		parts = append(parts, part)
 	}
 	return fmt.Sprintf("%s · %dGB RAM · %d cores", strings.Join(parts, " + "), ramGB, caps.CPU.Cores)
 }
@@ -3022,7 +3071,12 @@ func enrichModelItems(models []ModelItem, cacheDir, backend string, caps *detect
 			if info.IsMoE {
 				models[i].Arch += " · MoE"
 			}
-			if info.Architecture != "" {
+			if amdDefault(caps) != nil {
+				// No route and no recipe applies to such a launch.
+				if backendSupport != nil && info.Architecture != "" {
+					models[i].Support = backendSupport(caps, info.Architecture, info.TensorTypes)
+				}
+			} else if info.Architecture != "" {
 				// Architecture routes are per-model and therefore more specific than
 				// the configured default backend. An installed reviewed/custom fork
 				// is selected for this model even when the user's default is pinned to

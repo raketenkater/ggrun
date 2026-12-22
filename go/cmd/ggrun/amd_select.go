@@ -689,15 +689,8 @@ func vulkanTwinOrderProven(twins []detect.PCIDisplay, cands, listed, raw []liste
 // vendorDeviceGPU is the launch's view of a selected card: name and listing
 // from the backend, memory, address and slot link from the inventory.
 func vendorDeviceGPU(d vendorDevice) detect.GPU {
-	g := detect.GPU{
-		Index: d.Host, Name: d.Name, VRAMTotalMB: d.Display.VRAMTotalMB, VRAMUsedMB: d.Display.VRAMUsedMB,
-		Driver: d.Display.Driver, PCIBusID: d.Display.Address, PCIGen: d.Display.LinkGen, PCILanes: d.Display.LinkWidth,
-		RootLinkGen: d.Display.RootLinkGen, RootLinkWidth: d.Display.RootLinkWidth,
-	}
-	// Gen 6 stays unknown here: placement and older evidence keys read this value.
-	if mbps := detect.PCIeLinkMBps(g.PCIGen, g.PCILanes); mbps > 0 && g.PCIGen <= 5 {
-		g.BandwidthMBps, g.BandwidthSource = mbps, "sysfs_link"
-	}
+	g := d.Display.GPU(d.Host)
+	g.Name = d.Name
 	return g
 }
 

@@ -340,6 +340,14 @@ func cmdFreeToken(args []string) {
 		fmt.Fprintf(os.Stderr, "Error detecting hardware: %v\n", err)
 		os.Exit(1)
 	}
+	if !req.GPUSet {
+		// It runs on one NVIDIA card, never by itself on a reserved one.
+		caps, err = freeGPUsView("freetoken", loadConfigOrExit(), "", false, caps, detect.HostCards)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+	}
 	gpu, err := selectFreeTokenGPU(caps, req.GPU, req.GPUSet)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)

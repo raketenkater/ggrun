@@ -700,7 +700,16 @@ func cmdDetect(args []string) {
 	for _, note := range detect.UnusableGPUNotes(caps, detect.HostPCIDisplays()) {
 		fmt.Fprintf(os.Stderr, "[detect] %s\n", note)
 	}
+	cfg, cfgErr := config.Load() // for RESERVED_GPUS
 	if *measureBandwidth {
+		err := cfgErr
+		if err == nil {
+			err = reservedGPUsUnsupported("detect --bandwidth", "it measures every NVIDIA card: take the key out of the config for the measurement", cfg, &launchRequest{}, caps, detect.HostCards)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 		fmt.Fprintln(os.Stderr, "[detect] measuring host memcpy and pinned CUDA transfer bandwidth...")
 		profile, path, measureErr := detect.MeasureAndSaveBandwidth(caps)
 		if measureErr != nil {
@@ -712,6 +721,10 @@ func cmdDetect(args []string) {
 			os.Exit(1)
 		}
 		fmt.Fprintf(os.Stderr, "[detect] saved hardware-matched bandwidth profile: %s\n", path)
+	}
+	// The JSON stays what was detected; stderr says what a launch makes of it.
+	if cfgErr == nil {
+		_, _ = freeGPUsView("detect", cfg, "", false, caps, detect.HostCards)
 	}
 	data, err := caps.JSON()
 	if err != nil {
@@ -848,6 +861,10 @@ type launchRequest struct {
 	// vendorSelection is a --gpus amd:<n> or pci:<address> selection of AMD
 	// cards (amd_select.go); nil otherwise.
 	vendorSelection *vendorSelection
+	// amdDefault says that RESERVED_GPUS, not a typed --gpus, selected the AMD
+	// cards (selectDefaultGPUs); amdDefaultServer that AMD_LLAMA_SERVER is the
+	// backend.
+	amdDefault, amdDefaultServer bool
 	// amdProfile is the COMPUTE power profile plan of a Vulkan AMD selection
 	// (amd_profile.go); nil otherwise.
 	amdProfile *amdProfilePlan
@@ -8670,11 +8687,15 @@ func cmdKVProbe(args []string) {
 		fmt.Fprintln(os.Stderr, "kv-probe needs at least one GPU (it measures KV via VRAM delta)")
 		os.Exit(1)
 	}
+	cfg := loadConfigOrExit()
+	if err := reservedGPUsUnsupported("kv-probe", "", cfg, req, caps, detect.HostCards); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	if err := amdKVProbeRefusal(caps); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	cfg := loadConfigOrExit()
 	req.ModelPath = resolveModelPath(req.ModelPath, cfg.ModelDir)
 	model, err := parseModel(req.ModelPath)
 	if err != nil {
@@ -8818,6 +8839,9 @@ func cmdGUI() {
 
 		if req.DownloadRepo != "" {
 			caps, err := detect.Detect()
+			if err == nil {
+				caps, err = freeGPUsView("download", cfg, req.GPUs, req.CPUOnly, caps, detect.HostCards)
+			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error detecting hardware: %v\n", err)
 				os.Exit(1)
@@ -9619,6 +9643,9 @@ func cmdDownload(args []string) {
 	}
 
 	caps, derr := detect.Detect()
+	if derr == nil {
+		caps, derr = freeGPUsView("download", cfg, "", false, caps, detect.HostCards)
+	}
 	if derr != nil {
 		fmt.Fprintf(os.Stderr, "Error detecting hardware: %v\n", derr)
 		os.Exit(1)
@@ -9801,6 +9828,9 @@ func computeServerArgs(modelPath string, port int) ([]string, error) {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
 	if err := mixedDaemonRefusal(cfg); err != nil {
+		return nil, err
+	}
+	if err := reservedGPUsUnsupported("the daemon", "use ggrun launch", cfg, &launchRequest{}, caps, detect.HostCards); err != nil {
 		return nil, err
 	}
 	// Find the backend FIRST so its tag feeds placement — otherwise the

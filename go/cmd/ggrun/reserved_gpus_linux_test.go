@@ -1,0 +1,626 @@
+//go:build linux
+
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/raketenkater/ggrun/pkg/backends"
+	"github.com/raketenkater/ggrun/pkg/config"
+	"github.com/raketenkater/ggrun/pkg/detect"
+	"github.com/raketenkater/ggrun/pkg/placement"
+	"github.com/raketenkater/ggrun/pkg/server"
+)
+
+const (
+	reservedUUID = "GPU-00000000-1111-2222-3333-444444444444"
+	otherUUID    = "GPU-55555555-6666-7777-8888-999999999999"
+)
+
+// reservedHost is a simulated machine with six AMD cards, up to two NVIDIA
+// cards in a fake sysfs, and an nvidia-smi script that answers for them.
+type reservedHost struct {
+	root   string            // sysfs
+	smi    string            // folder of the nvidia-smi script, first on PATH
+	uuids  map[string]string // NVIDIA card address -> UUID, what nvidia-smi says
+	server string            // AMD_LLAMA_SERVER: a script that knows the architecture of the test model
+}
+
+// newReservedHost builds the host with these NVIDIA cards. GGRUN_EXPERIMENTAL_AMD
+// is off, RESERVED_GPUS names reservedUUID and AMD_LLAMA_SERVER an engine.
+func newReservedHost(t *testing.T, uuids map[string]string) *reservedHost {
+	t.Helper()
+	goldenPlanUnsetenv(t, "GGRUN_EXPERIMENTAL_AMD", detect.MixedVendorEnv)
+	undo := detect.EnableAMD() // so that the test's end restores the switch
+	undo()
+	t.Cleanup(undo)
+	h := &reservedHost{root: fakeMI50Sysfs(t, len(amdPlanLinks), true), smi: t.TempDir(), uuids: uuids}
+	for _, address := range []string{synthNV0, synthNV1} {
+		if _, ok := uuids[address]; !ok {
+			if err := os.RemoveAll(filepath.Join(h.root, "sys", "bus", "pci", "devices", address)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for k := range amdPlanLinks {
+		newFakeCard(t, h.root, mi50Address(k), 110)
+	}
+	h.script(t, "vulkaninfo", "exit 1\n")
+	h.nvidiaSMI(t, true)
+	t.Setenv("PATH", h.smi+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	h.server = filepath.Join(t.TempDir(), "llama-server")
+	if err := os.WriteFile(h.server, []byte("#!/bin/sh\necho '--flag  help'\nexit 0\n\x00"+amdPlanDense27B().ModelArch+"\x00\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LLM_RESERVED_GPUS", reservedUUID)
+	t.Setenv("LLM_AMD_LLAMA_SERVER", h.server)
+
+	savedRoot, savedDisplays := amdgpuSysfsRoot, hostPCIDisplays
+	t.Cleanup(func() { amdgpuSysfsRoot, hostPCIDisplays = savedRoot, savedDisplays })
+	amdgpuSysfsRoot = h.root
+	resetStartHooks(t)
+	fakeAdmissionListing(t, mi50HIPListing(make([]int, len(amdPlanLinks))), nil)
+	return h
+}
+
+func (h *reservedHost) script(t *testing.T, name, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(h.smi, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// nvidiaSMI writes an nvidia-smi that answers for the host's cards, or fails.
+func (h *reservedHost) nvidiaSMI(t *testing.T, works bool) {
+	t.Helper()
+	if !works || len(h.uuids) == 0 {
+		h.script(t, "nvidia-smi", "echo 'NVIDIA-SMI has failed'\nexit 9\n")
+		return
+	}
+	var cards, links, uuids, memory strings.Builder
+	i := 0
+	for _, address := range []string{synthNV0, synthNV1} {
+		if uuid, ok := h.uuids[address]; ok {
+			bus := "0000" + strings.ToUpper(address)
+			fmt.Fprintf(&cards, "echo '%d, %s, NVIDIA Test GPU 24G, 24576, 20, 24556, 570.00, 8.6, 10501'\n", i, bus)
+			fmt.Fprintf(&links, "echo '3, 16, 3, 16'\n")
+			fmt.Fprintf(&uuids, "echo '%s, %s'\n", bus, uuid)
+			fmt.Fprintf(&memory, "echo '%s, 20, 24556'\n", bus)
+			i++
+		}
+	}
+	h.script(t, "nvidia-smi", "case \"$*\" in\n*index,pci.bus_id,name*)\n"+cards.String()+";;\n*pcie.link*)\n"+links.String()+
+		";;\n*pci.bus_id,uuid*)\n"+uuids.String()+";;\n*pci.bus_id,memory*)\n"+memory.String()+";;\n*) echo 20 ;;\nesac\n")
+}
+
+// detect is detect.Detect on this host: the GPUs nvidia-smi reports, otherwise
+// the AMD cards as vulkaninfo lists them, with a CPU and memory of the test's.
+func (h *reservedHost) detect(t *testing.T) *detect.Capabilities {
+	t.Helper()
+	inventory := filepath.Join(h.root, "inventory.json")
+	if err := os.WriteFile(inventory, []byte(goldenPlanInventories["gpu24"]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	caps, err := planLaunchSilentInventory(inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := detect.Detect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps.GPUs, caps.GPUStateUnknown = found.GPUs, found.GPUStateUnknown
+	if len(caps.GPUs) == 0 {
+		caps.GPUs = vulkaninfoMI50Caps(len(amdPlanLinks)).GPUs
+	}
+	caps.RAM = detect.RAMInfo{TotalMB: 245760, FreeMB: 235520}
+	return caps
+}
+
+// readers are the default selection's reads: the fake sysfs, and nvidia-smi.
+func (h *reservedHost) readers(t *testing.T) detect.CardReaders {
+	return detect.CardReaders{Inventory: sysfsDisplays(t, h.root, nil), UUIDs: detect.NVIDIAUUIDs}
+}
+
+// use points a plan's reads at this host.
+func (h *reservedHost) use(t *testing.T, in *planInputs) {
+	t.Helper()
+	amdPlanHost(t, in, len(amdPlanLinks), nil, h.root)
+	in.Detect = func() (*detect.Capabilities, error) { return h.detect(t), nil }
+	in.ListUnderEnv = func(_ string, env []string) (string, error) {
+		visible := 0
+		for _, kv := range env {
+			if cards, ok := strings.CutPrefix(kv, "ROCR_VISIBLE_DEVICES="); ok {
+				visible = len(strings.Split(cards, ","))
+			}
+		}
+		return mi50HIPListing(make([]int, visible)), nil
+	}
+	all := in.HostDisplays // with the cards' links
+	in.Cards = detect.CardReaders{Inventory: all, UUIDs: detect.NVIDIAUUIDs}
+	in.HostDisplays = func() []detect.PCIDisplay {
+		if !detect.ExperimentalAMD() {
+			return nil // as detect.HostPCIDisplays
+		}
+		return all()
+	}
+	hostPCIDisplays = in.HostDisplays
+}
+
+// reservedPlan is one dry run's plan on the host.
+type reservedPlan struct {
+	*launchPlan
+	err    string   // the refusal, "" when it planned
+	notes  string   // what was printed
+	server string   // --server-bin as the backend resolution got it
+	cards  []string // addresses of the AMD cards selected
+}
+
+func (h *reservedHost) plan(t *testing.T, change func(*launchRequest, *planInputs), args ...string) reservedPlan {
+	t.Helper()
+	model := amdPlanDense27B()
+	req, err := parseLaunchArgs(append([]string{model.Path}, args...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	be := goldenPlanBackend(t, "")
+	in := goldenPlanInputs(t, t.Name(), model, be, nil)
+	h.use(t, &in)
+	in.AMDHost = oneLaunchAMDHost
+	var got reservedPlan
+	resolve := in.ResolveBackend
+	in.ResolveBackend = func(req *launchRequest, m *placement.ModelProfile, caps *detect.Capabilities) *backendInfo {
+		if req.ServerBinExplicit {
+			got.server = req.ServerBin
+		}
+		return resolve(req, m, caps)
+	}
+	if change != nil {
+		change(req, &in)
+	}
+	notes := planLaunchCollect(&in)
+	undo := detect.EnableAMD() // a run is one process: the switch ends with it
+	undo()
+	plan, planErr := planLaunch(req, in)
+	undo()
+	for _, n := range *notes {
+		got.notes += n.Text
+	}
+	if planErr != nil {
+		got.err = planErr.Message
+		return got
+	}
+	if plan.Refusal != nil {
+		t.Fatalf("%v: refused: %+v", args, plan.Refusal)
+	}
+	got.launchPlan = plan
+	if plan.Req.vendorSelection != nil {
+		for _, d := range plan.Req.vendorSelection.Devices {
+			got.cards = append(got.cards, d.Display.Address)
+		}
+	}
+	return got
+}
+
+func allMI50Addresses() []string {
+	var out []string
+	for k := range amdPlanLinks {
+		out = append(out, mi50Address(k))
+	}
+	return out
+}
+
+// Plain `ggrun <model>` on a machine with a reserved NVIDIA card and AMD cards.
+func TestReservedGPUsDefaultCards(t *testing.T) {
+	launchOrderTestEnv(t)
+	one := map[string]string{synthNV0: reservedUUID}
+	all := allMI50Addresses()
+	for _, c := range []struct {
+		name    string
+		uuids   map[string]string
+		prepare func(t *testing.T, h *reservedHost)
+		args    []string
+		cards   []string // AMD cards selected; nil is none
+		gpus    string   // without an AMD selection: --gpus as planned
+		notes   []string
+		err     []string // parts of the refusal
+	}{
+		{name: "both vendors, the NVIDIA card reserved", uuids: one, cards: all,
+			notes: []string{"[dry-run] using the AMD cards at " + strings.Join(all, ", ") + " with ", "(AMD_LLAMA_SERVER)", "RESERVED_GPUS keeps " + synthNV0 + " free"}},
+		{name: "in another slot", uuids: map[string]string{synthNV1: reservedUUID}, cards: all,
+			notes: []string{"keeps " + synthNV1 + " free"}},
+		{name: "an AMD card reserved too", uuids: one, cards: all[1:],
+			prepare: func(t *testing.T, _ *reservedHost) {
+				t.Setenv("LLM_RESERVED_GPUS", reservedUUID+",pci:"+all[0])
+			},
+			notes: []string{"keeps " + synthNV0 + ", " + all[0] + " free"}},
+		{name: "nvidia-smi fails", uuids: one, cards: all,
+			prepare: func(t *testing.T, h *reservedHost) { h.nvidiaSMI(t, false) },
+			notes:   []string{reservedUUID + " was not found", "the NVIDIA card at " + synthNV0 + " counts as reserved and is not used"}},
+		{name: "another NVIDIA card", uuids: map[string]string{synthNV0: otherUUID}, cards: all,
+			notes: []string{"the NVIDIA card at " + synthNV0 + " counts as reserved and is not used"}},
+		{name: "the card is gone", cards: all, notes: []string{reservedUUID + " is not in this machine; going on without it", "using the AMD cards at "}},
+		{name: "a second NVIDIA card is left", uuids: map[string]string{synthNV0: reservedUUID, synthNV1: otherUUID}, gpus: "1",
+			notes: []string{"using GPU 1; RESERVED_GPUS keeps " + synthNV0 + " free"}},
+		{name: "no card is left", uuids: one,
+			prepare: func(t *testing.T, h *reservedHost) {
+				for k := range amdPlanLinks {
+					if err := os.RemoveAll(filepath.Join(h.root, "sys", "bus", "pci", "devices", mi50Address(k))); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			err: []string{"RESERVED_GPUS leaves no GPU", synthNV0, "--gpus", "--cpu"}},
+		{name: "engine not set", uuids: one, prepare: func(t *testing.T, _ *reservedHost) { t.Setenv("LLM_AMD_LLAMA_SERVER", "") },
+			err: []string{"AMD_LLAMA_SERVER is not set", "--server-bin"}},
+		{name: "engine missing", uuids: one, prepare: func(t *testing.T, h *reservedHost) { _ = os.Remove(h.server) },
+			err: []string{"AMD_LLAMA_SERVER=", "no such file"}},
+		{name: "engine not executable", uuids: one, prepare: func(t *testing.T, h *reservedHost) { _ = os.Chmod(h.server, 0o644) },
+			err: []string{"AMD_LLAMA_SERVER=", "is not an executable file"}},
+		{name: "engine is a folder", uuids: one, prepare: func(t *testing.T, h *reservedHost) { t.Setenv("LLM_AMD_LLAMA_SERVER", filepath.Dir(h.server)) },
+			err: []string{"AMD_LLAMA_SERVER=", "is not an executable file"}},
+		{name: "architecture unknown to the engine", uuids: one,
+			prepare: func(t *testing.T, h *reservedHost) {
+				if err := os.WriteFile(h.server, []byte("#!/bin/sh\nexit 0\n\x00gemma\x00\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			err: []string{"does not load model architecture", "--server-bin"}},
+		{name: "architecture with a routed backend", uuids: one,
+			prepare: func(t *testing.T, h *reservedHost) {
+				if err := os.WriteFile(h.server, []byte("#!/bin/sh\nexit 0\n\x00gemma\x00\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				fork := filepath.Join(t.TempDir(), "llama-server")
+				if err := os.WriteFile(fork, []byte("x"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := backends.Upsert(backends.Backend{Tag: "fork-a", Path: fork, RouteArch: amdPlanDense27B().ModelArch}); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Remove(backends.ManifestPath()) })
+			},
+			err: []string{"does not load model architecture", "--backend fork-a"}},
+
+		// Unset, or something typed: today's launch.
+		{name: "no reservation", uuids: one, prepare: func(t *testing.T, _ *reservedHost) { t.Setenv("LLM_RESERVED_GPUS", "") }},
+		{name: "--gpus 0", uuids: one, gpus: "0", args: []string{"--gpus", "0"}},
+		{name: "--cpu", uuids: one, args: []string{"--cpu"}},
+		{name: "--gpus pci: of an AMD card", uuids: one, cards: all[2:3], args: []string{"--gpus", "pci:" + all[2]},
+			prepare: func(t *testing.T, _ *reservedHost) { selectorsOn(t) }},
+		{name: "--gpus pci: without the opt-in", uuids: one, args: []string{"--gpus", "pci:" + all[2]},
+			prepare: func(t *testing.T, _ *reservedHost) {
+				selectorsOn(t)
+				t.Setenv("GGRUN_EXPERIMENTAL_AMD", "")
+			}, err: []string{"--gpus"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			goldenPlanUnsetenv(t, "CUDA_VISIBLE_DEVICES", "GGML_VK_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL")
+			goldenPlanStubLiveVRAM(t)
+			h := newReservedHost(t, c.uuids)
+			if c.prepare != nil {
+				c.prepare(t, h)
+			}
+			if c.name == "--gpus pci: without the opt-in" {
+				// Refused while parsing, as before.
+				if _, err := parseLaunchArgs(append([]string{"m.gguf"}, c.args...)); err == nil || !strings.Contains(err.Error(), c.err[0]) {
+					t.Fatalf("parsed: %v", err)
+				}
+				return
+			}
+			got := h.plan(t, nil, c.args...)
+			t.Logf("%s%s", got.notes, got.err)
+			if len(c.err) > 0 {
+				if got.err == "" {
+					t.Fatalf("planned on %v, %q", got.cards, got.notes)
+				}
+				for _, part := range c.err {
+					if !strings.Contains(got.err, part) {
+						t.Errorf("refusal %q does not say %q", got.err, part)
+					}
+				}
+				return
+			}
+			if got.err != "" {
+				t.Fatalf("refused: %s", got.err)
+			}
+			if !slices.Equal(got.cards, c.cards) {
+				t.Errorf("selected AMD cards %v, want %v", got.cards, c.cards)
+			}
+			for _, part := range c.notes {
+				if !strings.Contains(got.notes, part) {
+					t.Errorf("printed %q, want %q in it", got.notes, part)
+				}
+			}
+			byDefault := len(c.args) == 0 && c.cards != nil
+			if want := map[bool]string{true: h.server}[byDefault]; got.server != want {
+				t.Errorf("server binary %q, want %q", got.server, want)
+			}
+			if c.cards == nil && got.Req.GPUsFlag != c.gpus {
+				t.Errorf("planned on --gpus %q, want %q", got.Req.GPUsFlag, c.gpus)
+			}
+			if c.notes == nil && strings.Contains(got.notes, "RESERVED_GPUS") {
+				t.Errorf("printed %q", got.notes)
+			}
+			if os.Getenv("GGRUN_EXPERIMENTAL_AMD") != "" && byDefault {
+				t.Error("the default selection wrote GGRUN_EXPERIMENTAL_AMD")
+			}
+		})
+	}
+}
+
+// The default selection plans what typing the cards and the engine plans.
+func TestReservedGPUsDefaultIsTheTypedLaunch(t *testing.T) {
+	launchOrderTestEnv(t)
+	goldenPlanStubLiveVRAM(t)
+	h := newReservedHost(t, map[string]string{synthNV0: reservedUUID})
+	// Choices for the other cards do not reach the AMD cards.
+	t.Setenv("LLM_BACKEND", "ik_llama")
+	t.Setenv("LLAMA_SERVER", filepath.Join(t.TempDir(), "llama-server"))
+	byDefault := h.plan(t, nil)
+	if byDefault.err != "" || byDefault.server != h.server {
+		t.Fatalf("%s, server %q", byDefault.err, byDefault.server)
+	}
+	if be := selectBackendForModel(byDefault.Caps, byDefault.Req, byDefault.Model); be == nil || be.Path != h.server {
+		t.Errorf("the backend resolution picked %+v", be)
+	}
+	selectorsOn(t)
+	typed := h.plan(t, nil, "--gpus", "pci:"+strings.Join(allMI50Addresses(), ",pci:"), "--server-bin", h.server)
+	if typed.err != "" {
+		t.Fatal(typed.err)
+	}
+	if !slices.Equal(byDefault.ServerArgv, typed.ServerArgv) || !slices.Equal(byDefault.EnvUnset, typed.EnvUnset) ||
+		byDefault.EnvPrefix != typed.EnvPrefix || fmt.Sprint(byDefault.Environment) != fmt.Sprint(typed.Environment) || byDefault.Req.GPUsFlag != typed.Req.GPUsFlag {
+		t.Errorf("default:\n%q %s %v %q\ntyped:\n%q %s %v %q", byDefault.ServerArgv, byDefault.EnvPrefix, byDefault.Environment, byDefault.Req.GPUsFlag,
+			typed.ServerArgv, typed.EnvPrefix, typed.Environment, typed.Req.GPUsFlag)
+	}
+	// A typed engine wins over AMD_LLAMA_SERVER, which may then be unset.
+	t.Setenv("LLM_AMD_LLAMA_SERVER", "")
+	if got := h.plan(t, nil, "--server-bin", "/opt/typed/llama-server"); got.err != "" || got.server != "/opt/typed/llama-server" || len(got.cards) != len(amdPlanLinks) {
+		t.Errorf("--server-bin: %s, server %q, cards %v", got.err, got.server, got.cards)
+	}
+	if got := h.plan(t, nil, "--backend", "fork-a"); got.err != "" || got.server != "" || len(got.cards) != len(amdPlanLinks) || !strings.Contains(got.notes, "backend fork-a (--backend)") {
+		t.Errorf("--backend: %s, server %q, cards %v, %q", got.err, got.server, got.cards, got.notes)
+	}
+	if got := h.plan(t, nil, "--backend", "auto"); !strings.Contains(got.err, "AMD_LLAMA_SERVER is not set") {
+		t.Errorf("--backend auto names no backend: %q", got.err)
+	}
+}
+
+// Without the key, and with typed cards, nothing is read and nothing changes.
+func TestReservedGPUsLeavesOtherLaunchesAlone(t *testing.T) {
+	launchOrderTestEnv(t)
+	goldenPlanStubLiveVRAM(t)
+	h := newReservedHost(t, map[string]string{synthNV0: reservedUUID})
+	reads := func(_ *launchRequest, in *planInputs) {
+		in.Cards = detect.CardReaders{
+			Inventory: func() []detect.PCIDisplay { t.Error("read the PCI inventory"); return nil },
+			UUIDs:     func() (map[string]string, error) { t.Error("read the UUIDs"); return nil, nil },
+		}
+	}
+	for _, args := range [][]string{{"--gpus", "0"}, {"--cpu"}, nil} {
+		t.Setenv("LLM_RESERVED_GPUS", "")
+		t.Setenv("LLM_AMD_LLAMA_SERVER", "")
+		want := h.plan(t, func(_ *launchRequest, in *planInputs) { in.Cards = detect.CardReaders{} }, args...)
+		if args != nil {
+			t.Setenv("LLM_RESERVED_GPUS", reservedUUID)
+			t.Setenv("LLM_AMD_LLAMA_SERVER", h.server)
+		}
+		got := h.plan(t, reads, args...)
+		if want.err != "" || got.err != "" {
+			t.Fatalf("%v: %q, %q", args, want.err, got.err)
+		}
+		if !slices.Equal(got.ServerArgv, want.ServerArgv) || fmt.Sprint(got.Environment) != fmt.Sprint(want.Environment) || got.notes != want.notes || got.server != "" {
+			t.Errorf("%v:\n%q\n%q\nwant\n%q\n%q", args, got.ServerArgv, got.notes, want.ServerArgv, want.notes)
+		}
+	}
+}
+
+// While nvidia-smi reports nothing a number could name an AMD card.
+func TestNumericGPUsNeedNvidiaSMI(t *testing.T) {
+	launchOrderTestEnv(t)
+	goldenPlanStubLiveVRAM(t)
+	h := newReservedHost(t, map[string]string{synthNV0: reservedUUID})
+	h.nvidiaSMI(t, false)
+	for _, reserved := range []string{reservedUUID, ""} {
+		t.Setenv("LLM_RESERVED_GPUS", reserved)
+		if got := h.plan(t, nil, "--gpus", "0"); !strings.Contains(got.err, "--gpus 0: the numbers are nvidia-smi's") || !strings.Contains(got.err, synthNV0) {
+			t.Errorf("RESERVED_GPUS=%q: %q, cards %v", reserved, got.err, got.cards)
+		}
+	}
+	vulkan := vulkaninfoMI50Caps(2)
+	for _, c := range []struct {
+		name    string
+		gpus    string
+		caps    *detect.Capabilities
+		card    detect.PCIDisplay
+		refused bool
+	}{
+		{"an NVIDIA card nvidia-smi does not report", "0,1", vulkan, detect.PCIDisplay{Address: synthNV0, Vendor: "nvidia", Driver: "nvidia"}, true},
+		{"without a driver", "0", vulkan, detect.PCIDisplay{Address: synthNV0, Vendor: "nvidia"}, true},
+		{"passed through to a virtual machine", "0", vulkan, detect.PCIDisplay{Address: synthNV0, Vendor: "nvidia", Driver: "vfio-pci"}, false},
+		{"no NVIDIA card", "0", vulkan, detect.PCIDisplay{Address: mi50Address(0), Vendor: "amd", Driver: "amdgpu"}, false},
+		{"nvidia-smi works", "0", synthTwoNVIDIA(), detect.PCIDisplay{Address: synthNV0, Vendor: "nvidia", Driver: "nvidia"}, false},
+		{"nothing typed", "", vulkan, detect.PCIDisplay{Address: synthNV0, Vendor: "nvidia", Driver: "nvidia"}, false},
+		{"an address typed", "pci:" + synthNV0, vulkan, detect.PCIDisplay{Address: synthNV0, Vendor: "nvidia", Driver: "nvidia"}, false},
+	} {
+		if err := gpuIndexError(c.gpus, c.caps, func() []detect.PCIDisplay { return []detect.PCIDisplay{c.card} }); (err != nil) != c.refused {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
+// The launch of the default selection cannot start a backend without the
+// temperature stop: the stop is installed while it plans, and a card that
+// cannot be watched or is too hot ends the launch there.
+func TestReservedGPUsDefaultNeedsTheTemperatureStop(t *testing.T) {
+	launchOrderTestEnv(t)
+	goldenPlanStubLiveVRAM(t)
+	h := newReservedHost(t, map[string]string{synthNV0: reservedUUID})
+	port := fmt.Sprint(oneLaunchFreePort(t))
+	launch := func() reservedPlan {
+		server.PreStartCheck, server.StartGuard = nil, nil
+		return h.plan(t, func(req *launchRequest, in *planInputs) {
+			in.Policy, in.AMDHost = planPolicy{Launch: true}, nil
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			in.Prepare = func(model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) error {
+				_, err := prepareLaunchDevices(req, cfg, oneLaunchAMDHost(cfg), model, be, caps)
+				return err
+			}
+		}, "--port", port)
+	}
+	if got := launch(); got.err != "" || server.StartGuard == nil || server.PreStartCheck == nil {
+		t.Fatalf("%q, guard %v, check %v", got.err, server.StartGuard != nil, server.PreStartCheck != nil)
+	}
+	last := fakeCard{h.root, mi50Address(len(amdPlanLinks) - 1)}
+	last.set(t, "temp2_input", 110000)
+	if err := server.PreStartCheck(); err == nil {
+		t.Error("a start with a hot card is allowed")
+	}
+	if got := launch(); !strings.Contains(got.err, "junction 110 C >= stop 110 C") || server.StartGuard != nil {
+		t.Errorf("a hot card: %q", got.err)
+	}
+	last.set(t, "temp2_input", 45000)
+	if err := os.Remove(filepath.Join(last.hwmon(), "temp2_crit")); err != nil {
+		t.Fatal(err)
+	}
+	if got := launch(); !strings.Contains(got.err, "temp2_crit unreadable") || server.StartGuard != nil {
+		t.Errorf("a card without a critical temperature: %q", got.err)
+	}
+	if got := h.plan(t, nil); !strings.Contains(got.err, "temp2_crit unreadable") {
+		t.Errorf("dry run: %q", got.err)
+	}
+}
+
+// Every command that reads the detected cards asks for the reservation, or is
+// listed here with the reason why it need not.
+func TestEveryDetectingCommandKnowsReservedGPUs(t *testing.T) {
+	exempt := map[string]string{
+		"dryRunPlanInputs":       "planLaunch selects the default cards",
+		"cmdLaunch":              "waits for the memory of its predecessor on any card; planLaunch selects",
+		"cmdDaemon":              "computeServerArgs refuses before anything starts",
+		"cmdBackendVerify":       "loads no layer on a GPU and hides the devices",
+		"currentSupportStatus":   "its helper runs on the CPU",
+		"analyzeSupportIncident": "its helper runs on the CPU",
+	}
+	files, err := parser.ParseDir(token.NewFileSet(), ".", func(f os.FileInfo) bool { return !strings.HasSuffix(f.Name(), "_test.go") }, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, file := range files["main"].Files {
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			detects, asks := false, false
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.SelectorExpr:
+					if pkg, ok := n.X.(*ast.Ident); ok && pkg.Name == "detect" && n.Sel.Name == "Detect" {
+						detects = true
+					}
+				case *ast.Ident:
+					asks = asks || n.Name == "reservedGPUsUnsupported" || n.Name == "freeGPUsView"
+				}
+				return true
+			})
+			name := fn.Name.Name
+			seen[name] = detects
+			if _, listed := exempt[name]; detects && asks == listed {
+				t.Errorf("%s reads the detected cards: asks for the reservation %v, listed as exempt %v", name, asks, listed)
+			}
+		}
+	}
+	for name := range exempt {
+		if !seen[name] {
+			t.Errorf("%s no longer reads the detected cards: take it off the list", name)
+		}
+	}
+}
+
+func TestReservedGPUsInOtherCommands(t *testing.T) {
+	launchOrderTestEnv(t)
+	h := newReservedHost(t, map[string]string{synthNV0: reservedUUID})
+	caps, read := h.detect(t), h.readers(t)
+	cfg := loadConfigOrExit()
+	for _, c := range []struct {
+		name string
+		req  launchRequest
+		want string
+	}{
+		{"nothing typed", launchRequest{}, "memory-probe does not support RESERVED_GPUS (it keeps " + synthNV0 + " free); name its cards with --gpus, or use --cpu"},
+		{"--gpus 0", launchRequest{GPUsFlag: "0"}, ""},
+		{"--cpu", launchRequest{CPUMode: true}, ""},
+	} {
+		err := reservedGPUsUnsupported("memory-probe", "", cfg, &c.req, caps, read)
+		if (err == nil) != (c.want == "") || (err != nil && err.Error() != c.want) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+	if err := reservedGPUsUnsupported("the daemon", "use ggrun launch", cfg, &launchRequest{}, caps, read); err == nil || !strings.HasSuffix(err.Error(), "; use ggrun launch") {
+		t.Errorf("daemon: %v", err)
+	}
+
+	var view *detect.Capabilities
+	var err error
+	out := captureStderr(t, func() { view, err = freeGPUsView("recommend", cfg, "", false, caps, read) })
+	if err != nil || view.AMDDefault == nil || view.AMDDefault.Server != h.server || len(view.GPUs) != len(amdPlanLinks) || view.GPUs[0].PCIBusID != mi50Address(0) {
+		t.Errorf("sizing view %+v, %v", view, err)
+	}
+	if !strings.Contains(out, "[recommend] cards of a launch without --gpus: ") || !strings.Contains(out, "RESERVED_GPUS keeps "+synthNV0+" free") {
+		t.Errorf("printed %q", out)
+	}
+	if paths := installedBackendPaths(view); !slices.Equal(paths, []string{h.server}) {
+		t.Errorf("backends judged for such a launch: %v", paths)
+	}
+	for name, unchanged := range map[string]func() (*detect.Capabilities, error){
+		"--gpus 0": func() (*detect.Capabilities, error) { return freeGPUsView("recommend", cfg, "0", false, caps, read) },
+		"--cpu":    func() (*detect.Capabilities, error) { return freeGPUsView("recommend", cfg, "", true, caps, read) },
+		"unset": func() (*detect.Capabilities, error) {
+			return freeGPUsView("recommend", config.Defaults(), "", false, caps, detect.CardReaders{})
+		},
+	} {
+		out := captureStderr(t, func() { view, err = unchanged() })
+		if err != nil || view != caps || out != "" {
+			t.Errorf("%s: changed the cards (%v), printed %q", name, err, out)
+		}
+	}
+}
+
+// A separate reviewer model is off beside the default selection, unless it was
+// asked for by name: then the selection refuses it, as a typed one does.
+func TestReservedGPUsClaudeReviewer(t *testing.T) {
+	launchOrderTestEnv(t)
+	h := newReservedHost(t, map[string]string{synthNV0: reservedUUID})
+	cfg := loadConfigOrExit()
+	for _, c := range []struct {
+		name     string
+		req      launchRequest
+		disabled bool
+		note     bool
+	}{
+		{"no Claude Code", launchRequest{}, false, false},
+		{"automatic reviewer", launchRequest{ClaudeCode: true}, true, true},
+		{"already off", launchRequest{ClaudeCode: true, ClaudeReviewerDisabled: true}, true, false},
+		{"named reviewer", launchRequest{ClaudeCode: true, ClaudeReviewerOverride: "reviewer.gguf"}, false, false},
+	} {
+		_, notes, err := selectDefaultGPUs(&c.req, cfg, h.detect(t), h.readers(t))
+		if err != nil || c.req.ClaudeReviewerDisabled != c.disabled || strings.Contains(strings.Join(notes, "\n"), "reviewer off") != c.note {
+			t.Errorf("%s: disabled %v, notes %q, %v", c.name, c.req.ClaudeReviewerDisabled, notes, err)
+		}
+	}
+}

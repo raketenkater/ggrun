@@ -75,6 +75,10 @@ func cmdMemoryProbe(args []string) {
 		os.Exit(1)
 	}
 	cfg := loadConfigOrExit()
+	if err := reservedGPUsUnsupported("memory-probe", "", cfg, req, caps, detect.HostCards); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	req.ModelPath = resolveModelPath(req.ModelPath, cfg.ModelDir)
 	model, err := parseModel(req.ModelPath)
 	if err != nil {

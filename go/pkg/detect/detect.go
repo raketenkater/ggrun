@@ -29,6 +29,8 @@ type Capabilities struct {
 	// GPU list is then not evidence of "no GPU", and the planner refuses to
 	// place on it (unknown stays unknown).
 	GPUStateUnknown string `json:"gpu_state_unknown,omitempty"`
+	// AMDDefault is set only on a view RESERVED_GPUS made (FreeGPUs.View).
+	AMDDefault *AMDDefault `json:"-"`
 }
 
 // nvidiaProbeTimeout bounds each nvidia-smi call. Tests shorten it.

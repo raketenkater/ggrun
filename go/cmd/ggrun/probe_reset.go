@@ -51,6 +51,9 @@ func runProbeReset(args []string) error {
 	if err != nil {
 		return fmt.Errorf("detect hardware: %w", err)
 	}
+	if err := reservedGPUsUnsupported("probe-reset", "", cfg, req, caps, detect.HostCards); err != nil {
+		return err
+	}
 	be := resolveLaunchBackend(req, model, caps)
 	if be == nil {
 		return fmt.Errorf("backend resolution: %s; the probe scope is keyed by backend identity", backendUnavailableMessage(req))

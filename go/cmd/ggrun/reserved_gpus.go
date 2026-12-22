@@ -1,0 +1,212 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/raketenkater/ggrun/pkg/backends"
+	"github.com/raketenkater/ggrun/pkg/config"
+	"github.com/raketenkater/ggrun/pkg/detect"
+	"github.com/raketenkater/ggrun/pkg/placement"
+)
+
+// The default cards of a launch: RESERVED_GPUS names cards that a launch
+// without --gpus never uses. When only AMD cards are left, plain `ggrun
+// <model>` runs on them with the llama-server AMD_LLAMA_SERVER names, exactly
+// as if their pci: selectors and that --server-bin had been typed.
+
+// selectDefaultGPUs applies RESERVED_GPUS to a launch or dry run without --gpus
+// and --cpu, before the selectors are resolved. It writes the selection and
+// the backend into req and returns the hardware view to plan on and the lines
+// to print. With a typed selection, or without RESERVED_GPUS, it reads and
+// changes nothing. The mixed-vendor mode has its own card list.
+func selectDefaultGPUs(req *launchRequest, cfg *config.Config, caps *detect.Capabilities, read detect.CardReaders) (*detect.Capabilities, []string, error) {
+	if req.MixedVendorVulkan {
+		return caps, nil, nil
+	}
+	free, err := freeGPUs(cfg, req.GPUsFlag, req.CPUMode, caps, read)
+	if err != nil {
+		return nil, nil, err
+	}
+	notes := free.Notes
+	switch {
+	case free.None:
+		return nil, notes, fmt.Errorf("RESERVED_GPUS leaves no GPU for this launch%s; name its cards with --gpus, or use --cpu", reservedCards(free, " (it keeps %s free)"))
+	case len(free.NVIDIA) > 0:
+		req.GPUsFlag = joinInts(free.NVIDIA)
+		return caps, append(notes, "using GPU "+req.GPUsFlag+reservedCards(free, "; RESERVED_GPUS keeps %s free (use it with --gpus)")), nil
+	case len(free.AMD) == 0:
+		return caps, notes, nil
+	}
+
+	addresses, tokens := make([]string, len(free.AMD)), make([]string, len(free.AMD))
+	for i, d := range free.AMD {
+		addresses[i], tokens[i] = d.Address, "pci:"+d.Address
+	}
+	cards := strings.Join(addresses, ", ")
+	engine := "backend " + req.Backend + " (--backend)"
+	switch {
+	case req.ServerBinExplicit:
+		engine = req.ServerBin + " (--server-bin)"
+	case req.BackendExplicit && userExplicitBackendFlag(req, "--backend"):
+	default:
+		// BACKEND and LLAMA_SERVER are the choice for the other cards.
+		bin := strings.TrimSpace(cfg.AMDLlamaServer)
+		if err := amdServerError(bin); err != nil {
+			return nil, notes, fmt.Errorf("without --gpus this launch runs on the AMD cards at %s (RESERVED_GPUS), and %w", cards, err)
+		}
+		req.ServerBin, req.ServerBinExplicit, req.amdDefaultServer = bin, true, true
+		engine = bin + " (AMD_LLAMA_SERVER)"
+	}
+	if req.ClaudeCode && !req.ClaudeReviewerDisabled && req.ClaudeReviewerOverride == "" {
+		// A reviewer asked for by name is refused with the selection.
+		req.ClaudeReviewerDisabled = true
+		notes = append(notes, "Claude Code reviewer off (reviews use the main model): it is not supported beside an AMD selection yet")
+	}
+	line := fmt.Sprintf("using the AMD cards at %s with %s", cards, engine) + reservedCards(free, "; RESERVED_GPUS keeps %s free (use it with --gpus)")
+	req.GPUsFlag, req.amdDefault = strings.Join(tokens, ","), true
+	detect.EnableAMD()
+	return free.Beside(caps), append(notes, line), nil
+}
+
+// freeGPUs is what RESERVED_GPUS leaves for a command line with this --gpus and
+// --cpu; the zero value when one was typed or the key is not set.
+func freeGPUs(cfg *config.Config, gpus string, cpuOnly bool, caps *detect.Capabilities, read detect.CardReaders) (detect.FreeGPUs, error) {
+	if cfg == nil || cpuOnly || strings.TrimSpace(gpus) != "" {
+		return detect.FreeGPUs{}, nil
+	}
+	return detect.ReserveGPUs(cfg.ReservedGPUs, caps, read)
+}
+
+func joinInts(values []int) string {
+	parts := make([]string, len(values))
+	for i, v := range values {
+		parts[i] = strconv.Itoa(v)
+	}
+	return strings.Join(parts, ",")
+}
+
+// amdServerError says why AMD_LLAMA_SERVER cannot be started.
+func amdServerError(bin string) error {
+	const fix = "set it in the config to a Vulkan or HIP (ROCm) llama-server, or pass one with --server-bin"
+	if bin == "" {
+		return fmt.Errorf("AMD_LLAMA_SERVER is not set; %s", fix)
+	}
+	fi, err := os.Stat(bin)
+	switch {
+	case err != nil:
+		return fmt.Errorf("AMD_LLAMA_SERVER=%s cannot be used (%v); %s", bin, err, fix)
+	case fi.IsDir() || fi.Mode()&0o111 == 0:
+		return fmt.Errorf("AMD_LLAMA_SERVER=%s is not an executable file; %s", bin, fix)
+	}
+	return nil
+}
+
+// amdDefaultArchError refuses a model that AMD_LLAMA_SERVER cannot load before
+// a backend is resolved: the default never falls back to another build, which
+// would be one for the NVIDIA cards.
+func amdDefaultArchError(req *launchRequest, model *placement.ModelProfile) error {
+	if !req.amdDefaultServer || model == nil || strings.TrimSpace(model.ModelArch) == "" {
+		return nil
+	}
+	arch := model.ModelArch
+	if supported, probed := backends.BackendSupportsArch(req.ServerBin, arch); supported || !probed {
+		return nil
+	}
+	routed := backends.ForArch(arch)
+	if routed == nil {
+		routed = backends.SoleHelperForArch(arch)
+	}
+	fix := "name a build that does with --server-bin"
+	if routed != nil {
+		fix = fmt.Sprintf("its backend here is %q: add --backend %s if that build runs on AMD cards, or --backend %s --gpus <n> for an NVIDIA card", routed.Tag, routed.Tag, routed.Tag)
+	}
+	return fmt.Errorf("AMD_LLAMA_SERVER=%s does not load model architecture %q; %s", req.ServerBin, arch, fix)
+}
+
+// defaultSelectionError says that a refused --gpus value was not typed.
+func defaultSelectionError(req *launchRequest, err error) error {
+	if err == nil || !req.amdDefault {
+		return err
+	}
+	return fmt.Errorf("the AMD cards RESERVED_GPUS leaves for a launch without --gpus cannot be used: %w (a card added to RESERVED_GPUS is left out)", err)
+}
+
+// gpuIndexError refuses a numeric --gpus that could name another card than the
+// user means: the numbers are nvidia-smi's, and while it reports nothing
+// although an NVIDIA card is installed, detection lists what vulkaninfo finds,
+// where 0 can be an AMD card. A host without an NVIDIA card, or whose NVIDIA
+// card is passed through to a virtual machine, keeps its numbers.
+func gpuIndexError(gpus string, caps *detect.Capabilities, inventory func() []detect.PCIDisplay) error {
+	if indices, err := parseGPUIndices(gpus); err != nil || len(indices) == 0 || caps == nil || inventory == nil {
+		return nil
+	}
+	for _, g := range caps.GPUs {
+		if _, ok := detect.CanonicalPCIAddress(g.PCIBusID); ok {
+			return nil
+		}
+	}
+	for _, d := range inventory() {
+		if d.Vendor == "nvidia" && d.Driver != "vfio-pci" {
+			return fmt.Errorf("--gpus %s: the numbers are nvidia-smi's, and it reports no GPU although an NVIDIA card is at %s (%s), so %s could name another card; repair the NVIDIA driver, or select AMD cards with --gpus pci:<address> and GGRUN_EXPERIMENTAL_AMD=1",
+				strings.TrimSpace(gpus), d.Address, driverOrNone(d.Driver), strings.TrimSpace(gpus))
+		}
+	}
+	return nil
+}
+
+// reservedGPUsUnsupported refuses a command that starts or plans a backend
+// itself, without planLaunch, when RESERVED_GPUS would change its cards: it
+// must neither use a reserved card nor size for cards a launch does not use.
+// fix is what to do instead; empty for a command that takes --gpus and --cpu.
+func reservedGPUsUnsupported(command, fix string, cfg *config.Config, req *launchRequest, caps *detect.Capabilities, read detect.CardReaders) error {
+	if err := gpuIndexError(req.GPUsFlag, caps, read.Inventory); err != nil {
+		return err
+	}
+	free, err := freeGPUs(cfg, req.GPUsFlag, req.CPUMode, caps, read)
+	if err != nil || !free.Changes() {
+		return err
+	}
+	if fix == "" {
+		fix = "name its cards with --gpus, or use --cpu"
+	}
+	return fmt.Errorf("%s does not support RESERVED_GPUS%s; %s", command, reservedCards(free, " (it keeps %s free)"), fix)
+}
+
+// freeGPUsView is caps as a launch without --gpus sees them, for commands that
+// only size a model; it prints which cards that are when the reservation
+// changes them.
+func freeGPUsView(command string, cfg *config.Config, gpus string, cpuOnly bool, caps *detect.Capabilities, read detect.CardReaders) (*detect.Capabilities, error) {
+	free, err := freeGPUs(cfg, gpus, cpuOnly, caps, read)
+	if err != nil {
+		return nil, err
+	}
+	for _, note := range free.Notes {
+		fmt.Fprintf(os.Stderr, "[%s] %s\n", command, note)
+	}
+	if !free.Changes() {
+		return caps, nil
+	}
+	view := free.View(caps, strings.TrimSpace(cfg.AMDLlamaServer))
+	cards := "none"
+	if len(view.GPUs) > 0 {
+		names := make([]string, len(view.GPUs))
+		for i, g := range view.GPUs {
+			names[i] = g.Name + " at " + g.PCIBusID
+		}
+		cards = strings.Join(names, ", ")
+	}
+	fmt.Fprintf(os.Stderr, "[%s] cards of a launch without --gpus: %s%s\n", command, cards, reservedCards(free, "; RESERVED_GPUS keeps %s free"))
+	return view, nil
+}
+
+// reservedCards is format with the reserved cards' addresses, "" without any
+// (RESERVED_GPUS names a card that is gone).
+func reservedCards(free detect.FreeGPUs, format string) string {
+	if len(free.Reserved) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(format, strings.Join(free.Reserved, ", "))
+}
