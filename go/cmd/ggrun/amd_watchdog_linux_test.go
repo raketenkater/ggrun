@@ -581,8 +581,9 @@ func TestAMDTripStopsTheServerAndNoRestartFollows(t *testing.T) {
 	}
 }
 
-// The inputs of a launch install the stop, and an AMD card it cannot watch ends
-// the launch before it plans. The address is no card on any host.
+// The inputs of a launch install the stop with the config's checks, and an AMD
+// card it cannot watch ends the launch before it plans. The address is no card
+// on any host.
 func TestLaunchPlanInputsInstallTheAMDStop(t *testing.T) {
 	resetStartHooks(t)
 	cfg := config.Defaults()
@@ -594,6 +595,11 @@ func TestLaunchPlanInputsInstallTheAMDStop(t *testing.T) {
 	err := in.Prepare(nil, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "no temperature stop can protect the card") {
 		t.Fatalf("a selected AMD card without sensors: %v", err)
+	}
+	// The checks are the config's: a fan service that no host has.
+	cfg.AMDFanService = "ggrun-test-no-such-fan-service"
+	if err := in.Prepare(nil, nil, nil); err == nil || !strings.Contains(err.Error(), "AMD_FAN_SERVICE") {
+		t.Fatalf("the configured fan service was not checked: %v", err)
 	}
 }
 
