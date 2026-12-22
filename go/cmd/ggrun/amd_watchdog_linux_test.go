@@ -4,6 +4,8 @@ package main
 
 import (
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/server"
 )
@@ -24,7 +27,7 @@ const (
 	wdCardB = "0000:0e:00.0"
 )
 
-var wdLimits = mixedThermalLimits{JunctionStopC: 90, JunctionCritMarginC: 15, MemStopC: 80, MaxCapW: 100}
+var wdLimits = amdLimits{JunctionStopC: 90, JunctionCritMarginC: 15, MemStopC: 80, MaxCapW: 100}
 
 // Fake amdgpu sysfs: one hwmon directory per card under a fixture root.
 type fakeCard struct {
@@ -51,7 +54,7 @@ func (c fakeCard) set(t *testing.T, name string, value int) {
 }
 
 // newFakeCard writes a cool card at a cap below the limit with the given
-// critical junction temperature.
+// critical junction temperature and a critical memory temperature of 95 C.
 func newFakeCard(t *testing.T, root, pci string, critJ int) fakeCard {
 	t.Helper()
 	c := fakeCard{root, pci}
@@ -59,51 +62,77 @@ func newFakeCard(t *testing.T, root, pci string, critJ int) fakeCard {
 	c.set(t, "temp2_input", 45000)
 	c.set(t, "temp3_input", 42000)
 	c.set(t, "temp2_crit", critJ*1000)
+	c.set(t, "temp3_crit", 95000)
 	c.set(t, "power1_cap", 90000000)
 	writeSysfs(t, filepath.Join(root, "sys", "bus", "pci", "devices", pci), "mem_info_vram_used", strconv.Itoa(10<<20))
 	return c
 }
 
-func TestMixedCardLimits(t *testing.T) {
+// Default stops are each card's own critical values; a configured value only
+// lowers them.
+func TestAMDCardLimits(t *testing.T) {
 	root := t.TempDir()
 	newFakeCard(t, root, wdCardA, 110)
 	newFakeCard(t, root, wdCardB, 100)
-	a, err := mixedCardLimits(root, wdCardA, wdLimits)
-	if err != nil || a.StopJ != 90 || a.StopM != 80 || a.CapW != 100 {
-		t.Fatalf("first card: %+v %v", a, err)
+	for _, tc := range []struct {
+		name     string
+		limits   amdLimits
+		junction [2]int // cards A and B
+		mem      int
+	}{
+		{"defaults", amdLimits{}, [2]int{110, 100}, 95},
+		{"lower values win", amdLimits{JunctionStopC: 90, MemStopC: 80}, [2]int{90, 90}, 80},
+		{"between the two critical values", amdLimits{JunctionStopC: 105}, [2]int{105, 100}, 95},
+		{"higher values never raise a stop", amdLimits{JunctionStopC: 150, MemStopC: 150}, [2]int{110, 100}, 95},
+		{"margin", amdLimits{JunctionCritMarginC: 10}, [2]int{100, 90}, 95},
+		{"margin and ceiling, the lower wins", wdLimits, [2]int{90, 85}, 80},
+	} {
+		for i, pci := range []string{wdCardA, wdCardB} {
+			c, err := amdCardLimits(root, pci, tc.limits)
+			if err != nil || c.StopJ != tc.junction[i] || c.StopM != tc.mem || c.CapW != tc.limits.MaxCapW {
+				t.Errorf("%s, card %s: %+v %v", tc.name, pci, c, err)
+			}
+		}
 	}
-	// Per card: the margin below a lower critical value wins over the ceiling.
-	b, err := mixedCardLimits(root, wdCardB, wdLimits)
-	if err != nil || b.StopJ != 85 {
-		t.Fatalf("second card: %+v %v", b, err)
+	// A margin that leaves no stop is refused, not read as "no stop".
+	if _, err := amdCardLimits(root, wdCardB, amdLimits{JunctionCritMarginC: 100}); err == nil || !strings.Contains(err.Error(), "AMD_JUNCTION_CRIT_MARGIN_C") {
+		t.Errorf("margin as large as the critical value: %v", err)
 	}
-	// The margin alone, or the ceiling alone.
-	if c, err := mixedCardLimits(root, wdCardB, mixedThermalLimits{JunctionCritMarginC: 10}); err != nil || c.StopJ != 90 || c.StopM != 0 || c.CapW != 0 {
-		t.Fatalf("margin only: %+v %v", c, err)
-	}
-	if c, err := mixedCardLimits(root, wdCardB, mixedThermalLimits{JunctionStopC: 70}); err != nil || c.StopJ != 70 {
-		t.Fatalf("ceiling only: %+v %v", c, err)
-	}
-	// A margin with no critical value gives no stop: refused.
-	if err := os.Remove(filepath.Join(fakeCard{root, wdCardB}.hwmon(), "temp2_crit")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mixedCardLimits(root, wdCardB, wdLimits); err == nil || !strings.Contains(err.Error(), "temp2_crit") {
-		t.Fatalf("missing crit: %v", err)
-	}
-	// Without the margin the card needs no critical value.
-	if _, err := mixedCardLimits(root, wdCardB, mixedThermalLimits{JunctionStopC: 90}); err != nil {
-		t.Fatalf("ceiling without crit: %v", err)
-	}
-	if _, err := mixedCardLimits(root, "0000:7f:00.0", wdLimits); err == nil {
-		t.Fatal("a missing card must be refused")
+	if _, err := amdCardLimits(root, "0000:7f:00.0", amdLimits{}); err == nil || !strings.Contains(err.Error(), "0000:7f:00.0") {
+		t.Errorf("a missing card: %v", err)
 	}
 }
 
-func TestMixedCheckCards(t *testing.T) {
+// A temperature or critical value that cannot be read refuses the start and
+// names the card and the file, whatever the config says.
+func TestAMDUnreadableCardIsRefused(t *testing.T) {
+	for _, file := range []string{"temp2_input", "temp3_input", "temp2_crit", "temp3_crit"} {
+		root := t.TempDir()
+		newFakeCard(t, root, wdCardA, 110)
+		c := newFakeCard(t, root, wdCardB, 100)
+		path := filepath.Join(c.hwmon(), file)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		for _, limits := range []amdLimits{{}, wdLimits} {
+			err := amdHostChecks{Root: root, Limits: limits}.startCheck([]string{wdCardA, wdCardB})
+			if err == nil || !strings.Contains(err.Error(), wdCardB) || !strings.Contains(err.Error(), path) {
+				t.Errorf("%s missing: %v", file, err)
+			}
+		}
+		for _, value := range []int{0, -5000} {
+			c.set(t, file, value)
+			if _, err := amdCheckCards(root, []string{wdCardB}, amdLimits{}); err == nil || !strings.Contains(err.Error(), path) {
+				t.Errorf("%s = %d: %v", file, value, err)
+			}
+		}
+	}
+}
+
+func TestAMDCheckCards(t *testing.T) {
 	root := t.TempDir()
 	c := newFakeCard(t, root, wdCardA, 110)
-	if _, err := mixedCheckCards(root, []string{c.pci}, wdLimits); err != nil {
+	if _, err := amdCheckCards(root, []string{c.pci}, wdLimits); err != nil {
 		t.Fatalf("normal card refused: %v", err)
 	}
 	for _, tc := range []struct {
@@ -119,16 +148,20 @@ func TestMixedCheckCards(t *testing.T) {
 	} {
 		c := newFakeCard(t, root, wdCardA, 110)
 		c.set(t, tc.file, tc.value)
-		if _, err := mixedCheckCards(root, []string{c.pci}, wdLimits); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, err := amdCheckCards(root, []string{c.pci}, wdLimits); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s=%d: %v, want %q", tc.file, tc.value, err, tc.want)
 		}
 	}
-	// A sensor no limit watches is never read: a hot memory with no memory
-	// stop passes.
+	// The cap is read only when one is configured.
 	c = newFakeCard(t, root, wdCardA, 110)
-	c.set(t, "temp3_input", 120000)
-	if _, err := mixedCheckCards(root, []string{c.pci}, mixedThermalLimits{JunctionStopC: 90}); err != nil {
-		t.Fatalf("unwatched sensor: %v", err)
+	if err := os.Remove(filepath.Join(c.hwmon(), "power1_cap")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := amdCheckCards(root, []string{c.pci}, amdLimits{}); err != nil {
+		t.Fatalf("no cap configured: %v", err)
+	}
+	if _, err := amdCheckCards(root, []string{c.pci}, wdLimits); err == nil || !strings.Contains(err.Error(), "power1_cap unreadable") {
+		t.Fatalf("cap configured and unreadable: %v", err)
 	}
 }
 
@@ -274,7 +307,7 @@ func TestWatchdogNormalRun(t *testing.T) {
 	if _, err := os.Stat(trip); err == nil {
 		t.Fatal("trip file on a normal end")
 	}
-	if !strings.Contains(log.String(), "watching "+wdCardA+": stop at junction 90 C, memory 80 C, cap above 100 W") {
+	if !strings.Contains(log.String(), "watching "+wdCardA+": stop at junction 90 C (critical 110 C), memory 80 C (critical 95 C), power cap above 100 W") {
 		t.Fatalf("log: %s", log.String())
 	}
 }
@@ -296,11 +329,11 @@ func TestWatchdogRefusesAReusedPID(t *testing.T) {
 
 // Trip files are per launch (pid and start time); the file of an ended
 // launch is removed, the file of a running one stays.
-func TestMixedTripFiles(t *testing.T) {
+func TestAMDTripFiles(t *testing.T) {
 	dir := t.TempDir()
-	own := mixedTripFile(dir, os.Getpid(), procStartTime(os.Getpid()))
-	reused := mixedTripFile(dir, os.Getpid(), "1")
-	other := filepath.Join(dir, "mixed-trip-12")
+	own := amdTripFile(dir, os.Getpid(), procStartTime(os.Getpid()))
+	reused := amdTripFile(dir, os.Getpid(), "1")
+	other := filepath.Join(dir, "amd-trip-12")
 	for _, f := range []string{own, reused, other} {
 		if err := os.WriteFile(f, []byte("hot\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -330,38 +363,302 @@ func TestWatchdogRefusesToArmAndStopsTheBackend(t *testing.T) {
 	}
 }
 
-// The off switch: with no limit configured, or with the mode off, no guard
-// is installed and the server's start hooks stay nil (today's launch).
-func TestMixedGuardOffLeavesTheStartHooksNil(t *testing.T) {
+// resetStartHooks clears the server's start hooks for one test.
+func resetStartHooks(t *testing.T) {
+	t.Helper()
 	oldPre, oldGuard := server.PreStartCheck, server.StartGuard
 	t.Cleanup(func() { server.PreStartCheck, server.StartGuard = oldPre, oldGuard })
 	server.PreStartCheck, server.StartGuard = nil, nil
-	sel := &vendorSelection{Mixed: true, Devices: []vendorDevice{{Row: "Vulkan0", Display: devDisplay(wdCardA, "amd")}}}
+}
+
+func captureStderr(t *testing.T, f func()) string {
+	t.Helper()
+	stop := captureStderrForPureEnv(t)
+	f()
+	return stop()
+}
+
+func amdRequest(mixed bool, pcis ...string) *launchRequest {
+	sel := &vendorSelection{Mixed: mixed}
+	for _, pci := range pcis {
+		sel.Devices = append(sel.Devices, vendorDevice{Display: devDisplay(pci, "amd")})
+	}
+	return &launchRequest{MixedVendorVulkan: mixed, vendorSelection: sel}
+}
+
+// A launch without an AMD card, NVIDIA-only ones first, gets no start hook
+// and reads and prints nothing.
+func TestAMDGuardLeavesOtherLaunchesAlone(t *testing.T) {
+	resetStartHooks(t)
+	host := amdHostChecks{Root: filepath.Join(t.TempDir(), "unread"), FanService: "case-fans",
+		FanActive: func(string) (bool, error) { t.Error("fan service checked"); return false, nil }}
+	nvidia := synthTwoNVIDIA()
 	for name, c := range map[string]struct {
-		req    *launchRequest
-		limits mixedThermalLimits
+		req  *launchRequest
+		caps *detect.Capabilities
 	}{
-		"no limits":     {&launchRequest{MixedVendorVulkan: true, vendorSelection: sel}, mixedThermalLimits{}},
-		"mode off":      {&launchRequest{vendorSelection: sel}, wdLimits},
-		"no AMD card":   {&launchRequest{MixedVendorVulkan: true, vendorSelection: &vendorSelection{Mixed: true, Devices: []vendorDevice{{Row: "Vulkan0", Display: devDisplay(wdCardA, "nvidia")}}}}, wdLimits},
-		"nil selection": {&launchRequest{MixedVendorVulkan: true}, wdLimits},
+		"NVIDIA, every card":         {&launchRequest{}, nvidia},
+		"NVIDIA, numeric":            {&launchRequest{GPUsFlag: "0"}, nvidia},
+		"mixed mode, NVIDIA only":    {&launchRequest{MixedVendorVulkan: true, vendorSelection: &vendorSelection{Mixed: true, Devices: []vendorDevice{{Display: devDisplay(wdCardA, "nvidia")}}}}, nvidia},
+		"no GPU":                     {&launchRequest{}, &detect.Capabilities{}},
+		"AMD GPUs detected, CPU run": {&launchRequest{CPUMode: true}, vulkaninfoMI50Caps(2)},
 	} {
-		if err := installMixedGuard(c.req, c.limits, t.TempDir()); err != nil {
-			t.Fatalf("%s: %v", name, err)
+		var err error
+		out := captureStderr(t, func() { err = installAMDGuard(c.req, c.caps, host, t.TempDir()) })
+		if err != nil || out != "" {
+			t.Errorf("%s: %v, printed %q", name, err, out)
 		}
 		if server.PreStartCheck != nil || server.StartGuard != nil {
 			t.Fatalf("%s: start hooks set", name)
 		}
+		if lines, err := host.dryRun(c.req, c.caps); err != nil || len(lines) != 0 {
+			t.Errorf("%s, dry run: %q %v", name, lines, err)
+		}
 	}
-	if code := mixedWatchdogMain([]string{"--pid", strconv.Itoa(os.Getpid()), "--card", wdCardA}); code != wdExitRefused {
-		t.Fatalf("a watchdog with no limit must refuse to run: exit %d", code)
+	if code := amdWatchdogMain([]string{"--pid", strconv.Itoa(os.Getpid())}); code != wdExitRefused {
+		t.Fatalf("a watchdog with no card must refuse to run: exit %d", code)
+	}
+}
+
+// Every selection by address is guarded with no config key set, and refused
+// when a card cannot be watched, is hot, or is in use.
+func TestAMDGuardIsOnByDefault(t *testing.T) {
+	for name, mixed := range map[string]bool{"amd: and pci:": false, "mixed mode": true} {
+		t.Run(name, func(t *testing.T) {
+			resetStartHooks(t)
+			root := t.TempDir()
+			newFakeCard(t, root, wdCardA, 110)
+			b := newFakeCard(t, root, wdCardB, 100)
+			host := amdHostChecks{Root: root, BusyMiB: amdBusyMiB}
+			req := amdRequest(mixed, wdCardA, wdCardB)
+			install := func() (string, error) {
+				t.Helper()
+				server.PreStartCheck, server.StartGuard = nil, nil
+				var err error
+				out := captureStderr(t, func() { err = installAMDGuard(req, nil, host, t.TempDir()) })
+				if hooked := server.PreStartCheck != nil && server.StartGuard != nil; hooked != (err == nil) {
+					t.Fatalf("hooks %v with error %v", hooked, err)
+				}
+				return out, err
+			}
+			out, err := install()
+			if err != nil || !strings.Contains(out, wdCardA+": stop at junction 110 C") || !strings.Contains(out, wdCardB+": stop at junction 100 C") {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			lines, err := host.dryRun(req, nil)
+			if err != nil || len(lines) != 1 || !strings.Contains(lines[0], wdCardB+": stop at junction 100 C (critical 100 C), memory 95 C (critical 95 C)") {
+				t.Fatalf("dry run: %q %v", lines, err)
+			}
+			// The state now refuses the launch and is reported by the dry run.
+			dir := filepath.Dir(filepath.Dir(b.hwmon()))
+			for _, tc := range []struct {
+				do, undo func()
+				want     string
+			}{
+				{func() { b.set(t, "temp2_input", 100000) }, func() { b.set(t, "temp2_input", 45000) }, "junction 100 C >= stop 100 C"},
+				{func() { writeSysfs(t, dir, "mem_info_vram_used", strconv.Itoa(9000<<20)) },
+					func() { writeSysfs(t, dir, "mem_info_vram_used", "0") }, wdCardB + " already has 9000 MiB in use"},
+			} {
+				tc.do()
+				if _, err := install(); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("launch: %v, want %q", err, tc.want)
+				}
+				lines, err := host.dryRun(req, nil)
+				if err != nil || len(lines) != 2 || !strings.Contains(lines[1], "a launch now would be refused") || !strings.Contains(lines[1], tc.want) {
+					t.Errorf("dry run: %q %v, want %q", lines, err, tc.want)
+				}
+				tc.undo()
+			}
+			// A card that cannot be watched refuses both.
+			if err := os.Remove(filepath.Join(b.hwmon(), "temp2_crit")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := install(); err == nil || !strings.Contains(err.Error(), "temp2_crit unreadable") {
+				t.Errorf("launch without temp2_crit: %v", err)
+			}
+			if _, err := host.dryRun(req, nil); err == nil || !strings.Contains(err.Error(), "temp2_crit unreadable") {
+				t.Errorf("dry run without temp2_crit: %v", err)
+			}
+		})
+	}
+}
+
+// GPUs detection knows by name only (vulkaninfo): watched when the launch
+// uses all of them and the inventory has as many, never refused because they
+// cannot be read, and never refused for being in use.
+func TestAMDGuardWithoutSelection(t *testing.T) {
+	newHost := func(n int, readable ...int) (amdHostChecks, []string) {
+		root := fakeMI50Sysfs(t, n, false)
+		for _, k := range readable {
+			newFakeCard(t, root, mi50Address(k), 100)
+			writeSysfs(t, filepath.Join(root, "sys", "bus", "pci", "devices", mi50Address(k)), "mem_info_vram_used", strconv.Itoa(3000<<20))
+		}
+		return amdHostChecks{Root: root, BusyMiB: amdBusyMiB}, []string{mi50Address(0), mi50Address(1)}
+	}
+	both, addresses := newHost(2, 0, 1)
+	one, _ := newHost(2, 1)
+	none, _ := newHost(1)
+	three, _ := newHost(3, 0, 1, 2)
+	for _, tc := range []struct {
+		name  string
+		host  amdHostChecks
+		gpus  string
+		n     int
+		cards []string
+		note  string
+	}{
+		{"every card", both, "", 2, addresses, ""},
+		{"every card by number", both, "0,1", 2, addresses, ""},
+		{"one of two by number", both, "1", 2, nil, "PCI addresses are not known"},
+		{"fewer detected than in the inventory", three, "", 2, nil, "PCI addresses are not known"},
+		{"one card without sensors", one, "", 2, addresses[1:], "no temperature stop runs for " + addresses[0]},
+		{"an APU", none, "", 1, nil, "no temperature stop runs for " + addresses[0]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetStartHooks(t)
+			req, caps := &launchRequest{GPUsFlag: tc.gpus}, vulkaninfoMI50Caps(tc.n)
+			w := tc.host.watch(req, caps)
+			if strings.Join(w.Cards, ",") != strings.Join(tc.cards, ",") || w.Selected || (w.Note == "") != (tc.note == "") || !strings.Contains(w.Note, tc.note) {
+				t.Fatalf("%+v", w)
+			}
+			var err error
+			out := captureStderr(t, func() { err = installAMDGuard(req, caps, tc.host, t.TempDir()) })
+			if err != nil || !strings.Contains(out, tc.note) || strings.Contains(out, "stop at junction 100 C") != (len(tc.cards) > 0) {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if (server.PreStartCheck != nil) != (len(tc.cards) > 0) {
+				t.Fatal("start hooks do not match the watched cards")
+			}
+			lines, err := tc.host.dryRun(req, caps)
+			if err != nil || !strings.Contains(strings.Join(lines, "\n"), tc.note) {
+				t.Fatalf("dry run: %q %v", lines, err)
+			}
+		})
+	}
+}
+
+// The whole path of a launch: a healthy server is stopped on a trip and no
+// further start runs in this launch, also after the card has cooled down.
+func TestAMDTripStopsTheServerAndNoRestartFollows(t *testing.T) {
+	resetStartHooks(t)
+	root := t.TempDir()
+	card := newFakeCard(t, root, wdCardA, 110)
+	if err := installAMDGuard(amdRequest(false, wdCardA), nil, amdHostChecks{Root: root, BusyMiB: amdBusyMiB}, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func() (*server.Process, error) {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := l.Addr().(*net.TCPAddr).Port
+		_ = l.Close()
+		return server.StartWithTimeoutTo([]string{exe, testHealthServerArg, "--port", strconv.Itoa(port)}, port, 30*time.Second, io.Discard, io.Discard)
+	}
+	p, err := start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Stop() })
+	if !p.IsRunning() {
+		t.Fatal("the server does not run")
+	}
+	card.set(t, "temp2_input", 111000)
+	for i := 0; i < 300 && p.IsRunning(); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if p.IsRunning() {
+		t.Fatal("the server still runs at 111 C")
+	}
+	card.set(t, "temp2_input", 40000)
+	again, err := start()
+	if again != nil || err == nil || !strings.Contains(err.Error(), "junction 111 C >= stop 110 C") {
+		t.Fatalf("a restart after a trip: %v %v", again, err)
+	}
+}
+
+// The dry run prints the stop values it would use and exits 1 for a card a
+// launch could not watch.
+func TestPlanLaunchAMDTemperatureStop(t *testing.T) {
+	launchOrderTestEnv(t)
+	c := launchOrderCase{goldenPlanCase: goldenPlanCase{name: "amd2/dense-large/temperature-stop", hw: "mixed3", model: "dense-large"}}
+	launchOrderRunCase(t, c, func(t *testing.T) {
+		selectorsOn(t)
+		root := fakeMI50Sysfs(t, 2, false, 0, 0)
+		newFakeCard(t, root, mi50Address(0), 100)
+		second := newFakeCard(t, root, mi50Address(1), 110)
+		loader := mi50Loader(2, false)
+		run := func() (*launchPlan, *planError, string) {
+			req, m := planLaunchFixture(t, c.hw, c.model, "--gpus", "amd:0,amd:1")
+			host, err := planLaunchSilentInventory(req.InventoryPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.InventoryPath, host.GPUs = "", vulkaninfoMI50Caps(2).GPUs
+			be := goldenPlanBackend(t, "")
+			be.Dialect = "vulkan"
+			in := goldenPlanInputs(t, c.name, m, be, nil)
+			in.Detect = func() (*detect.Capabilities, error) { return host, nil }
+			in.HostDisplays = sysfsDisplays(t, root, nil)
+			in.ListVulkan = func(string) ([]listedDevice, error) { return loader.defaultListing(), nil }
+			in.ListVulkanUnder = func(_, visible string) (string, error) { return loader.output(visible, true), nil }
+			in.AMDHost = func(*config.Config) amdHostChecks { return amdHostChecks{Root: root, BusyMiB: amdBusyMiB} }
+			notes := planLaunchCollect(&in)
+			plan, planErr := planLaunch(req, in)
+			var text strings.Builder
+			for _, n := range *notes {
+				text.WriteString(n.Text)
+			}
+			return plan, planErr, text.String()
+		}
+		plan, planErr, text := run()
+		if planErr != nil || plan == nil || !strings.Contains(text, "[dry-run] AMD temperature stop: ") ||
+			!strings.Contains(text, mi50Address(0)+": stop at junction 100 C") || !strings.Contains(text, mi50Address(1)+": stop at junction 110 C") {
+			t.Fatalf("%+v\n%s", planErr, text)
+		}
+		if err := os.Remove(filepath.Join(second.hwmon(), "temp2_input")); err != nil {
+			t.Fatal(err)
+		}
+		if plan, planErr, _ = run(); plan != nil || planErr == nil || planErr.Code != 1 || !strings.Contains(planErr.Message, mi50Address(1)+" temp2_input unreadable") {
+			t.Fatalf("an unreadable card: %+v %+v", plan, planErr)
+		}
+	})
+}
+
+// Before a restart the card is read again, not remembered.
+func TestAMDRestartIsRefusedWhenACardBecomesUnreadable(t *testing.T) {
+	resetStartHooks(t)
+	root := t.TempDir()
+	card := newFakeCard(t, root, wdCardA, 110)
+	fans := true
+	host := amdHostChecks{Root: root, BusyMiB: amdBusyMiB, FanService: "case-fans", FanActive: func(string) (bool, error) { return fans, nil }}
+	if err := installAMDGuard(amdRequest(false, wdCardA), nil, host, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.PreStartCheck(); err != nil {
+		t.Fatal(err)
+	}
+	fans = false
+	if err := server.PreStartCheck(); err == nil || !strings.Contains(err.Error(), "AMD_FAN_SERVICE") {
+		t.Fatalf("stopped fans: %v", err)
+	}
+	fans = true
+	if err := os.Remove(filepath.Join(card.hwmon(), "temp2_input")); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.PreStartCheck(); err == nil || !strings.Contains(err.Error(), "temp2_input unreadable") {
+		t.Fatalf("unreadable card: %v", err)
 	}
 }
 
 // The real process path: ggrun's guard starts this test binary as the
-// watchdog (TestMain dispatches __mixed-watchdog), waits for it to arm, and
+// watchdog (TestMain dispatches __amd-watchdog), waits for it to arm, and
 // stops the backend when the watchdog trips or dies.
-func TestMixedGuardProcess(t *testing.T) {
+func TestAMDGuardProcess(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -381,9 +678,9 @@ func TestMixedGuardProcess(t *testing.T) {
 		defer stopMu.Unlock()
 		return append([]int(nil), *stopped...)
 	}
-	newGuard := func(root string, stopped *[]int) *mixedGuard {
+	newGuard := func(root string, stopped *[]int) *amdGuard {
 		dir := t.TempDir()
-		return &mixedGuard{cards: []string{wdCardA}, limits: wdLimits, root: root, exe: exe, logDir: dir, armWait: 10 * time.Second,
+		return &amdGuard{cards: []string{wdCardA}, host: amdHostChecks{Root: root, Limits: wdLimits}, exe: exe, logDir: dir, armWait: 10 * time.Second,
 			tripFile: filepath.Join(dir, "trip"), stopBackend: func(p *server.Process) {
 				stopMu.Lock()
 				*stopped = append(*stopped, p.Cmd.Process.Pid)
@@ -467,22 +764,41 @@ func TestMixedGuardProcess(t *testing.T) {
 	})
 }
 
-// The thermal start check is a host check: the dry run shows it and the
-// launch refuses on it; with the keys off it reads nothing.
-func TestMixedHostChecksTemperature(t *testing.T) {
+// The launch's checks of an AMD card, each with its fix, and their config.
+func TestAMDHostChecks(t *testing.T) {
 	root := t.TempDir()
+	hold := filepath.Join(t.TempDir(), "HOLD")
 	c := newFakeCard(t, root, wdCardA, 110)
-	h := mixedHostChecks{Root: root, BusyMiB: 512, MaxCapW: 100, Thermal: mixedThermalLimits{JunctionStopC: 90, MemStopC: 80}}
-	if err := h.run([]string{c.pci}); err != nil {
-		t.Fatalf("cool card refused: %v", err)
+	h := amdHostChecksFromConfig(&config.Config{AMDFanService: "case-fans", AMDPowerCapW: 150, AMDJunctionStopC: 90,
+		AMDJunctionCritMarginC: 12, AMDMemStopC: 80, MixedQueueHoldFile: hold})
+	if h.Root != "/" || h.FanService != "case-fans" || h.BusyMiB != amdBusyMiB || h.Limits != (amdLimits{JunctionStopC: 90, JunctionCritMarginC: 12, MemStopC: 80, MaxCapW: 150}) {
+		t.Fatalf("from config: %+v", h)
 	}
-	c.set(t, "temp2_input", 95000)
-	if err := h.run([]string{c.pci}); err == nil || !strings.Contains(err.Error(), "junction 95 C >= stop 90 C") || !strings.Contains(err.Error(), "MIXED_JUNCTION_STOP_C") {
-		t.Fatalf("hot card: %v", err)
+	fans := true
+	h.Root, h.FanActive = root, func(string) (bool, error) { return fans, nil }
+	w := amdWatch{Cards: []string{c.pci}, Selected: true}
+	if err := h.startCheck(w.Cards); err != nil {
+		t.Fatalf("all fine refused: %v", err)
 	}
-	h.Thermal = mixedThermalLimits{}
-	if err := h.run([]string{c.pci}); err != nil {
-		t.Fatalf("thermal keys off must not refuse: %v", err)
+	fans = false
+	if err := h.startCheck(w.Cards); err == nil || !strings.Contains(err.Error(), "sudo systemctl start case-fans") {
+		t.Errorf("fans: %v", err)
+	}
+	fans = true
+	c.set(t, "power1_cap", 250000000)
+	if err := h.startCheck(w.Cards); err == nil || !strings.Contains(err.Error(), "echo 150000000 | sudo tee "+c.hwmon()+"/power1_cap") {
+		t.Errorf("cap: %v", err)
+	}
+	c.set(t, "power1_cap", 150000000)
+	if err := h.busyCheck(w); err != nil {
+		t.Errorf("idle card: %v", err)
+	}
+	writeSysfs(t, filepath.Join(root, "sys", "bus", "pci", "devices", c.pci), "mem_info_vram_used", strconv.Itoa(17323<<20))
+	if err := h.busyCheck(w); err == nil || !strings.Contains(err.Error(), "17323 MiB in use") || !strings.Contains(err.Error(), "touch "+hold) {
+		t.Errorf("busy card: %v", err)
+	}
+	if err := h.startCheck([]string{"0000:77:00.0"}); err == nil || !strings.Contains(err.Error(), "lspci -s 0000:77:00.0") {
+		t.Errorf("missing card: %v", err)
 	}
 }
 

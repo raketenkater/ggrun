@@ -1,23 +1,32 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/raketenkater/ggrun/pkg/boundexec"
 	"github.com/raketenkater/ggrun/pkg/config"
+	"github.com/raketenkater/ggrun/pkg/detect"
 )
 
-// Thermal and power limits of the mixed-vendor mode's watchdog
-// (mixed_watchdog_linux.go). Every limit comes from a config key and is off
-// at zero; with all of them off no watchdog runs and no backend start is
-// hooked. The same readings refuse a start while a card is at or above a stop
-// (mixedHostChecks.run, before the launch and before every backend start).
+// The temperature stop of AMD cards. Compute cards with passive heatsinks
+// overheat within a minute without airflow, so every launch that selects an
+// AMD card by address (amd:<n>, pci:<address>, the mixed-vendor mode) is
+// watched: each card stops at its own critical junction and memory
+// temperature (hwmon temp2_crit, temp3_crit), or lower where the config says
+// so. A selected card whose temperature or critical value cannot be read is
+// refused. The same readings are checked before every backend start; while
+// one runs, a watchdog process reads them (amd_watchdog_linux.go).
 
-// mixedWatchdogCommand is the hidden subcommand the watchdog runs as.
-const mixedWatchdogCommand = "__mixed-watchdog"
+// amdWatchdogCommand is the hidden subcommand the watchdog runs as.
+const amdWatchdogCommand = "__amd-watchdog"
 
 // Watchdog exit codes (the guard reads them).
 const (
@@ -28,197 +37,379 @@ const (
 	wdExitCap        = 9
 )
 
-// mixedThermalLimits are the configured stops; zero is off.
-type mixedThermalLimits struct {
-	JunctionStopC       int // MIXED_JUNCTION_STOP_C
-	JunctionCritMarginC int // MIXED_JUNCTION_CRIT_MARGIN_C: each card's temp2_crit minus this
-	MemStopC            int // MIXED_MEM_STOP_C
-	MaxCapW             int // MIXED_POWER_CAP_W
+// amdLimits are the configured limits; zero is unset. They only lower a
+// card's own critical values.
+type amdLimits struct {
+	JunctionStopC       int // AMD_JUNCTION_STOP_C
+	JunctionCritMarginC int // AMD_JUNCTION_CRIT_MARGIN_C: each card's temp2_crit minus this
+	MemStopC            int // AMD_MEM_STOP_C
+	MaxCapW             int // AMD_POWER_CAP_W
 }
 
-func mixedThermalLimitsFromConfig(cfg *config.Config) mixedThermalLimits {
-	if cfg == nil {
-		return mixedThermalLimits{}
-	}
-	return mixedThermalLimits{JunctionStopC: cfg.MixedJunctionStopC, JunctionCritMarginC: cfg.MixedJunctionCritMarginC,
-		MemStopC: cfg.MixedMemStopC, MaxCapW: cfg.MixedPowerCapW}
+// amdCard is one watched card with its stop values.
+type amdCard struct {
+	PCI          string
+	Hwmon        string
+	StopJ, CritJ int
+	StopM, CritM int
+	CapW         int // highest allowed power cap; 0: not watched
 }
 
-func (l mixedThermalLimits) junction() bool { return l.JunctionStopC > 0 || l.JunctionCritMarginC > 0 }
-func (l mixedThermalLimits) temps() bool    { return l.junction() || l.MemStopC > 0 }
-
-// on reports whether the watchdog has anything to watch.
-func (l mixedThermalLimits) on() bool { return l.temps() || l.MaxCapW > 0 }
-
-// mixedCard is one watched card with its stop values (0: not watched).
-type mixedCard struct {
-	PCI   string
-	Hwmon string
-	StopJ int
-	StopM int
-	CapW  int
+// amdUnreadableError names the card and the file that gave no usable value.
+type amdUnreadableError struct {
+	PCI, Path string
+	Err       error
 }
 
-// sensors are the hwmon files this card's limits read.
-func (c mixedCard) sensors() []string {
-	var out []string
-	if c.StopJ > 0 {
-		out = append(out, "temp2_input")
+func (e *amdUnreadableError) Error() string {
+	why := e.Err
+	var pathErr *fs.PathError
+	if errors.As(why, &pathErr) {
+		why = pathErr.Err
 	}
-	if c.StopM > 0 {
-		out = append(out, "temp3_input")
-	}
-	if c.CapW > 0 {
-		out = append(out, "power1_cap")
-	}
-	return out
+	return fmt.Sprintf("%s %s unreadable (%s: %v)", e.PCI, filepath.Base(e.Path), e.Path, why)
 }
 
-func btoi(b bool) int {
-	if b {
-		return 1
+// value reads one hwmon file. A value at or below zero counts as unreadable.
+func (c amdCard) value(name string) (int, error) {
+	path := filepath.Join(c.Hwmon, name)
+	v, err := readSysfsInt(path)
+	if err == nil && v <= 0 {
+		err = fmt.Errorf("it reads %d", v)
 	}
-	return 0
-}
-
-func readMilli(path string) (int, error) {
-	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0, err
+		return 0, &amdUnreadableError{PCI: c.PCI, Path: path, Err: err}
 	}
-	return strconv.Atoi(strings.TrimSpace(string(data)))
+	return int(v), nil
 }
 
-// mixedCardLimits finds the card's hwmon directory under root (the
-// filesystem root of /sys) and derives its stop values. A junction margin
-// needs the card's critical junction temperature; without it the card is
-// refused rather than watched without a stop.
-func mixedCardLimits(root, pci string, l mixedThermalLimits) (mixedCard, error) {
-	c := mixedCard{PCI: pci, StopJ: l.JunctionStopC, StopM: l.MemStopC, CapW: l.MaxCapW}
-	need := mixedCard{StopJ: btoi(l.junction()), StopM: l.MemStopC, CapW: l.MaxCapW}.sensors()
-	dirs, _ := filepath.Glob(filepath.Join(root, "sys", "bus", "pci", "devices", pci, "hwmon", "hwmon*"))
+// amdCardLimits finds the card's hwmon directory under root (the filesystem
+// root of /sys) and derives its stop values: the card's critical values,
+// lowered by the configured ones.
+func amdCardLimits(root, pci string, l amdLimits) (amdCard, error) {
+	c := amdCard{PCI: pci, CapW: l.MaxCapW}
+	dir := filepath.Join(root, "sys", "bus", "pci", "devices", pci, "hwmon")
+	dirs, _ := filepath.Glob(filepath.Join(dir, "hwmon*"))
+	if len(dirs) == 0 {
+		return c, &amdUnreadableError{PCI: pci, Path: dir, Err: errors.New("no hwmon directory")}
+	}
+	c.Hwmon = dirs[0]
 	for _, d := range dirs {
-		all := true
-		for _, f := range need {
-			if _, err := os.Stat(filepath.Join(d, f)); err != nil {
-				all = false
-				break
-			}
-		}
-		if all {
+		if _, err := os.Stat(filepath.Join(d, "temp2_crit")); err == nil {
 			c.Hwmon = d
 			break
 		}
 	}
-	if c.Hwmon == "" {
-		return c, fmt.Errorf("%s: no hwmon directory with %s", pci, strings.Join(need, ", "))
+	critJ, err := c.value("temp2_crit")
+	if err != nil {
+		return c, err
 	}
-	if l.JunctionCritMarginC > 0 {
-		crit, err := readMilli(filepath.Join(c.Hwmon, "temp2_crit"))
-		if err != nil || crit <= 0 {
-			return c, fmt.Errorf("%s: critical junction temperature (temp2_crit) unreadable, so MIXED_JUNCTION_CRIT_MARGIN_C gives no stop value", pci)
-		}
-		if v := crit/1000 - l.JunctionCritMarginC; c.StopJ <= 0 || v < c.StopJ {
-			c.StopJ = v
-		}
+	critM, err := c.value("temp3_crit")
+	if err != nil {
+		return c, err
+	}
+	c.CritJ, c.CritM = critJ/1000, critM/1000
+	c.StopJ = c.CritJ - l.JunctionCritMarginC
+	if l.JunctionStopC > 0 {
+		c.StopJ = min(c.StopJ, l.JunctionStopC)
+	}
+	c.StopM = c.CritM
+	if l.MemStopC > 0 {
+		c.StopM = min(c.StopM, l.MemStopC)
+	}
+	if c.StopJ <= 0 || c.StopM <= 0 {
+		return c, fmt.Errorf("%s: no usable stop value: junction %d C (critical %d C, AMD_JUNCTION_CRIT_MARGIN_C %d), memory %d C (critical %d C)", pci, c.StopJ, c.CritJ, l.JunctionCritMarginC, c.StopM, c.CritM)
 	}
 	return c, nil
 }
 
-// mixedReading is one reading of one card.
-type mixedReading struct {
+// amdReading is one reading of one card.
+type amdReading struct {
 	Junction, Mem int // degrees C
-	CapUW         int // microwatts, compared exactly
+	CapUW         int // microwatts, compared exactly; 0: not watched
 }
 
 // read returns the card's watched readings, or an error naming the
-// unreadable file. A value at or below zero counts as unreadable.
-func (c mixedCard) read() (mixedReading, error) {
-	var r mixedReading
-	for _, f := range c.sensors() {
-		v, err := readMilli(filepath.Join(c.Hwmon, f))
-		if err != nil || v <= 0 {
-			return r, fmt.Errorf("%s %s unreadable", c.PCI, f)
-		}
-		switch f {
-		case "temp2_input":
-			r.Junction = v / 1000
-		case "temp3_input":
-			r.Mem = v / 1000
-		case "power1_cap":
-			r.CapUW = v
+// unreadable file.
+func (c amdCard) read() (amdReading, error) {
+	junction, err := c.value("temp2_input")
+	if err != nil {
+		return amdReading{}, err
+	}
+	mem, err := c.value("temp3_input")
+	if err != nil {
+		return amdReading{}, err
+	}
+	r := amdReading{Junction: junction / 1000, Mem: mem / 1000}
+	if c.CapW > 0 {
+		if r.CapUW, err = c.value("power1_cap"); err != nil {
+			return amdReading{}, err
 		}
 	}
 	return r, nil
 }
 
 // verdict is the stop reason and exit code for one reading, or "" and 0.
-func (c mixedCard) verdict(r mixedReading) (string, int) {
+func (c amdCard) verdict(r amdReading) (string, int) {
 	switch {
-	case c.StopJ > 0 && r.Junction >= c.StopJ:
+	case r.Junction >= c.StopJ:
 		return fmt.Sprintf("%s junction %d C >= stop %d C", c.PCI, r.Junction, c.StopJ), wdExitTemp
-	case c.StopM > 0 && r.Mem >= c.StopM:
+	case r.Mem >= c.StopM:
 		return fmt.Sprintf("%s memory %d C >= stop %d C", c.PCI, r.Mem, c.StopM), wdExitTemp
 	case c.CapW > 0 && r.CapUW > c.CapW*1000000:
-		return fmt.Sprintf("%s power cap %s W > %d W", c.PCI, watts(r.CapUW), c.CapW), wdExitCap
+		return fmt.Sprintf("%s power cap %s W > %d W (AMD_POWER_CAP_W)", c.PCI, watts(r.CapUW), c.CapW), wdExitCap
 	}
 	return "", 0
 }
 
 // describe is the card's stop values for the log.
-func (c mixedCard) describe() string {
-	var parts []string
-	if c.StopJ > 0 {
-		parts = append(parts, fmt.Sprintf("junction %d C", c.StopJ))
-	}
-	if c.StopM > 0 {
-		parts = append(parts, fmt.Sprintf("memory %d C", c.StopM))
-	}
+func (c amdCard) describe() string {
+	s := fmt.Sprintf("%s: stop at junction %d C (critical %d C), memory %d C (critical %d C)", c.PCI, c.StopJ, c.CritJ, c.StopM, c.CritM)
 	if c.CapW > 0 {
-		parts = append(parts, fmt.Sprintf("cap above %d W", c.CapW))
+		s += fmt.Sprintf(", power cap above %d W", c.CapW)
 	}
-	return c.PCI + ": stop at " + strings.Join(parts, ", ")
+	return s
 }
 
-// mixedCheckCards is the start check: every card readable and below every
-// stop value.
-func mixedCheckCards(root string, pcis []string, l mixedThermalLimits) ([]mixedCard, error) {
-	cards := make([]mixedCard, 0, len(pcis))
+func describeAMDCards(cards []amdCard) string {
+	parts := make([]string, len(cards))
+	for i, c := range cards {
+		parts[i] = c.describe()
+	}
+	return strings.Join(parts, "; ")
+}
+
+// amdReadCards derives every card's stop values and reads it once. Its error
+// means a card cannot be watched.
+func amdReadCards(root string, pcis []string, l amdLimits) ([]amdCard, []amdReading, error) {
+	cards := make([]amdCard, 0, len(pcis))
+	readings := make([]amdReading, 0, len(pcis))
 	for _, pci := range pcis {
-		c, err := mixedCardLimits(root, pci, l)
+		c, err := amdCardLimits(root, pci, l)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		r, err := c.read()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if why, _ := c.verdict(r); why != "" {
-			return nil, fmt.Errorf("%s", why)
+		cards, readings = append(cards, c), append(readings, r)
+	}
+	return cards, readings, nil
+}
+
+// amdCheckCards is the start check: every card readable and below every
+// stop value.
+func amdCheckCards(root string, pcis []string, l amdLimits) ([]amdCard, error) {
+	cards, readings, err := amdReadCards(root, pcis, l)
+	if err != nil {
+		return nil, err
+	}
+	for i, c := range cards {
+		switch why, code := c.verdict(readings[i]); code {
+		case wdExitTemp:
+			return nil, fmt.Errorf("%s; fix: let the card cool down and check its fans", why)
+		case wdExitCap:
+			return nil, fmt.Errorf("%s; fix: echo %d | sudo tee %s", why, c.CapW*1000000, filepath.Join(c.Hwmon, "power1_cap"))
 		}
-		cards = append(cards, c)
 	}
 	return cards, nil
 }
 
-// mixedWatchdogPlanNote is the dry run's line on what the watchdog would do.
-func mixedWatchdogPlanNote(cards []string, l mixedThermalLimits) string {
-	if len(cards) == 0 {
-		return "watchdog: no AMD card selected, nothing to watch"
+// amdHostChecks are the refusals of a launch on AMD cards. Root is the
+// filesystem root of /sys (tests use a fake tree).
+type amdHostChecks struct {
+	Root       string
+	Limits     amdLimits
+	FanService string // AMD_FAN_SERVICE; "" is unset
+	FanActive  func(service string) (bool, error)
+	BusyMiB    int
+	BusyFix    string // the first fix a busy card's refusal names
+}
+
+// amdBusyMiB is the VRAM use above which a selected card counts as used by
+// something else (an idle card shows a few MiB).
+const amdBusyMiB = 512
+
+func amdHostChecksFromConfig(cfg *config.Config) amdHostChecks {
+	c := amdHostChecks{
+		Root: "/",
+		FanActive: func(service string) (bool, error) {
+			out, err := boundexec.Output(10*time.Second, "systemctl", "is-active", service)
+			if strings.TrimSpace(string(out)) == "active" {
+				return true, nil
+			}
+			if len(out) > 0 {
+				return false, nil
+			}
+			return false, err
+		},
+		BusyMiB: amdBusyMiB,
 	}
-	if !l.on() {
-		return "watchdog off: no MIXED_JUNCTION_STOP_C, MIXED_JUNCTION_CRIT_MARGIN_C, MIXED_MEM_STOP_C or MIXED_POWER_CAP_W is set"
+	if cfg != nil {
+		c.Limits = amdLimits{JunctionStopC: cfg.AMDJunctionStopC, JunctionCritMarginC: cfg.AMDJunctionCritMarginC, MemStopC: cfg.AMDMemStopC, MaxCapW: cfg.AMDPowerCapW}
+		c.FanService = strings.TrimSpace(cfg.AMDFanService)
+		c.BusyFix = mixedBusyFix(cfg)
 	}
-	var parts []string
-	for _, kv := range []struct {
-		name string
-		v    int
-	}{{"junction stop %d C", l.JunctionStopC}, {"junction stop each card's critical value - %d C", l.JunctionCritMarginC}, {"memory stop %d C", l.MemStopC}, {"power cap above %d W", l.MaxCapW}} {
-		if kv.v > 0 {
-			parts = append(parts, fmt.Sprintf(kv.name, kv.v))
+	return c
+}
+
+// startCheck runs before the launch and before every backend start.
+func (c amdHostChecks) startCheck(cards []string) error {
+	if c.FanService != "" && c.FanActive != nil {
+		if ok, err := c.FanActive(c.FanService); !ok {
+			why := "inactive"
+			if err != nil {
+				why = err.Error()
+			}
+			return fmt.Errorf("the fan service %s (AMD_FAN_SERVICE) is %s; fix: sudo systemctl start %s (check: systemctl is-active %s)", c.FanService, why, c.FanService, c.FanService)
 		}
 	}
-	return fmt.Sprintf("watchdog: a launch watches %s once a second (%s) and stops only its own server on a trip", strings.Join(cards, ", "), strings.Join(parts, ", "))
+	_, err := amdCheckCards(c.Root, cards, c.Limits)
+	return explainUnreadable(err)
+}
+
+// explainUnreadable adds the consequence and the checks to the refusal of a
+// card that cannot be read; any other error passes unchanged.
+func explainUnreadable(err error) error {
+	var unreadable *amdUnreadableError
+	if !errors.As(err, &unreadable) {
+		return err
+	}
+	return fmt.Errorf("%w, so no temperature stop can protect the card; check that it is present (lspci -s %s), driven by amdgpu and not suspended (power/runtime_status)", err, unreadable.PCI)
+}
+
+// busyCheck runs once, before the launch: no selected card is in use. Cards
+// of a numeric selection may drive a display, so they skip it.
+func (c amdHostChecks) busyCheck(w amdWatch) error {
+	if !w.Selected {
+		return nil
+	}
+	for _, pci := range w.Cards {
+		path := filepath.Join(c.Root, "sys", "bus", "pci", "devices", pci, "mem_info_vram_used")
+		used, err := readSysfsInt(path)
+		if err != nil {
+			return &amdUnreadableError{PCI: pci, Path: path, Err: err}
+		}
+		if mib := int(used >> 20); mib > c.BusyMiB {
+			fix := "stop what uses the card"
+			if c.BusyFix != "" {
+				fix = c.BusyFix + ", or " + fix
+			}
+			return fmt.Errorf("%s already has %d MiB in use by something else; fix: %s or select another card; check with cat %s", pci, mib, fix, path)
+		}
+	}
+	return nil
+}
+
+// amdWatch is what the temperature stop covers in one launch.
+type amdWatch struct {
+	Cards    []string // PCI addresses of the watched cards
+	Selected bool     // selected by address: an unreadable card refuses the launch
+	Note     string   // why AMD cards of the launch run without a stop
+}
+
+// watch finds the launch's AMD cards. A launch without one gets the zero
+// value. Cards detection found by name (vulkaninfo, no PCI address) are
+// watched when the launch uses all of them and the PCI inventory has as many
+// amdgpu cards, so no index has to be matched to an address; those that
+// cannot be read (an APU, a card without critical values) and every other
+// such launch run as before, with a note.
+func (c amdHostChecks) watch(req *launchRequest, caps *detect.Capabilities) amdWatch {
+	if cards := amdSelectedCards(req); len(cards) > 0 {
+		return amdWatch{Cards: cards, Selected: true}
+	}
+	if req == nil || req.vendorSelection != nil || req.CPUMode || caps == nil {
+		return amdWatch{}
+	}
+	indices, _ := parseGPUIndices(req.GPUsFlag)
+	chosen := map[int]bool{}
+	for _, i := range indices {
+		chosen[i] = true
+	}
+	detected, used := 0, 0
+	for _, g := range caps.GPUs {
+		name := strings.ToLower(g.Name)
+		if g.PCIBusID != "" || !(strings.Contains(name, "amd") || strings.Contains(name, "radeon")) {
+			continue
+		}
+		detected++
+		if len(chosen) == 0 || chosen[g.Index] {
+			used++
+		}
+	}
+	if used == 0 {
+		return amdWatch{}
+	}
+	const none = "no temperature stop runs for "
+	if runtime.GOOS != "linux" {
+		return amdWatch{Note: none + "this launch's AMD GPUs: it reads the Linux amdgpu sensors"}
+	}
+	var amdgpu []string
+	displays, _ := detect.ReadPCIDisplays(c.Root)
+	for _, d := range displays {
+		if d.Vendor == "amd" && d.Driver == "amdgpu" {
+			amdgpu = append(amdgpu, d.Address)
+		}
+	}
+	if used != detected || detected != len(amdgpu) {
+		return amdWatch{Note: none + "this launch's AMD GPUs: their PCI addresses are not known; select them with GGRUN_EXPERIMENTAL_AMD=1 and --gpus amd:<n> or pci:<address>"}
+	}
+	var w amdWatch
+	var unread []string
+	for _, pci := range amdgpu {
+		if _, _, err := amdReadCards(c.Root, []string{pci}, c.Limits); err != nil {
+			unread = append(unread, err.Error())
+			continue
+		}
+		w.Cards = append(w.Cards, pci)
+	}
+	if len(unread) > 0 {
+		w.Note = none + strings.Join(unread, "; ")
+	}
+	return w
+}
+
+// dryRun is what a launch would do about its AMD cards now. A card that
+// cannot be watched is the launch's refusal; a refusal over the present state
+// (a hot or busy card, stopped fans, a raised cap) is only reported, so a
+// plan can be made while the cards are in use.
+func (c amdHostChecks) dryRun(req *launchRequest, caps *detect.Capabilities) ([]string, error) {
+	w := c.watch(req, caps)
+	var lines []string
+	if w.Note != "" {
+		lines = append(lines, w.Note)
+	}
+	if len(w.Cards) == 0 {
+		return lines, nil
+	}
+	cards, _, err := amdReadCards(c.Root, w.Cards, c.Limits)
+	if err != nil {
+		return lines, explainUnreadable(err)
+	}
+	lines = append(lines, "AMD temperature stop: a launch checks before every backend start and once a second, and stops its own server on a trip: "+describeAMDCards(cards))
+	refusal := c.startCheck(w.Cards)
+	if refusal == nil {
+		refusal = c.busyCheck(w)
+	}
+	if refusal != nil {
+		lines = append(lines, "a launch now would be refused: "+refusal.Error())
+	}
+	return lines, nil
+}
+
+// amdSelectedCards are the PCI addresses of the selection's AMD cards.
+func amdSelectedCards(req *launchRequest) []string {
+	if req == nil || req.vendorSelection == nil {
+		return nil
+	}
+	var out []string
+	for _, d := range req.vendorSelection.Devices {
+		if d.Display.Vendor == "amd" {
+			out = append(out, d.Display.Address)
+		}
+	}
+	return out
 }
 
 func readSysfsInt(path string) (int64, error) {
@@ -227,19 +418,6 @@ func readSysfsInt(path string) (int64, error) {
 		return 0, err
 	}
 	return strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-}
-
-// readAMDPowerCap reads power1_cap (microwatts) from the card's hwmon
-// directory.
-func readAMDPowerCap(dir string) (string, int, error) {
-	dirs, _ := filepath.Glob(filepath.Join(dir, "hwmon", "hwmon*"))
-	for _, d := range dirs {
-		v, err := readSysfsInt(filepath.Join(d, "power1_cap"))
-		if err == nil && v > 0 {
-			return d, int(v), nil
-		}
-	}
-	return "", 0, fmt.Errorf("no hwmon power1_cap")
 }
 
 // watts prints a power value in microwatts.

@@ -2,9 +2,21 @@
 
 package main
 
-// The mixed-vendor mode runs on Linux only (activateMixedMode refuses it
-// elsewhere), so there is no watchdog to run or install here.
+import (
+	"fmt"
+	"os"
 
-func runMixedWatchdog([]string) {}
+	"github.com/raketenkater/ggrun/pkg/detect"
+)
 
-func installMixedGuard(*launchRequest, mixedThermalLimits, string) error { return nil }
+// The temperature stop reads the Linux amdgpu sensors, so elsewhere there is
+// no watchdog to run; a launch on AMD GPUs says so.
+
+func runAMDWatchdog([]string) {}
+
+func installAMDGuard(req *launchRequest, caps *detect.Capabilities, host amdHostChecks, _ string) error {
+	if w := host.watch(req, caps); w.Note != "" {
+		fmt.Fprintf(os.Stderr, "[launch] %s\n", w.Note)
+	}
+	return nil
+}

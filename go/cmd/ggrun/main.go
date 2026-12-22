@@ -64,7 +64,7 @@ func main() {
 	args := os.Args[1:]
 	runSearchMCPHelper(args)
 	runAMDProfileGuard(args)
-	runMixedWatchdog(args)
+	runAMDWatchdog(args)
 	runCacheHoldHelper(args)
 	if dispatchCompat(args) {
 		return
@@ -7483,7 +7483,7 @@ func cmdLaunch(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	if err := installMixedGuard(req, mixedThermalLimitsFromConfig(cfg), filepath.Join(cfg.CacheDir, "mixed-watchdog")); err != nil {
+	if err := installAMDGuard(req, caps, amdHostChecksFromConfig(cfg), filepath.Join(cfg.CacheDir, "amd-watchdog")); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}

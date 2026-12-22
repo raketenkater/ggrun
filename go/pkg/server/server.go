@@ -517,8 +517,8 @@ func StartWithTimeoutToOptions(args []string, port int, timeout time.Duration, t
 	return p, nil
 }
 
-// PreStartCheck and StartGuard are nil unless an opt-in launch mode sets them
-// (the mixed-vendor mode's thermal watchdog, cmd/ggrun). PreStartCheck runs
+// PreStartCheck and StartGuard are nil unless the launch sets them (the
+// temperature stop of AMD cards, cmd/ggrun). PreStartCheck runs
 // before every backend start and refuses it with an error; StartGuard runs
 // once the process exists and must arm its watcher or fail, which stops the
 // backend.

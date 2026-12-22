@@ -111,7 +111,7 @@ func TestMixedModeOffByDefault(t *testing.T) {
 	if req.Calibrate != "auto" {
 		t.Fatal("calibration changed")
 	}
-	if err := mixedLaunchChecks(req, be, nil, mixedHostChecks{FanService: "x", FanActive: func(string) (bool, error) { return false, nil }}); err != nil {
+	if err := mixedLaunchChecks(req, be, nil, mixedHostChecks{RequireRAM: true, MemInfo: func() (string, error) { return "", nil }}); err != nil {
 		t.Fatalf("mode checks without the mode: %v", err)
 	}
 	if err := mixedBackendCheck(req, nil, nil); err != nil {
@@ -367,81 +367,35 @@ func TestMixedCalibrationOffSkipsCachedDecision(t *testing.T) {
 	}
 }
 
-type mixedFakeCard struct {
-	root, pci string
-}
-
-func newMixedFakeCard(t *testing.T, root, pci string, usedMiB, capW int) mixedFakeCard {
-	t.Helper()
-	c := mixedFakeCard{root: root, pci: pci}
-	writeSysfs(t, c.dir(), "mem_info_vram_used", strconv.Itoa(usedMiB<<20))
-	writeSysfs(t, c.hwmon(), "power1_cap", strconv.Itoa(capW*1000000))
-	return c
-}
-
-func (c mixedFakeCard) dir() string {
-	return filepath.Join(c.root, "sys", "bus", "pci", "devices", c.pci)
-}
-func (c mixedFakeCard) hwmon() string { return filepath.Join(c.dir(), "hwmon", "hwmon3") }
-
 func TestMixedHostChecks(t *testing.T) {
-	root := t.TempDir()
-	c := newMixedFakeCard(t, root, mxAMD1, 10, 150)
+	cards := []string{mxAMD1}
 	waiver := filepath.Join(t.TempDir(), "waiver")
-	hold := filepath.Join(t.TempDir(), "HOLD")
-	base := func() mixedHostChecks {
-		return mixedHostChecks{Root: root, FanService: "case-fans", RequireRAM: true, RAMFix: "sudo bash /opt/offline-pages.sh",
-			MaxCapW: 150, BusyMiB: mixedBusyMiB, QueueHold: hold, WaiverFile: waiver,
-			FanActive: func(string) (bool, error) { return true, nil },
-			MemInfo:   func() (string, error) { return "MemTotal: 1 kB\nHardwareCorrupted:   39932 kB\n", nil },
-			BootID:    func() (string, error) { return "boot-1", nil }}
+	hwCorrupted := func(kb string) func() (string, error) {
+		return func() (string, error) { return "MemTotal: 1 kB\nHardwareCorrupted:   " + kb + " kB\n", nil }
 	}
-	if err := base().run([]string{c.pci}); err != nil {
+	chk := mixedHostChecks{RequireRAM: true, RAMFix: "sudo bash /opt/offline-pages.sh", WaiverFile: waiver,
+		MemInfo: hwCorrupted("39932"), BootID: func() (string, error) { return "boot-1", nil }}
+	if err := chk.run(cards); err != nil {
 		t.Fatalf("all fine refused: %v", err)
 	}
 	// Every check is off while its key is empty.
-	if err := (mixedHostChecks{Root: root, BusyMiB: mixedBusyMiB}).run([]string{c.pci}); err != nil {
+	if err := (mixedHostChecks{}).run(cards); err != nil {
 		t.Fatalf("no keys: %v", err)
 	}
-	fans := base()
-	fans.FanActive = func(string) (bool, error) { return false, nil }
-	ram := base()
-	ram.MemInfo = func() (string, error) { return "HardwareCorrupted:       0 kB\n", nil }
-	for name, tc := range map[string]struct {
-		chk  mixedHostChecks
-		want string
-	}{
-		"fans": {fans, "sudo systemctl start case-fans"},
-		"ram":  {ram, "sudo bash /opt/offline-pages.sh"},
-	} {
-		if err := tc.chk.run([]string{c.pci}); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: %v, want %q", name, err, tc.want)
-		}
+	chk.MemInfo = hwCorrupted("0")
+	if err := chk.run(cards); err == nil || !strings.Contains(err.Error(), "sudo bash /opt/offline-pages.sh") {
+		t.Errorf("ram: %v", err)
+	}
+	if err := chk.run(nil); err != nil {
+		t.Errorf("no AMD card, nothing to check: %v", err)
 	}
 	if err := os.WriteFile(waiver, []byte("boot=boot-1 owner said leave it\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := ram.run([]string{c.pci}); err != nil {
+	if err := chk.run(cards); err != nil {
 		t.Errorf("waived boot refused: %v", err)
 	}
-	writeSysfs(t, c.hwmon(), "power1_cap", "250000000")
-	if err := base().run([]string{c.pci}); err == nil || !strings.Contains(err.Error(), "echo 150000000 | sudo tee "+c.hwmon()+"/power1_cap") {
-		t.Errorf("cap: %v", err)
-	}
-	writeSysfs(t, c.hwmon(), "power1_cap", "150000000")
-	writeSysfs(t, c.dir(), "mem_info_vram_used", strconv.Itoa(17323<<20))
-	if err := base().run([]string{c.pci}); err == nil || !strings.Contains(err.Error(), "17323 MiB in use") || !strings.Contains(err.Error(), "touch "+hold) {
-		t.Errorf("busy card: %v", err)
-	}
-	if err := base().run([]string{"0000:77:00.0"}); err == nil || !strings.Contains(err.Error(), "lspci -s 0000:77:00.0") {
-		t.Errorf("missing card: %v", err)
-	}
-	if err := base().run(nil); err != nil {
-		t.Errorf("no AMD card, nothing to check: %v", err)
-	}
-	// From the config: empty keys, no checks beyond the busy card.
-	h := mixedHostChecksFromConfig(&config.Config{MixedFanService: "case-fans", MixedPowerCapW: 150, MixedQueueHoldFile: hold})
-	if h.FanService != "case-fans" || h.MaxCapW != 150 || h.QueueHold != hold || h.RequireRAM {
+	if h := mixedHostChecksFromConfig(&config.Config{AMDFanService: "case-fans"}); h.RequireRAM {
 		t.Fatalf("from config: %+v", h)
 	}
 }

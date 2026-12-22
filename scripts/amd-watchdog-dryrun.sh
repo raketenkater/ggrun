@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dry run of the mixed-vendor mode's watchdog in a built ggrun binary, against fake amdgpu sysfs trees.
+# Dry run of the AMD temperature stop's watchdog in a built ggrun binary, against fake amdgpu sysfs trees.
 # No GPU and no network: each case watches a `sleep` stand-in, breaks one fake sensor, and checks the exit code,
 # the stop, the trip file and that a bystander process survives. A pid whose start time is not the one given
 # (a reused pid) is refused without a stop.
@@ -20,14 +20,14 @@ card() { # root pci critJ
   local h=$1/sys/bus/pci/devices/$2/hwmon/hwmon3
   mkdir -p "$h"
   echo 45000 > "$h/temp2_input"; echo 42000 > "$h/temp3_input"
-  echo $(($3 * 1000)) > "$h/temp2_crit"; echo 90000000 > "$h/power1_cap"
+  echo $(($3 * 1000)) > "$h/temp2_crit"; echo 95000 > "$h/temp3_crit"; echo 90000000 > "$h/power1_cap"
 }
 sleep 60 & BY=$!   # bystander: must survive every case
 scenario() { # name action expect-code expect-text
   local name=$1 action=$2 code=$3 text=$4 R=$W/$1
   card "$R" $A 110; card "$R" $B 100
   sleep 60 & local T=$!
-  "$BIN" __mixed-watchdog --pid $T --start "$(starttime $T)" --card $A --card $B --junction-stop 90 --junction-crit-margin 15 --mem-stop 80 \
+  "$BIN" __amd-watchdog --pid $T --start "$(starttime $T)" --card $A --card $B --junction-stop 90 --junction-crit-margin 15 --mem-stop 80 \
     --max-cap-w 100 --sysfs-root "$R" --interval 200ms --grace 1s --log "$R.log" --trip-file "$R.trip" > "$R.out" & local WD=$!
   for _ in $(seq 50); do grep -q armed "$R.out" 2>/dev/null && break; sleep 0.1; done
   sleep 0.5; eval "$action"
@@ -51,15 +51,29 @@ scenario memory     'echo 81000 > $R/sys/bus/pci/devices/$A/hwmon/hwmon3/temp3_i
 scenario missing    'rm -rf $R/sys/bus/pci/devices/$A' 8 "sensors unreadable: $A"
 scenario unreadable 'echo garbage > $R/sys/bus/pci/devices/$A/hwmon/hwmon3/temp3_input' 8 "$A temp3_input unreadable"
 scenario cap        'echo 180000000 > $R/sys/bus/pci/devices/$A/hwmon/hwmon3/power1_cap' 9 "power cap 180 W > 100 W"
-# No limit: the watchdog refuses to run at all (the launch installs none).
+# No configured limit: each card's own critical values are the stops.
+R=$W/defaults
+card "$R" $A 110; card "$R" $B 100
 sleep 60 & T=$!
-"$BIN" __mixed-watchdog --pid $T --card $A --sysfs-root "$W/normal" > /dev/null; rc=$?
-ok "no limit: refuses (exit 2)" "[ $rc = 2 ]"
-ok "no limit: backend untouched" "kill -0 $T"
+echo 101000 > "$R/sys/bus/pci/devices/$A/hwmon/hwmon3/temp2_input"
+"$BIN" __amd-watchdog --pid $T --card $A --card $B --sysfs-root "$R" --interval 200ms --grace 1s --log "$R.log" > "$R.out" & WD=$!
+for _ in $(seq 50); do grep -q armed "$R.out" 2>/dev/null && break; sleep 0.1; done
+sleep 0.5
+ok "defaults: 101 C is below a critical 110 C" "kill -0 $T"
+echo 101000 > "$R/sys/bus/pci/devices/$B/hwmon/hwmon3/temp2_input"
+wait $WD; rc=$?
+ok "defaults: 101 C stops at a critical 100 C (exit 6)" "[ $rc = 6 ] && grep -q -F '$B junction 101 C >= stop 100 C' $R.log"
+ok "defaults: backend stopped" "! kill -0 $T"
+wait $T 2>/dev/null
+# No card: the watchdog refuses to run.
+sleep 60 & T=$!
+"$BIN" __amd-watchdog --pid $T --sysfs-root "$W/normal" > /dev/null; rc=$?
+ok "no card: refuses (exit 2)" "[ $rc = 2 ]"
+ok "no card: backend untouched" "kill -0 $T"
 kill $T 2>/dev/null; wait $T 2>/dev/null
 # A reused pid (its start time is not the given one): refused, nothing stopped.
 sleep 60 & T=$!
-"$BIN" __mixed-watchdog --pid $T --start 1 --card $A --mem-stop 80 --sysfs-root "$W/normal" --log "$W/reused.log" > /dev/null; rc=$?
+"$BIN" __amd-watchdog --pid $T --start 1 --card $A --mem-stop 80 --sysfs-root "$W/normal" --log "$W/reused.log" > /dev/null; rc=$?
 ok "reused pid: refuses (exit 2)" "[ $rc = 2 ]"
 ok "reused pid: process untouched" "kill -0 $T"
 ok "reused pid: log says nothing is stopped" "grep -q 'nothing is stopped' $W/reused.log"

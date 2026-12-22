@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/raketenkater/ggrun/pkg/backends"
-	"github.com/raketenkater/ggrun/pkg/boundexec"
 	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/placement"
@@ -35,7 +34,7 @@ import (
 //     tensor split (one Meta() device, no per-card rows), are refused;
 //   - calibration is off (its measurements are CUDA-only so far) and each card
 //     keeps a 2 GiB margin unless --vram-headroom is given;
-//   - host checks from the config run before the launch (mixedHostChecks);
+//   - the RAM check from the config runs before the launch (mixedHostChecks);
 //   - the daemon refuses the mode (it has no card mapping).
 // Nothing here names a host path, service, GPU index or model.
 
@@ -256,61 +255,40 @@ func mixedDaemonRefusal(cfg *config.Config) error {
 	return nil
 }
 
-// mixedHostChecks are the refusals before a mixed launch, each with its fix.
-// Every check is off while its config key is empty or zero. Root is the
-// filesystem root of /proc and /sys (tests use a fake tree).
+// mixedHostChecks are the mode's own refusals before a launch, each with its
+// fix; the checks of the AMD cards themselves run in every AMD launch
+// (amd_guard.go). Every check is off while its config key is empty.
 type mixedHostChecks struct {
-	Root       string
-	FanService string
-	FanActive  func(service string) (bool, error)
 	RequireRAM bool
 	RAMFix     string
 	WaiverFile string
 	MemInfo    func() (string, error)
 	BootID     func() (string, error)
-	QueueHold  string
-	MaxCapW    int
-	BusyMiB    int
-	// Thermal holds the watchdog's temperature stops: a card at or above one
-	// is refused at the start (its MaxCapW is unused; the cap is MaxCapW).
-	Thermal mixedThermalLimits
 }
-
-// mixedBusyMiB is the VRAM use above which a chosen AMD card counts as used
-// by another process (an idle card shows a few MiB).
-const mixedBusyMiB = 512
 
 func mixedHostChecksFromConfig(cfg *config.Config) mixedHostChecks {
 	c := mixedHostChecks{
-		Root: "/",
-		FanActive: func(service string) (bool, error) {
-			out, err := boundexec.Output(10*time.Second, "systemctl", "is-active", service)
-			if strings.TrimSpace(string(out)) == "active" {
-				return true, nil
-			}
-			if len(out) > 0 {
-				return false, nil
-			}
-			return false, err
-		},
 		MemInfo: func() (string, error) { b, err := os.ReadFile("/proc/meminfo"); return string(b), err },
 		BootID: func() (string, error) {
 			b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 			return strings.TrimSpace(string(b)), err
 		},
-		BusyMiB: mixedBusyMiB,
 	}
 	if cfg != nil {
-		c.FanService = strings.TrimSpace(cfg.MixedFanService)
 		c.RequireRAM = cfg.MixedRequireRAMOffline
 		c.RAMFix = strings.TrimSpace(cfg.MixedRAMOfflineFix)
 		c.WaiverFile = strings.TrimSpace(cfg.MixedRAMWaiverFile)
-		c.QueueHold = strings.TrimSpace(cfg.MixedQueueHoldFile)
-		c.MaxCapW = cfg.MixedPowerCapW
-		c.Thermal = mixedThermalLimitsFromConfig(cfg)
-		c.Thermal.MaxCapW = 0
 	}
 	return c
+}
+
+// mixedBusyFix is the fix MIXED_QUEUE_HOLD_FILE adds to a busy card's refusal.
+func mixedBusyFix(cfg *config.Config) string {
+	hold := strings.TrimSpace(cfg.MixedQueueHoldFile)
+	if hold == "" {
+		return ""
+	}
+	return "touch " + hold + " (MIXED_QUEUE_HOLD_FILE) and wait for the queue's running job to end"
 }
 
 func hardwareCorruptedKB(meminfo string) (int, bool) {
@@ -326,35 +304,11 @@ func hardwareCorruptedKB(meminfo string) (int, bool) {
 	return 0, false
 }
 
-// mixedSelectedAMDCards are the PCI addresses of the selection's AMD cards.
-func mixedSelectedAMDCards(req *launchRequest) []string {
-	if req == nil || req.vendorSelection == nil || !req.vendorSelection.Mixed {
-		return nil
-	}
-	var out []string
-	for _, d := range req.vendorSelection.Devices {
-		if d.Display.Vendor == "amd" {
-			out = append(out, d.Display.Address)
-		}
-	}
-	return out
-}
-
-// run checks the host and every chosen AMD card. The first failure refuses
-// the launch with its fix. Without an AMD card nothing is checked.
+// run checks the host. The first failure refuses the launch with its fix.
+// Without an AMD card nothing is checked.
 func (c mixedHostChecks) run(cards []string) error {
 	if len(cards) == 0 {
 		return nil
-	}
-	if c.FanService != "" && c.FanActive != nil {
-		ok, err := c.FanActive(c.FanService)
-		if !ok {
-			why := "inactive"
-			if err != nil {
-				why = err.Error()
-			}
-			return fmt.Errorf("refusing: the fan service %s (MIXED_FAN_SERVICE) is %s; fix: sudo systemctl start %s (check: systemctl is-active %s)", c.FanService, why, c.FanService, c.FanService)
-		}
 	}
 	if c.RequireRAM && c.MemInfo != nil {
 		info, err := c.MemInfo()
@@ -368,35 +322,6 @@ func (c mixedHostChecks) run(cards []string) error {
 				fix = "offline the known-bad memory pages"
 			}
 			return fmt.Errorf("refusing: HardwareCorrupted is 0 kB, so the known-bad memory pages are in use again since the boot (MIXED_REQUIRE_RAM_OFFLINE); fix: %s, then check grep HardwareCorrupted /proc/meminfo", fix)
-		}
-	}
-	for _, pci := range cards {
-		dir := filepath.Join(c.Root, "sys", "bus", "pci", "devices", pci)
-		if c.MaxCapW > 0 {
-			hwmon, capUW, err := readAMDPowerCap(dir)
-			if err != nil {
-				return fmt.Errorf("refusing: %s power cap is unreadable (%v; MIXED_POWER_CAP_W=%d); fix: check the card is present (lspci -s %s) and its driver is amdgpu", pci, err, c.MaxCapW, pci)
-			}
-			if capUW > c.MaxCapW*1000000 {
-				return fmt.Errorf("refusing: %s power cap is %s W, above MIXED_POWER_CAP_W=%d W; fix: echo %d | sudo tee %s/power1_cap", pci, watts(capUW), c.MaxCapW, c.MaxCapW*1000000, hwmon)
-			}
-		}
-		used, err := readSysfsInt(filepath.Join(dir, "mem_info_vram_used"))
-		if err != nil {
-			return fmt.Errorf("refusing: %s VRAM use is unreadable (mem_info_vram_used)", pci)
-		}
-		if mib := int(used >> 20); mib > c.BusyMiB {
-			fix := "stop what uses the card"
-			if c.QueueHold != "" {
-				fix = "touch " + c.QueueHold + " (MIXED_QUEUE_HOLD_FILE) and wait for the queue's running job to end, or " + fix
-			}
-			return fmt.Errorf("refusing: %s already has %d MiB in use by another process; fix: %s; check with cat /sys/bus/pci/devices/%s/mem_info_vram_used", pci, mib, fix, pci)
-		}
-	}
-	if t := c.Thermal; t.temps() {
-		t.MaxCapW = 0 // checked above, with its fix
-		if _, err := mixedCheckCards(c.Root, cards, t); err != nil {
-			return fmt.Errorf("refusing: %v (MIXED_JUNCTION_STOP_C, MIXED_JUNCTION_CRIT_MARGIN_C, MIXED_MEM_STOP_C); fix: let the card cool down and check its fans", err)
 		}
 	}
 	return nil
@@ -585,7 +510,7 @@ func inheritedServerEnv(environ, serverArgs []string, own map[string]bool) []str
 }
 
 // mixedLaunchChecks are the mode's refusals once the selection is resolved:
-// the fit tool beside the server, no tensor split, and the host checks.
+// the fit tool beside the server, no tensor split, and the RAM check.
 func mixedLaunchChecks(req *launchRequest, be *backendInfo, model *placement.ModelProfile, host mixedHostChecks) error {
 	if req == nil || !req.MixedVendorVulkan {
 		return nil
@@ -596,7 +521,7 @@ func mixedLaunchChecks(req *launchRequest, be *backendInfo, model *placement.Mod
 	if err := mixedTensorSplitCheck(req, req.ExtraArgs); err != nil {
 		return err
 	}
-	return host.run(mixedSelectedAMDCards(req))
+	return host.run(amdSelectedCards(req))
 }
 
 // launchOwnEnvKeys are the variables ggrun itself sets or unsets for the
