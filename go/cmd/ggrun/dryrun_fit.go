@@ -113,6 +113,19 @@ func (d *dryRunAdmission) startBoundary(req *launchRequest, caps *detect.Capabil
 	return cacheHoldLoadModeCheck(req.cacheHold, serverArgs, func(line string) { fmt.Fprintln(os.Stderr, line) })
 }
 
+// calibrationNote says that a launch would still calibrate once this plan is
+// loaded, which only a load can do: the server it ends with can then differ.
+func calibrationNote(plan *launchPlan, records *config.Config, recovery *launchMemoryRecovery) string {
+	strategy := *plan.Strategy
+	candidates := calibrationPlan(plan.Req, records, plan.Model, plan.Backend, plan.Caps, &strategy, func(candidate *placement.Strategy) bool {
+		return recovery.isRejected(buildLaunchServerArgs(plan.Req, records, plan.Backend, plan.Caps, plan.Model, candidate))
+	})
+	if len(candidates) < 2 {
+		return ""
+	}
+	return fmt.Sprintf("[dry-run] calibration: a first launch loads this command, then measures up to %d alternative(s) and may keep a faster one; --calibrate off skips that", len(candidates)-1)
+}
+
 // planDryRun is the plan cmdDryRun shows: planLaunch and then the launch's
 // memory admission (dryRunPreflight), with its lines and its refusal. When a
 // launch would start over once from what the admission measured, so does this.
@@ -188,6 +201,9 @@ func dryRunPreflight(plan *launchPlan, replanned bool) (lines []string, refusal 
 	if formatCommand(plan.ServerArgv) != before {
 		plan.describeProcess()
 		lines = append(lines, tag+": re-planned from the memory the backend measured, as a launch does before loading; the argv shown is the re-planned one")
+	}
+	if note := calibrationNote(plan, records, recovery); note != "" {
+		lines = append(lines, note)
 	}
 	switch out := recovery.dryRun.Last; {
 	case out.ProbeUnavailable != "":

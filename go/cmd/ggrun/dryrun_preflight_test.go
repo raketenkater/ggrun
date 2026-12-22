@@ -316,3 +316,19 @@ func TestDryRunPreflightThroughPlanLaunch(t *testing.T) {
 		}
 	})
 }
+
+// A first launch measures alternatives once its server is up, which a dry run
+// cannot: it says so in one line, and is silent where a launch would not.
+func TestDryRunSaysWhenALaunchWouldCalibrate(t *testing.T) {
+	req, cfg, model, be, caps := calibrateTestSetup(60 * 1024)
+	strategy := placement.Strategy{Type: placement.MoEOffload, KVPlacement: "cpu", NCPUMoE: 40}
+	plan := &launchPlan{Req: req, Config: cfg, Caps: caps, Model: model, Backend: be, Strategy: &strategy}
+	note := calibrationNote(plan, cfg, newLaunchMemoryRecovery())
+	if !strings.Contains(note, "a first launch loads this command") || strings.Contains(note, "\n") {
+		t.Fatalf("no one-line note where a launch calibrates: %q", note)
+	}
+	req.Calibrate = calibrateOff
+	if note := calibrationNote(plan, cfg, newLaunchMemoryRecovery()); note != "" {
+		t.Fatalf("--calibrate off still announces a calibration: %q", note)
+	}
+}

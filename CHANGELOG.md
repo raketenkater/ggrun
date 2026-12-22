@@ -33,6 +33,7 @@
 - `ggrun dry-run` stops with exit 1 where a launch without a terminal would: a plan that needs disk-backed mmap is refused until `--mmap` approves it, and a plan the host-memory limit cannot contain is re-planned or refused.
 - `ggrun dry-run` applies what a launch learns before it loads: the reserve from the previous Claude Code run's out-of-memory log, and the removal of a generated flag the backend's parser rejects. It works on a private copy and saves nothing.
 - `ggrun dry-run` runs the launch's memory admission and shows the re-planned command a launch would load; it exits 1 where the launch would refuse before loading, and its own estimate refuses a plan only when no memory oracle can check it.
+- `ggrun dry-run` says in one line when a first launch would still calibrate after loading.
 - Go 1.27.5 (standard-library security fixes).
 - Load progress: a MoE model over 100 GiB gets 60 minutes without load progress instead of 30, lazily mapped lookup tables no longer count toward the bytes to read, and the backend's resident growth shows on the progress line and counts as load activity, so a load that re-reads evicted cached pages is not reported as stalled.
 - A model start now fails only after its load stops making progress (page cache of the model file, reads, scope page faults, backend output) for the size-scaled startup limit, instead of at a fixed limit; the allocation probe shows the same progress line, symlinked model paths are tracked, and `HEALTH_TIMEOUT` (seconds), when set, is a hard total limit per start.
