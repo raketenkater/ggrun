@@ -408,10 +408,10 @@ func readSysfsInt(dir, name string) (int64, bool) {
 	return v, err == nil
 }
 
-// reachableByAnotherAPI reports whether a GPU-API backend could open this
-// card: a known GPU vendor with a bound driver that is not a VM passthrough.
-// A server board's BMC display (an unknown vendor) does not count.
-func (d PCIDisplay) reachableByAnotherAPI() bool {
+// Openable reports whether a GPU-API backend could open this card: a known GPU
+// vendor with a bound driver that is not a VM passthrough. A server board's BMC
+// display (an unknown vendor) does not count.
+func (d PCIDisplay) Openable() bool {
 	known := d.Vendor == "nvidia" || d.Vendor == "amd" || d.Vendor == "intel"
 	return known && d.Driver != "" && d.Driver != "vfio-pci"
 }
@@ -446,7 +446,7 @@ func OtherVendorBesideNVIDIA(caps *Capabilities, inv []PCIDisplay) bool {
 		return false
 	}
 	for _, d := range inv {
-		if d.Vendor != "nvidia" && d.reachableByAnotherAPI() {
+		if d.Vendor != "nvidia" && d.Openable() {
 			return true
 		}
 	}

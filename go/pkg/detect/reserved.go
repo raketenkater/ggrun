@@ -84,8 +84,9 @@ type FreeGPUs struct {
 	// AMD is set when only AMD cards are left: the amdgpu cards not reserved,
 	// in PCI address order.
 	AMD []PCIDisplay
-	// NVIDIA is set when a detected NVIDIA card is reserved and others are
-	// left: their detection indexes.
+	// NVIDIA is set when a card is kept free and detected NVIDIA cards are
+	// left: their detection indexes. Also when the kept card is an AMD card: a
+	// Vulkan build without a selection opens every vendor's cards.
 	NVIDIA []int
 	// None says that a card is reserved and nothing ggrun could use is left.
 	None bool
@@ -108,7 +109,8 @@ func (f FreeGPUs) Changes() bool { return f.None || len(f.AMD) > 0 || len(f.NVID
 // An entry that names no card fails safe. With an NVIDIA card in the machine
 // that no other entry names, that card counts as the reserved one: nvidia-smi
 // may be broken, or the card may have moved. Without one the card is gone, and
-// a note says so.
+// a note says so. That takes a readable PCI inventory: without one, detected
+// GPUs that have no address could be the reserved card, which is an error.
 func ReserveGPUs(value string, caps *Capabilities, read CardReaders) (FreeGPUs, error) {
 	var free FreeGPUs
 	reserved, err := ParseReservedGPUs(value)
@@ -142,7 +144,7 @@ func ReserveGPUs(value string, caps *Capabilities, read CardReaders) (FreeGPUs, 
 		switch {
 		case d.Vendor == "nvidia" && !present[d.Address]:
 			nvidia = append(nvidia, nvidiaCard{d.Address, -1, d.Driver})
-			if d.reachableByAnotherAPI() {
+			if d.Openable() {
 				silent = append(silent, GPU{Index: len(silent), Name: d.Name, Driver: d.Driver, PCIBusID: d.Address})
 			}
 		case d.Vendor == "amd" && d.Driver == "amdgpu":
@@ -183,6 +185,9 @@ func ReserveGPUs(value string, caps *Capabilities, read CardReaders) (FreeGPUs, 
 			}
 		}
 		names := strings.Join(missing, ", ")
+		if len(inv) == 0 && slices.ContainsFunc(caps.GPUs, func(g GPU) bool { _, ok := CanonicalPCIAddress(g.PCIBusID); return !ok }) {
+			return FreeGPUs{}, fmt.Errorf("RESERVED_GPUS: %s was not found, and neither nvidia-smi nor the PCI inventory says which cards the detected GPUs are, so one of them could be it; repair the NVIDIA driver, or name the launch's cards with --gpus", names)
+		}
 		if len(suspects) > 0 {
 			free.Notes = append(free.Notes, fmt.Sprintf("RESERVED_GPUS: %s was not found among the cards nvidia-smi reports, so the NVIDIA card at %s counts as reserved and is not used", names, strings.Join(suspects, ", ")))
 		} else {
@@ -192,11 +197,9 @@ func ReserveGPUs(value string, caps *Capabilities, read CardReaders) (FreeGPUs, 
 
 	var left []int
 	var unreported []string
-	reservedDetected := false
 	for _, c := range nvidia {
 		switch {
 		case kept[c.address]:
-			reservedDetected = reservedDetected || c.index >= 0
 		case c.index >= 0:
 			left = append(left, c.index)
 		case c.driver == "nvidia":
@@ -204,7 +207,7 @@ func ReserveGPUs(value string, caps *Capabilities, read CardReaders) (FreeGPUs, 
 		}
 	}
 	if len(left) > 0 {
-		if reservedDetected {
+		if len(kept) > 0 {
 			free.NVIDIA = left
 		}
 		return free, nil

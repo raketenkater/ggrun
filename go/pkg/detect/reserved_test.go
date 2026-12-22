@@ -84,7 +84,9 @@ func TestReserveGPUs(t *testing.T) {
 		{name: "both NVIDIA cards", value: resUUID0 + "," + resUUID1, nvidia: []string{resNV0, resNV1}, inventory: []PCIDisplay{nv0, nv1, amd0},
 			uuids: two, amd: []string{resAMD0}, reserved: []string{resNV0, resNV1}},
 		{name: "only an AMD card", value: "pci:" + resAMD0, nvidia: []string{resNV0}, inventory: []PCIDisplay{nv0, amd0},
-			reserved: []string{resAMD0}},
+			left: []int{0}, reserved: []string{resAMD0}},
+		{name: "an integrated GPU of another vendor", value: "pci:0000:00:02.0", nvidia: []string{resNV0, resNV1},
+			inventory: []PCIDisplay{resCard("intel", "0000:00:02.0", "i915"), nv0, nv1, amd0}, left: []int{0, 1}, reserved: []string{"0000:00:02.0"}},
 		{name: "nothing left", value: resUUID0, nvidia: []string{resNV0}, inventory: []PCIDisplay{nv0},
 			uuids: two, none: true, reserved: []string{resNV0}},
 		{name: "an AMD card without amdgpu is not left", value: resUUID0, nvidia: []string{resNV0}, inventory: []PCIDisplay{nv0, resCard("amd", resAMD0, "vfio-pci")},
@@ -158,6 +160,36 @@ func TestReserveGPUs(t *testing.T) {
 
 // Beside keeps the indexes of AMD cards above the NVIDIA cards' when
 // nvidia-smi reports none, and View is the sizing view of the free cards.
+// A card is only gone when something says which cards are there: detected GPUs
+// without an address and without an inventory could be the reserved one.
+func TestReserveGPUsNeedsToKnowTheCards(t *testing.T) {
+	unnamed := []GPU{{Index: 0, Name: "NVIDIA Test"}} // as vulkaninfo lists it
+	amd0 := resCard("amd", resAMD0, "amdgpu")
+	for _, c := range []struct {
+		name      string
+		value     string
+		gpus      []GPU
+		inventory []PCIDisplay
+		refused   bool
+	}{
+		{"no inventory, a GPU without an address", resUUID0, unnamed, nil, true},
+		{"the same by address", "pci:" + resNV0, unnamed, nil, true},
+		{"beside a card nvidia-smi reports", resUUID0, append([]GPU{{Index: 1, PCIBusID: resNV1}}, unnamed...), nil, true},
+		{"an inventory without the card", resUUID0, unnamed, []PCIDisplay{amd0}, false},
+		{"no GPU at all", resUUID0, nil, nil, false},
+		{"nvidia-smi names the cards", resUUID0, []GPU{{Index: 0, PCIBusID: resNV0}, {Index: 1, PCIBusID: resNV1}}, nil, false},
+		{"nothing reserved", "", unnamed, nil, false},
+	} {
+		free, err := ReserveGPUs(c.value, &Capabilities{GPUs: c.gpus}, CardReaders{
+			Inventory: func() []PCIDisplay { return c.inventory },
+			UUIDs:     func() (map[string]string, error) { return map[string]string{uuidKey(resUUID0): resNV0}, nil },
+		})
+		if (err != nil) != c.refused || (c.refused && (!strings.Contains(err.Error(), "--gpus") || !strings.Contains(err.Error(), "could be it") || free.Changes())) {
+			t.Errorf("%s: %+v, %v", c.name, free, err)
+		}
+	}
+}
+
 func TestFreeGPUsViews(t *testing.T) {
 	nv0 := resCard("nvidia", resNV0, "nvidia")
 	amd0, asleep := resCard("amd", resAMD0, "amdgpu"), resCard("amd", resAMD1, "amdgpu")
