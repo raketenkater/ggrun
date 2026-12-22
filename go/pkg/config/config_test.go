@@ -587,52 +587,67 @@ func TestAMDGuardKeysDefaultOffAndLoad(t *testing.T) {
 }
 
 // A config or environment that switches the mixed NVIDIA + AMD mode on is
-// refused, naming its branch; the mode's other keys, and the switch set to
-// off, are named in one line and change nothing.
+// refused, naming its branch, and so is the old name of an AMD limit, whatever
+// its value and also beside the AMD_ key. The mode's other keys, and the
+// switch set to off, are named in one line.
 func TestMixedModeKeysAreRefusedOrNamed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config")
+	t.Setenv("LLM_CONFIG", path)
 	load := func(content string) (*Config, error) {
 		t.Helper()
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		cfg := Defaults()
-		if err := loadFile(path, cfg); err != nil {
-			return nil, err
-		}
-		return cfg, applyEnvSnapshot(cfg, snapshotEnv())
+		return Load()
 	}
-	refused := func(name string, err error) {
+	refused := func(content, key, why string) {
 		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), "MIXED_VENDOR_VULKAN") || !strings.Contains(err.Error(), "branch mixed-nvidia-amd") || strings.Contains(err.Error(), "\n") {
-			t.Errorf("%s: %v", name, err)
+		_, err := load(content)
+		if err == nil || !strings.Contains(err.Error(), key+": ") || !strings.Contains(err.Error(), why) || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%q: %v", content, err)
 		}
 	}
-	for _, content := range []string{"MIXED_VENDOR_VULKAN=1\n", "LLM_MIXED_VENDOR_VULKAN=\"true\"\n"} {
-		_, err := load(content)
-		refused(content, err)
-	}
-	for _, name := range []string{"LLM_MIXED_VENDOR_VULKAN", "GGRUN_MIXED_VENDOR_VULKAN"} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv(name, "1")
-			_, err := load("")
-			refused(name, err)
+	for _, c := range []struct {
+		key, why string
+		values   []string
+	}{
+		{"MIXED_VENDOR_VULKAN", "branch mixed-nvidia-amd", []string{"1", "true"}},
+		{"MIXED_JUNCTION_STOP_C", "AMD_JUNCTION_STOP_C only", []string{"80", "0", "hot"}},
+		{"MIXED_JUNCTION_CRIT_MARGIN_C", "AMD_JUNCTION_CRIT_MARGIN_C only", []string{"10", "0"}},
+		{"MIXED_MEM_STOP_C", "AMD_MEM_STOP_C only", []string{"80", "0"}},
+		{"MIXED_POWER_CAP_W", "AMD_POWER_CAP_W only", []string{"150", "0"}},
+		{"MIXED_FAN_SERVICE", "AMD_FAN_SERVICE only", []string{"case-fans"}},
+	} {
+		t.Run(c.key, func(t *testing.T) {
+			for _, v := range c.values {
+				refused(c.key+"="+v+"\n", c.key, c.why)
+				refused("LLM_"+c.key+"=\""+v+"\"\n", c.key, c.why)
+				for _, name := range []string{"LLM_" + c.key, "GGRUN_" + c.key} {
+					t.Run(name, func(t *testing.T) {
+						t.Setenv(name, v)
+						refused("", c.key, c.why)
+					})
+				}
+			}
 		})
 	}
-	if cfg, err := load("AMD_MEM_STOP_C=80\n"); err != nil || cfg.LeftoverNote() != "" {
-		t.Fatalf("no such key: %v %q", err, cfg.LeftoverNote())
+	refused("AMD_MEM_STOP_C=70\nMIXED_MEM_STOP_C=80\n", "MIXED_MEM_STOP_C", "AMD_MEM_STOP_C only")
+	// Edit-and-save must not drop the limit from the file.
+	if _, err := LoadPersisted(); err == nil {
+		t.Error("LoadPersisted read a file with the old name of a limit")
 	}
-	t.Setenv("GGRUN_MIXED_POWER_CAP_W", "150")
-	cfg, err := load("MIXED_VENDOR_VULKAN=0\nMIXED_CARDS=01:00.0\nMIXED_MEM_STOP_C=80\nMIXED_MEM_STOP_C=81\n")
+
+	if cfg, err := load("AMD_MEM_STOP_C=80\n"); err != nil || cfg.LeftoverNote() != "" {
+		t.Fatalf("no such key: %v", err)
+	}
+	t.Setenv("GGRUN_MIXED_QUEUE_HOLD_FILE", "/var/tmp/HOLD")
+	cfg, err := load("MIXED_VENDOR_VULKAN=0\nMIXED_CARDS=01:00.0\nMIXED_CARDS=02:00.0\nMIXED_REQUIRE_RAM_OFFLINE=true\nMIXED_RAM_OFFLINE_FIX=fix\nMIXED_RAM_WAIVER_FILE=/var/tmp/waiver\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "ignored config keys: MIXED_CARDS, MIXED_MEM_STOP_C (use AMD_MEM_STOP_C), MIXED_POWER_CAP_W (use AMD_POWER_CAP_W), MIXED_VENDOR_VULKAN"
+	const want = "ignored config keys: MIXED_CARDS, MIXED_QUEUE_HOLD_FILE, MIXED_RAM_OFFLINE_FIX, MIXED_RAM_WAIVER_FILE, MIXED_REQUIRE_RAM_OFFLINE, MIXED_VENDOR_VULKAN"
 	if got := cfg.LeftoverNote(); got != want {
 		t.Errorf("note %q, want %q", got, want)
-	}
-	if cfg.AMDMemStopC != 0 || cfg.AMDPowerCapW != 0 {
-		t.Errorf("a leftover key was read: %+v", cfg)
 	}
 }
 

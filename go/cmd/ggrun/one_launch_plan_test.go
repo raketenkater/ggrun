@@ -183,8 +183,7 @@ func oneLaunchArgv(t *testing.T, host oneLaunchHost, model *placement.ModelProfi
 	if req.Host == config.Defaults().Host {
 		// The launch's own step; it probes the port, so not with a typed host.
 		in.Prepare = func(model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) error {
-			err := prepareLaunchDevices(req, cfg, oneLaunchAMDHost(cfg), model, be, caps)
-			return err
+			return prepareLaunchDevices(req, cfg, oneLaunchAMDHost(cfg), model, be, caps)
 		}
 	}
 	plan, planErr := planLaunch(req, in)

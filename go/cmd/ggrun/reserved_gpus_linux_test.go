@@ -922,8 +922,7 @@ func TestReservedGPUsDefaultNeedsTheTemperatureStop(t *testing.T) {
 				t.Fatal(err)
 			}
 			in.Prepare = func(model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) error {
-				err := prepareLaunchDevices(req, cfg, oneLaunchAMDHost(cfg), model, be, caps)
-				return err
+				return prepareLaunchDevices(req, cfg, oneLaunchAMDHost(cfg), model, be, caps)
 			}
 		}, "--port", port)
 	}

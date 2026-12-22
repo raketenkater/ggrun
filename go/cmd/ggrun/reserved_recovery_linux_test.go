@@ -79,8 +79,7 @@ func newReservedServing(t *testing.T, h *reservedHost, devices []string, change 
 		var prefix string
 		*in = launchOrderInputs(t, t.Name(), *in, req, cfg, &prefix)
 		in.Prepare = func(model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) error {
-			err := prepareLaunchDevices(req, cfg, oneLaunchAMDHost(cfg), model, be, caps)
-			return err
+			return prepareLaunchDevices(req, cfg, oneLaunchAMDHost(cfg), model, be, caps)
 		}
 	}, "--port", strconv.Itoa(port))
 	if got.err != "" {

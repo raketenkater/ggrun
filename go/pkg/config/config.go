@@ -608,11 +608,19 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 // is on the branch mixed-nvidia-amd only.
 const leftoverPrefix = "MIXED_"
 
+// renamedLimits are the MIXED_ keys that also limited launches outside the
+// mode; each is now read under its AMD_ name only.
+var renamedLimits = []string{"FAN_SERVICE", "JUNCTION_CRIT_MARGIN_C", "JUNCTION_STOP_C", "MEM_STOP_C", "POWER_CAP_W"}
+
 // leftoverKey refuses the key that switched the mode on, because a launch
-// without the mode would start something else, and notes the mode's other keys.
+// without the mode would start something else, and the old names of the AMD
+// limits, because cards would run without them. It notes the mode's other keys.
 func (c *Config) leftoverKey(key, val string) error {
 	if key == "MIXED_VENDOR_VULKAN" && parseBool(val) {
 		return errors.New("the mixed NVIDIA + AMD Vulkan mode is only on the branch mixed-nvidia-amd; remove this key to launch without it")
+	}
+	if limit, ok := strings.CutPrefix(key, leftoverPrefix); ok && slices.Contains(renamedLimits, limit) {
+		return fmt.Errorf("this limit is now read from AMD_%s only; rename the key, otherwise AMD cards run without it", limit)
 	}
 	if strings.HasPrefix(key, leftoverPrefix) && !slices.Contains(c.leftover, key) {
 		c.leftover = append(c.leftover, key)
@@ -625,13 +633,7 @@ func (c *Config) LeftoverNote() string {
 	if len(c.leftover) == 0 {
 		return ""
 	}
-	names := slices.Sorted(slices.Values(c.leftover))
-	for i, key := range names {
-		if now := "AMD_" + strings.TrimPrefix(key, leftoverPrefix); slices.Contains(DefaultKeys, now) {
-			names[i] += " (use " + now + ")"
-		}
-	}
-	return "ignored config keys: " + strings.Join(names, ", ")
+	return "ignored config keys: " + strings.Join(slices.Sorted(slices.Values(c.leftover)), ", ")
 }
 
 func parseNonNegativeInt(val string) (int, error) {

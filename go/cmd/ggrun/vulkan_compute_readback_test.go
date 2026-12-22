@@ -15,7 +15,7 @@ import (
 	"github.com/raketenkater/ggrun/pkg/placement"
 )
 
-// Compute buffers a mixed-vendor Vulkan launch measured are recorded for the
+// Compute buffers a Vulkan launch on selected cards measured are recorded for the
 // cards its log rows name and priced by the next plan, which no longer charges
 // the cold estimate. A measurement is never read across device dialects.
 
@@ -92,12 +92,12 @@ func readbackLog(t *testing.T) string {
 	return string(data)
 }
 
-// readbackGate makes the launch the gated mixed-vendor path, so the
+// readbackGate puts the launch on the gated non-CUDA path, so the
 // post-launch recorder skips the hardware-keyed CUDA system probes.
 func readbackGate(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
-		t.Skip("the mixed-vendor gate is Linux only")
+		t.Skip("the gate is Linux only")
 	}
 	t.Setenv("GGRUN_EXPERIMENTAL_AMD", "1")
 	saved := hostPCIDisplays
