@@ -28,6 +28,9 @@
 - Temperature stop on every launch that selects AMD cards (Linux): each card stops at its own critical junction and memory temperature, or lower with `AMD_JUNCTION_STOP_C`, `AMD_JUNCTION_CRIT_MARGIN_C` and `AMD_MEM_STOP_C`; a card that cannot be read or is in use is refused; `AMD_POWER_CAP_W` and `AMD_FAN_SERVICE` add checks. After a stop ggrun exits with status 4. The `MIXED_` names of these keys still work.
 - Mixed-vendor mode: placement flags (`--mixed-tensor-split`, `--mixed-expert-layers`, `--mixed-split-mode layer`, `--mixed-placement dense-fast`) whose argv the fit tool still has to admit. Opt-in and not yet proven on a live load; a watchdog killed after ggrun has exited leaves the server unwatched.
 
+- A backend that dies or hangs while serving, also beside Claude Code, is restarted with the same command, at most 3 times an hour and only after its process and memory are gone; `SERVE_HANG_TIMEOUT` (seconds, default `auto`, 0 = off) sets the hang limit.
+- A GPU that drops off the PCI bus while serving stops the server and is named; ggrun then exits with status 4.
+
 ### Changed
 
 - `ggrun dry-run` replays the saved verified config a launch of the same scope would replay.
@@ -36,6 +39,7 @@
 - `ggrun dry-run` runs the launch's memory admission and shows the re-planned command a launch would load; it exits 1 where the launch would refuse before loading, and its own estimate refuses a plan only when no memory oracle can check it.
 - `ggrun dry-run` adds to a refusal for lack of host memory that a launch waits for memory a stopped server is still returning, while a dry run checks once.
 - `ggrun dry-run` says in one line when a first launch would still calibrate after loading.
+- A backend stopped from outside (exit 0, SIGINT, SIGTERM) ends ggrun with status 0 instead of 1.
 - Go 1.27.5 (standard-library security fixes).
 - Load progress: a MoE model over 100 GiB gets 60 minutes without load progress instead of 30, lazily mapped lookup tables no longer count toward the bytes to read, and the backend's resident growth shows on the progress line and counts as load activity, so a load that re-reads evicted cached pages is not reported as stalled.
 - A model start now fails only after its load stops making progress (page cache of the model file, reads, scope page faults, backend output) for the size-scaled startup limit, instead of at a fixed limit; the allocation probe shows the same progress line, symlinked model paths are tracked, and `HEALTH_TIMEOUT` (seconds), when set, is a hard total limit per start.

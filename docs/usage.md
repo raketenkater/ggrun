@@ -366,6 +366,29 @@ stages into a directory. A launch, and its dry run, refuse when the copy plus
 1 GiB does not fit the free space; a dry run prints the decision and copies
 nothing.
 
+## When the server dies or hangs
+
+ggrun watches the backend it serves, also while Claude Code runs. When the backend
+crashes, is killed, or hangs, ggrun starts it again with the same command: at once the
+first time, then after 30 seconds, then after 5 minutes, and at most 3 times within an
+hour. The request that was running fails and can be sent again. Before each restart the
+old process must be gone and the memory of its cards must be back where it was before
+the launch; ggrun waits up to 5 minutes for that and otherwise gives up. A GPU
+out-of-memory error while serving is planned again with more reserve instead, at most
+twice.
+
+A hang means that a request is being processed and none of its token counters in the
+backend's `/slots` moves for 10 minutes, or longer with a very large batch size.
+`SERVE_HANG_TIMEOUT` in the config file sets that limit in seconds; `0` turns hang
+detection off. A server that stops answering altogether and uses no CPU for 3 minutes
+counts as hung as well. A backend without usable `/slots` counters (ik_llama.cpp) and one
+started with `--sleep-idle-seconds` get only this second check; the launch says so.
+
+ggrun does not restart the backend when you stop ggrun (Ctrl+C, `kill`, leaving Claude
+Code) or stop the backend yourself with SIGINT or SIGTERM. When a GPU has dropped off the
+PCI bus, ggrun names it, stops the server and exits with status 4 instead of loading the
+model on fewer cards. It uses the same status when the old backend cannot be killed.
+
 ## Tuning
 
 AI Tune was removed. The standard launch optimizer measures and chooses the

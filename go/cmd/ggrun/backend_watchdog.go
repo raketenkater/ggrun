@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -39,6 +40,8 @@ type backendWatch struct {
 	// onFatal, when set, runs on a fatal line before the backend is stopped,
 	// while it still holds its memory.
 	onFatal func()
+	// cancel, when closed, stops the backend and ends the step.
+	cancel <-chan struct{}
 }
 
 var defaultBackendWatch = backendWatch{
@@ -60,6 +63,9 @@ var fatalBackendMarkers = []string{
 	"ggml_abort",
 	"Segmentation fault",
 	"terminate called",
+	"ROCm error",
+	"Memory access fault by GPU",
+	"HSA_STATUS_ERROR",
 }
 
 func fatalBackendLine(log string) string {
@@ -101,13 +107,17 @@ func runWatchingBackend(b watchedBackend, healthURL string, w backendWatch, step
 	var silentSince time.Time
 	lastTicks, ticksOK := b.CPUTicks()
 	for {
+		cause, canceled := "", false
 		select {
 		case err := <-done:
 			return err
+		case <-w.cancel:
+			canceled = true
 		case <-ticker.C:
 		}
-		cause := ""
-		if !b.IsRunning() {
+		if canceled {
+			cause = "stop requested"
+		} else if !b.IsRunning() {
 			cause = "backend process exited"
 		} else if line := fatalBackendLine(b.Log()); line != "" {
 			cause = "backend reported a fatal error: " + line
@@ -174,8 +184,10 @@ func servingFatalLine(text string) string {
 // servingFatalRe anchors the fatal markers at the start of a line, after at
 // most a llama.cpp log prefix ("0.12.345.678 E ") and a "file.cu:139: " source
 // location, which is how ggml writes them. A logged request body or generated
-// text begins with something else.
-var servingFatalRe = regexp.MustCompile(`^(?:\d+\.\d+\.\d+\.\d+ [A-Z] )?(?:(?:\S+:\d+: )?(?:CUDA error|GGML_ASSERT\(|GGML_ABORT|ggml_abort|terminate called|Segmentation fault)|\S+\.(?:c|cc|cpp|cu|cuh|h|hpp):\d+: \S)`)
+// text begins with something else. The HIP runtime writes its own lines: a page
+// fault as "Memory access fault by GPU node-<n> ...", a queue error behind its
+// ":0:<file>:<line>: <time>us:" prefix.
+var servingFatalRe = regexp.MustCompile(`^(?:\d+\.\d+\.\d+\.\d+ [A-Z] )?(?:(?:\S+:\d+: )?(?:CUDA error|ROCm error|GGML_ASSERT\(|GGML_ABORT|ggml_abort|terminate called|Segmentation fault|Memory access fault by GPU|HSA_STATUS_ERROR)|\S+\.(?:c|cc|cpp|cu|cuh|h|hpp):\d+: \S|:\d+:\S+\s*:\d+\s*: .*HSA_STATUS_ERROR)`)
 
 // deviceLostRe is the line a Vulkan backend prints when the driver reports a
 // lost device (a GPU reset, for example after a job ran past the driver's time
@@ -195,28 +207,9 @@ func servingDeviceLost(text string) string {
 	return ""
 }
 
-// maxDeviceLostRestarts bounds the backend restarts after a lost device in one
-// session; a device that keeps failing needs a person, not a loop.
-const maxDeviceLostRestarts = 3
-
-// deviceLostRestartAllowed reports whether one more restart after a lost
-// device is allowed when done restarts already ran in this session.
-func deviceLostRestartAllowed(done int) bool {
-	return done < maxDeviceLostRestarts
-}
-
-// deviceLostNoReleaseMessage is printed when the stopped backend or its memory
-// did not come back in time: a reset card can keep reporting its memory as used,
-// and loading again on top of it would fail or overlap two large processes.
-func deviceLostNoReleaseMessage(device string, wait time.Duration) string {
-	return fmt.Sprintf("GPU device %s was lost, and the stopped backend's process or memory was not released within %s, so ggrun does not load the model again; exiting. Check the kernel log (dmesg) for a GPU reset.", device, wait)
-}
-
-// deviceLostNotice is the plain notice printed before such a restart.
-func deviceLostNotice(device string, restart, max int) string {
-	return fmt.Sprintf("GPU device %s was lost while serving (a GPU reset). A lost device does not come back inside the running backend, "+
-		"so ggrun restarts it with the same placement (restart %d of at most %d). The request that was running failed; the client can send it again.",
-		device, restart, max)
+// deviceLostCause opens the restart notice after a lost device.
+func deviceLostCause(device string) string {
+	return fmt.Sprintf("GPU device %s was lost while serving (a GPU reset) and does not come back inside the running backend", device)
 }
 
 // servingBackend is what the serving watch needs from a running backend.
@@ -245,11 +238,39 @@ type servingWatch struct {
 	// onDeviceLost, when set, runs when the backend reports a lost GPU device;
 	// the backend is then stopped and the watch returns as a crash.
 	onDeviceLost func(device string)
+	// monitor, when set, runs beside the watch and returns the first fault it
+	// finds; onFault gets it, the backend is stopped, and the watch returns as a
+	// crash.
+	monitor func(ctx context.Context) servingFault
+	onFault func(servingFault)
+	// onStop, when set, runs before the watch stops the backend itself: its exit
+	// status then says nothing about why it failed.
+	onStop func()
 }
 
 var defaultServingWatch = servingWatch{interval: 2 * time.Second, probeTimeout: 5 * time.Second, confirmAfter: 20 * time.Second}
 
-// waitForShutdownCrashOrWedge returns false on a shutdown signal and true when
+// watchStopWait bounds how long the watch waits for its own stop of a backend. A
+// process stuck in the driver can outlast any signal; the restart checks it.
+const watchStopWait = 30 * time.Second
+
+func (w servingWatch) stop(b servingBackend, shutdown <-chan struct{}) {
+	if w.onStop != nil {
+		w.onStop()
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.Kill()
+	}()
+	select {
+	case <-done:
+	case <-shutdown:
+	case <-time.After(watchStopWait):
+	}
+}
+
+// waitForShutdownCrashOrWedge returns false when shutdown closes and true when
 // the backend has died. Dead includes a backend that printed a fatal ggml error
 // and then hung: ggml's abort forks a backtrace helper, which can deadlock, and
 // the process then never exits. Qwen3.6-35B-A3B on the bundled ik CUDA build
@@ -257,7 +278,21 @@ var defaultServingWatch = servingWatch{interval: 2 * time.Second, probeTimeout: 
 // the function" and Claude Code waited on it indefinitely. A fatal line alone is
 // not enough; /health must also stop answering and the process tree stop using
 // CPU, so text in a logged prompt never stops a working server.
-func waitForShutdownCrashOrWedge(b servingBackend, sigCh <-chan os.Signal, healthURL string, w servingWatch) bool {
+func waitForShutdownCrashOrWedge(b servingBackend, shutdown <-chan struct{}, healthURL string, w servingWatch) bool {
+	var faults chan servingFault
+	if w.monitor != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		faults = make(chan servingFault, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			faults <- w.monitor(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+	}
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
 	client := &http.Client{Timeout: w.probeTimeout}
@@ -266,8 +301,17 @@ func waitForShutdownCrashOrWedge(b servingBackend, sigCh <-chan os.Signal, healt
 	var lastTicks uint64
 	for {
 		select {
-		case <-sigCh:
+		case <-shutdown:
 			return false
+		case fault := <-faults:
+			if !b.IsRunning() {
+				return true // it died by itself meanwhile
+			}
+			if w.onFault != nil {
+				w.onFault(fault)
+			}
+			w.stop(b, shutdown)
+			return true
 		case <-ticker.C:
 		}
 		if !b.IsRunning() {
@@ -289,7 +333,7 @@ func waitForShutdownCrashOrWedge(b servingBackend, sigCh <-chan os.Signal, healt
 			if w.onDeviceLost != nil {
 				w.onDeviceLost(device)
 			}
-			b.Kill()
+			w.stop(b, shutdown)
 			return true
 		}
 		if fatal == "" {
@@ -315,7 +359,7 @@ func waitForShutdownCrashOrWedge(b servingBackend, sigCh <-chan os.Signal, healt
 		}
 		if time.Since(fatalSince) >= w.confirmAfter {
 			fmt.Fprintf(os.Stderr, "[launch] backend failed and stopped responding: %s\n", fatal)
-			b.Kill()
+			w.stop(b, shutdown)
 			return true
 		}
 	}

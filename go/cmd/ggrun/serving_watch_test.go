@@ -3,7 +3,6 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -28,10 +27,10 @@ func answeringHealth(t *testing.T) string {
 	return srv.URL + "/health"
 }
 
-func waitServing(t *testing.T, b servingBackend, sig chan os.Signal, url string, within time.Duration) (crashed, returned bool) {
+func waitServing(t *testing.T, b servingBackend, stop chan struct{}, url string, within time.Duration) (crashed, returned bool) {
 	t.Helper()
 	done := make(chan bool, 1)
-	go func() { done <- waitForShutdownCrashOrWedge(b, sig, url, fastServingWatch) }()
+	go func() { done <- waitForShutdownCrashOrWedge(b, stop, url, fastServingWatch) }()
 	select {
 	case c := <-done:
 		return c, true
@@ -49,10 +48,10 @@ const ikCublasAbort = "CUDA error: an unsupported value or parameter was passed 
 func TestServingWatchStopsABackendHungAfterAFatalError(t *testing.T) {
 	b := newFakeBackend()
 	b.appendLog("srv  update_slots: all slots are idle\n")
-	sig := make(chan os.Signal, 1)
+	stop := make(chan struct{})
 	url := silentHealth(t)
 	go func() { time.Sleep(50 * time.Millisecond); b.appendLog(ikCublasAbort) }()
-	crashed, returned := waitServing(t, b, sig, url, 5*time.Second)
+	crashed, returned := waitServing(t, b, stop, url, 5*time.Second)
 	if !returned || !crashed {
 		t.Fatalf("hung backend after a fatal error must end serving as a crash (returned=%v crashed=%v)", returned, crashed)
 	}
@@ -72,7 +71,7 @@ func TestServingWatchSamplesAFailedBackendWhileItRuns(t *testing.T) {
 	w := fastServingWatch
 	w.onFatal = func() { mu.Lock(); calls++; runningAtSample = b.IsRunning(); mu.Unlock() }
 	done := make(chan bool, 1)
-	go func() { done <- waitForShutdownCrashOrWedge(b, make(chan os.Signal, 1), silentHealth(t), w) }()
+	go func() { done <- waitForShutdownCrashOrWedge(b, make(chan struct{}), silentHealth(t), w) }()
 	time.Sleep(50 * time.Millisecond)
 	mu.Lock()
 	if calls != 0 {
@@ -101,6 +100,10 @@ func TestServingFatalLineFormats(t *testing.T) {
 		"/src/ggml/src/ggml.c:5432: GGML_ASSERT(ne0 > 0) failed",
 		"terminate called after throwing an instance of 'std::runtime_error'",
 		"/__w/ggrun/ggrun/.ik_llama.cpp/ggml/src/ggml-cuda/mmq.cuh:112: fatal error",
+		"ROCm error: out of memory",
+		"/src/ggml/src/ggml-cuda.cu:114: ROCm error",
+		"Memory access fault by GPU node-1 (Agent handle: 0x5f00) on address 0x7f00. Reason: Page not present or supervisor privilege.",
+		":0:rocdevice.cpp            :2726: 1234567us:  Callback: Queue 0x7f00 aborting with error : HSA_STATUS_ERROR_EXCEPTION: An HSAIL operation resulted in a hardware exception.",
 	} {
 		if servingFatalLine("ok\n"+line+"\n") == "" {
 			t.Fatalf("fatal line not recognized: %q", line)
@@ -110,6 +113,8 @@ func TestServingFatalLineFormats(t *testing.T) {
 		`VERB [ log_server_request] request | request="{\"messages\":[{\"content\":\"CUDA error: out of memory\"}]}"`,
 		"The build failed with: CUDA error: out of memory",
 		"INFO [ print] the user mentions a Segmentation fault",
+		"the log says: Memory access fault by GPU node-1",
+		`srv  log_server_r: request: {"content":":0:rocdevice.cpp :2726: HSA_STATUS_ERROR"}`,
 	} {
 		if got := servingFatalLine(line + "\n"); got != "" {
 			t.Fatalf("text in a logged prompt or answer counted as fatal: %q", got)
@@ -122,8 +127,8 @@ func TestServingFatalLineFormats(t *testing.T) {
 func TestServingWatchKeepsAnAnsweringServer(t *testing.T) {
 	b := newFakeBackend()
 	b.appendLog("CUDA error: out of memory\n")
-	sig := make(chan os.Signal, 1)
-	if _, returned := waitServing(t, b, sig, answeringHealth(t), 600*time.Millisecond); returned {
+	stop := make(chan struct{})
+	if _, returned := waitServing(t, b, stop, answeringHealth(t), 600*time.Millisecond); returned {
 		t.Fatal("a server that still answers /health was treated as dead")
 	}
 	if !b.IsRunning() {
@@ -136,22 +141,22 @@ func TestServingWatchKeepsABusyServer(t *testing.T) {
 	b := newFakeBackend()
 	b.burning = true
 	b.appendLog("CUDA error: out of memory\n")
-	sig := make(chan os.Signal, 1)
-	if _, returned := waitServing(t, b, sig, silentHealth(t), 600*time.Millisecond); returned {
+	stop := make(chan struct{})
+	if _, returned := waitServing(t, b, stop, silentHealth(t), 600*time.Millisecond); returned {
 		t.Fatal("a backend still using CPU was treated as hung")
 	}
 }
 
 func TestServingWatchStillHonoursShutdownAndExit(t *testing.T) {
 	b := newFakeBackend()
-	sig := make(chan os.Signal, 1)
-	sig <- os.Interrupt
-	if crashed, returned := waitServing(t, b, sig, answeringHealth(t), 2*time.Second); !returned || crashed {
+	stop := make(chan struct{})
+	close(stop)
+	if crashed, returned := waitServing(t, b, stop, answeringHealth(t), 2*time.Second); !returned || crashed {
 		t.Fatal("a shutdown signal must end serving as a clean stop")
 	}
 	b2 := newFakeBackend()
 	_ = b2.Stop()
-	if crashed, returned := waitServing(t, b2, make(chan os.Signal, 1), answeringHealth(t), 2*time.Second); !returned || !crashed {
+	if crashed, returned := waitServing(t, b2, make(chan struct{}), answeringHealth(t), 2*time.Second); !returned || !crashed {
 		t.Fatal("an exited backend must end serving as a crash")
 	}
 }
@@ -168,7 +173,7 @@ func TestServingWatchDropsTheSampleOfASurvivedFailure(t *testing.T) {
 	w.onFatal = func() { mu.Lock(); sampled = true; mu.Unlock() }
 	w.onRecover = func() { mu.Lock(); sampled = false; mu.Unlock() }
 	done := make(chan bool, 1)
-	go func() { done <- waitForShutdownCrashOrWedge(b, make(chan os.Signal, 1), answeringHealth(t), w) }()
+	go func() { done <- waitForShutdownCrashOrWedge(b, make(chan struct{}), answeringHealth(t), w) }()
 	b.appendLog(ikCublasAbort)
 	time.Sleep(100 * time.Millisecond)
 	// The backend now exits before the watch sees another fatal line.
@@ -220,7 +225,7 @@ func TestServingWatchStopsABackendThatLostADevice(t *testing.T) {
 	w := fastServingWatch
 	w.onDeviceLost = func(device string) { mu.Lock(); lost = device; mu.Unlock() }
 	done := make(chan bool, 1)
-	go func() { done <- waitForShutdownCrashOrWedge(b, make(chan os.Signal, 1), answeringHealth(t), w) }()
+	go func() { done <- waitForShutdownCrashOrWedge(b, make(chan struct{}), answeringHealth(t), w) }()
 	time.Sleep(30 * time.Millisecond)
 	b.appendLog(vulkanDeviceLost)
 	select {
@@ -241,36 +246,8 @@ func TestServingWatchStopsABackendThatLostADevice(t *testing.T) {
 	}
 }
 
-// The restarts after a lost device are bounded: three are allowed, the fourth
-// lost device ends the session.
-func TestDeviceLostRestartsAreBounded(t *testing.T) {
-	for done := 0; done < maxDeviceLostRestarts; done++ {
-		if !deviceLostRestartAllowed(done) {
-			t.Fatalf("restart after %d earlier restart(s) refused", done)
-		}
-	}
-	if maxDeviceLostRestarts != 3 || deviceLostRestartAllowed(maxDeviceLostRestarts) || deviceLostRestartAllowed(maxDeviceLostRestarts+1) {
-		t.Fatalf("restarts must stop after %d (max %d)", 3, maxDeviceLostRestarts)
-	}
-}
-
-func TestDeviceLostNoReleaseMessageNamesTheLostDevice(t *testing.T) {
-	msg := deviceLostNoReleaseMessage("Vulkan3", time.Minute)
-	for _, want := range []string{"Vulkan3 was lost", "not released within 1m0s", "exiting", "dmesg"} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("message %q lacks %q", msg, want)
-		}
-	}
-	if strings.Contains(msg, "support expert") {
-		t.Errorf("message %q names the advisor path", msg)
-	}
-}
-
-func TestDeviceLostNoticeSaysWhatHappensNext(t *testing.T) {
-	msg := deviceLostNotice("Vulkan3", 1, maxDeviceLostRestarts)
-	for _, want := range []string{"Vulkan3", "restarts it with the same placement", "restart 1 of at most 3", "send it again"} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("notice %q lacks %q", msg, want)
-		}
+func TestDeviceLostCauseNamesTheDevice(t *testing.T) {
+	if msg := deviceLostCause("Vulkan3"); !strings.Contains(msg, "Vulkan3 was lost") {
+		t.Fatalf("cause = %q", msg)
 	}
 }

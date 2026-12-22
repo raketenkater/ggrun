@@ -1,0 +1,548 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/raketenkater/ggrun/pkg/config"
+	"github.com/raketenkater/ggrun/pkg/detect"
+	"github.com/raketenkater/ggrun/pkg/placement"
+	"github.com/raketenkater/ggrun/pkg/server"
+)
+
+// slotServer is a backend whose /health always answers and whose /slots body
+// the test drives.
+type slotServer struct {
+	mu     sync.Mutex
+	status int
+	body   string
+	silent bool // /slots never answers
+}
+
+func (s *slotServer) set(body string) {
+	s.mu.Lock()
+	s.status, s.body = http.StatusOK, body
+	s.mu.Unlock()
+}
+
+func (s *slotServer) start(t *testing.T) string {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/slots" {
+			return
+		}
+		s.mu.Lock()
+		status, body, silent := s.status, s.body, s.silent
+		s.mu.Unlock()
+		if silent {
+			<-r.Context().Done()
+			return
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func slotBody(processing bool, task, prompt, decoded int) string {
+	return fmt.Sprintf(`[{"id":0,"is_processing":%v,"id_task":%d,"n_prompt_tokens_processed":%d,"next_token":[{"has_next_token":true,"n_decoded":%d}]},{"id":1,"is_processing":false}]`,
+		processing, task, prompt, decoded)
+}
+
+func fastMonitor(baseURL string) *servingMonitor {
+	return &servingMonitor{healthURL: baseURL + "/health", slotsURL: baseURL + "/slots",
+		interval: 5 * time.Millisecond, probeTimeout: 100 * time.Millisecond,
+		hangAfter: 200 * time.Millisecond, silentAfter: 10 * time.Second, note: func(string) {}}
+}
+
+// monitorFor runs m against a live backend for at most d.
+func monitorFor(m *servingMonitor, b servingBackend, d time.Duration) servingFault {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	return m.run(ctx, b)
+}
+
+// A request whose counters stand still is a hang although /health answers and
+// the process burns CPU: a GPU wait can spin.
+func TestMonitorReportsARequestWithoutProgress(t *testing.T) {
+	s := &slotServer{}
+	s.set(slotBody(true, 7, 4096, 0))
+	b := newFakeBackend()
+	b.burning = true
+	if f := monitorFor(fastMonitor(s.start(t)), b, 5*time.Second); !strings.Contains(f.hang, "no progress") {
+		t.Fatalf("fault = %+v, want a hang", f)
+	}
+}
+
+// Prompt reading and generation each move one counter; either keeps a request
+// alive for any length of time.
+func TestMonitorKeepsASlowRequestThatMoves(t *testing.T) {
+	for name, body := range map[string]func(i int) string{
+		"prompt": func(i int) string { return slotBody(true, 7, 100*i, 0) },
+		"decode": func(i int) string { return slotBody(true, 7, 4096, i) },
+		"task":   func(i int) string { return slotBody(true, i, 0, 0) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &slotServer{}
+			s.set(body(1))
+			done := make(chan struct{})
+			defer close(done)
+			go func() {
+				for i := 2; ; i++ {
+					select {
+					case <-done:
+						return
+					case <-time.After(40 * time.Millisecond):
+						s.set(body(i))
+					}
+				}
+			}()
+			if f := monitorFor(fastMonitor(s.start(t)), newFakeBackend(), 700*time.Millisecond); f != (servingFault{}) {
+				t.Fatalf("a moving request was reported: %+v", f)
+			}
+		})
+	}
+}
+
+func TestMonitorKeepsAnIdleServer(t *testing.T) {
+	s := &slotServer{}
+	s.set(slotBody(false, 7, 4096, 90))
+	if f := monitorFor(fastMonitor(s.start(t)), newFakeBackend(), 700*time.Millisecond); f != (servingFault{}) {
+		t.Fatalf("an idle server was reported: %+v", f)
+	}
+}
+
+// A main loop stuck outside a decode answers /health but never /slots.
+func TestMonitorReportsSlotsThatStopAnswering(t *testing.T) {
+	s := &slotServer{silent: true}
+	m := fastMonitor(s.start(t))
+	m.probeTimeout = 20 * time.Millisecond
+	if f := monitorFor(m, newFakeBackend(), 5*time.Second); !strings.Contains(f.hang, "no slot progress") {
+		t.Fatalf("fault = %+v, want a hang", f)
+	}
+}
+
+// A backend without usable slot counters must never be judged by them, and the
+// user is told once.
+func TestMonitorTurnsTheHangRuleOffWithoutCounters(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+	}{
+		"missing":     {http.StatusNotFound, ""},
+		"disabled":    {http.StatusNotImplemented, `{"error":{}}`},
+		"locked":      {http.StatusUnauthorized, `{"error":{}}`},
+		"no counters": {http.StatusOK, `[{"id":0,"state":1,"id_task":3,"next_token":{"n_decoded":0}}]`},
+		"no prompt":   {http.StatusOK, `[{"id":0,"is_processing":true,"id_task":3,"next_token":{"n_decoded":0}}]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &slotServer{status: tc.status, body: tc.body}
+			var notes []string
+			m := newServingMonitor(&config.Config{}, s.start(t), nil, nil, func(n string) { notes = append(notes, n) })
+			if m.hangAfter != 0 || m.silentAfter != servingSilentAfter {
+				t.Fatalf("limits %s / %s, want the hang rule off and the silence rule on", m.hangAfter, m.silentAfter)
+			}
+			m.interval = 5 * time.Millisecond
+			if f := monitorFor(m, newFakeBackend(), 100*time.Millisecond); f != (servingFault{}) {
+				t.Fatalf("fault without counters: %+v", f)
+			}
+			if len(notes) != 1 {
+				t.Fatalf("notes = %q, want exactly one", notes)
+			}
+		})
+	}
+}
+
+func TestMonitorStaysOnAndSilentForAUsableBackend(t *testing.T) {
+	s := &slotServer{}
+	s.set(slotBody(false, 1, 10, 5))
+	m := newServingMonitor(&config.Config{}, s.start(t), []string{"-b", "2048"}, nil, func(n string) { t.Errorf("unexpected note %q", n) })
+	if m.hangAfter != 10*time.Minute {
+		t.Fatalf("hang limit %s", m.hangAfter)
+	}
+}
+
+// Asking a server that may sleep for its slots would keep it awake.
+func TestMonitorLeavesASleepingServerAlone(t *testing.T) {
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked.Add(1) }))
+	defer srv.Close()
+	m := newServingMonitor(&config.Config{}, srv.URL, []string{"--sleep-idle-seconds", "60"}, nil, func(string) {})
+	if m.hangAfter != 0 || asked.Load() != 0 {
+		t.Fatalf("limit %s after %d requests", m.hangAfter, asked.Load())
+	}
+}
+
+func TestMonitorReportsASilentIdleProcess(t *testing.T) {
+	url := strings.TrimSuffix(silentHealth(t), "/health")
+	m := fastMonitor(url)
+	m.probeTimeout, m.hangAfter, m.silentAfter = 20*time.Millisecond, 10*time.Second, 150*time.Millisecond
+	if f := monitorFor(m, newFakeBackend(), 5*time.Second); !strings.Contains(f.hang, "used no CPU") {
+		t.Fatalf("fault = %+v, want a hang", f)
+	}
+	busy := newFakeBackend()
+	busy.burning = true
+	if f := monitorFor(m, busy, 500*time.Millisecond); f != (servingFault{}) {
+		t.Fatalf("a process that uses CPU was reported: %+v", f)
+	}
+}
+
+func TestServingHangLimits(t *testing.T) {
+	for _, tc := range []struct {
+		setting       string
+		args          []string
+		hang, silence time.Duration
+	}{
+		{"", nil, 10 * time.Minute, 3 * time.Minute},
+		{"auto", []string{"-b", "2048"}, 10 * time.Minute, 3 * time.Minute},
+		{"auto", []string{"--batch-size", "8192"}, 819 * time.Second, 3 * time.Minute},
+		{"1200", []string{"-b", "8192"}, 20 * time.Minute, 3 * time.Minute},
+		{"0", []string{"-b", "8192"}, 0, 0},
+	} {
+		hang, silence := servingHangLimits(&config.Config{ServeHangTimeout: tc.setting}, tc.args)
+		if hang != tc.hang || silence != tc.silence {
+			t.Errorf("%q %v: %s / %s, want %s / %s", tc.setting, tc.args, hang, silence, tc.hang, tc.silence)
+		}
+	}
+}
+
+// The watch stops a hung backend and hands the reason on.
+func TestServingWatchStopsAHungBackend(t *testing.T) {
+	b := newFakeBackend()
+	w := fastServingWatch
+	w.monitor = func(context.Context) servingFault { return servingFault{hang: "hung"} }
+	var got servingFault
+	stopped := false
+	w.onFault = func(f servingFault) { got = f }
+	w.onStop = func() { stopped = true }
+	if !waitForShutdownCrashOrWedge(b, make(chan struct{}), answeringHealth(t), w) {
+		t.Fatal("a hang must end the watch as a crash")
+	}
+	if got.hang != "hung" || !stopped || b.IsRunning() {
+		t.Fatalf("fault=%+v stopped=%v running=%v", got, stopped, b.IsRunning())
+	}
+}
+
+func TestBackendExitClasses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		code      int
+		onPurpose bool
+	}{
+		"clean exit": {0, true}, "SIGINT": {130, true}, "SIGTERM": {143, true}, "Windows Ctrl+C": {0xC000013A, true},
+		"SIGSEGV": {139, false}, "SIGABRT": {134, false}, "SIGKILL": {137, false}, "SIGBUS": {135, false},
+		"status 1": {1, false}, "status 2": {2, false},
+	} {
+		if got := backendStoppedOnPurpose(tc.code); got != tc.onPurpose {
+			t.Errorf("%s: stopped on purpose = %v, want %v", name, got, tc.onPurpose)
+		}
+	}
+}
+
+func TestRestartBudgetIsRolling(t *testing.T) {
+	b := &restartBudget{}
+	start := time.Now()
+	for i, want := range []time.Duration{0, 30 * time.Second, 5 * time.Minute} {
+		number, delay, ok := b.take(start.Add(time.Duration(i) * 10 * time.Minute))
+		if !ok || number != i+1 || delay != want {
+			t.Fatalf("restart %d: number=%d delay=%s ok=%v, want delay %s", i+1, number, delay, ok, want)
+		}
+	}
+	if _, _, ok := b.take(start.Add(59 * time.Minute)); ok {
+		t.Fatal("a fourth restart within the hour was allowed")
+	}
+	if number, delay, ok := b.take(start.Add(61 * time.Minute)); !ok || number != 3 || delay != 5*time.Minute {
+		t.Fatalf("after the first one aged out: number=%d delay=%s ok=%v", number, delay, ok)
+	}
+}
+
+func noDelays(t *testing.T) {
+	old := servingRestartDelays
+	servingRestartDelays = [maxServingRestarts]time.Duration{}
+	t.Cleanup(func() { servingRestartDelays = old })
+}
+
+func released(<-chan struct{}) error { return nil }
+
+func TestRecoveryRetriesAFailedLoadThenGivesUp(t *testing.T) {
+	noDelays(t)
+	starts, said := 0, []string{}
+	r := backendRecovery{budget: &restartBudget{}, release: released, say: func(s string) { said = append(said, s) },
+		start: func() error { starts++; return &server.StartupFailure{Err: errors.New("exited during startup")} }}
+	err := r.run(make(chan struct{}), "the server died")
+	if starts != maxServingRestarts || err == nil || !strings.Contains(err.Error(), "gives up") || recoveryExitStatus(err) != 1 {
+		t.Fatalf("starts=%d err=%v", starts, err)
+	}
+	if len(said) != maxServingRestarts || !strings.Contains(said[0], "the server died. Restarting it with the same command (restart 1 of at most 3 an hour)") {
+		t.Fatalf("said %q", said)
+	}
+	// The budget is spent for the next death as well.
+	if err := r.run(make(chan struct{}), "the server died"); err == nil || starts != maxServingRestarts {
+		t.Fatalf("restarted over the budget: starts=%d err=%v", starts, err)
+	}
+}
+
+// A start that was refused before any process ran is refused again next time.
+func TestRecoveryEndsOnARefusedStart(t *testing.T) {
+	noDelays(t)
+	starts := 0
+	r := backendRecovery{budget: &restartBudget{}, release: released, say: func(string) {},
+		start: func() error { starts++; return errors.New("refusing to start") }}
+	if err := r.run(make(chan struct{}), "x"); err == nil || starts != 1 {
+		t.Fatalf("starts=%d err=%v", starts, err)
+	}
+}
+
+func TestStopCancelsARecovery(t *testing.T) {
+	never := func() error { t.Error("started a backend after the stop"); return nil }
+	t.Run("before", func(t *testing.T) {
+		stop := make(chan struct{})
+		close(stop)
+		r := backendRecovery{budget: &restartBudget{}, release: released, start: never, say: func(string) {}}
+		if err := r.run(stop, "x"); !errors.Is(err, errServingStopped) {
+			t.Fatal(err)
+		}
+	})
+	t.Run("during the delay", func(t *testing.T) {
+		stop := make(chan struct{})
+		r := backendRecovery{budget: &restartBudget{at: []time.Time{time.Now()}}, release: released, start: never, say: func(string) {}}
+		time.AfterFunc(50*time.Millisecond, func() { close(stop) })
+		begin := time.Now()
+		if err := r.run(stop, "x"); !errors.Is(err, errServingStopped) || time.Since(begin) > 5*time.Second {
+			t.Fatalf("err=%v after %s", err, time.Since(begin))
+		}
+	})
+	t.Run("during the load", func(t *testing.T) {
+		stop := make(chan struct{})
+		r := backendRecovery{budget: &restartBudget{}, release: released, say: func(string) {}, start: func() error {
+			close(stop)
+			return &server.StartupFailure{Err: server.ErrStartCanceled}
+		}}
+		if err := r.run(stop, "x"); !errors.Is(err, errServingStopped) {
+			t.Fatal(err)
+		}
+	})
+}
+
+// Claude Code mode: the loop restarts the backend while the client runs, and
+// the client's exit cancels a restart in progress instead of racing it.
+func TestLoopBesideClientRestartsAndStopsWithIt(t *testing.T) {
+	noDelays(t)
+	b := newFakeBackend()
+	var starts atomic.Int32
+	loading := make(chan struct{})
+	beside := superviseBesideClient(func(stop <-chan struct{}) {
+		r := backendRecovery{budget: &restartBudget{}, release: released, say: func(string) {}, start: func() error {
+			if starts.Add(1) == 1 {
+				b = newFakeBackend()
+				time.AfterFunc(30*time.Millisecond, func() { _ = b.Stop() })
+				return nil
+			}
+			close(loading)
+			<-stop // a second load, cut short by the client's exit
+			return &server.StartupFailure{Err: server.ErrStartCanceled}
+		}}
+		for waitForShutdownCrashOrWedge(b, stop, "http://127.0.0.1:0/health", fastServingWatch) {
+			if r.run(stop, "died") != nil {
+				return
+			}
+		}
+	})
+	_ = b.Stop()
+	select {
+	case <-loading:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the backend was not restarted twice beside the client")
+	}
+	done := make(chan struct{})
+	go func() { beside.stop(); beside.stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the client's exit did not end the loop")
+	}
+	if n := starts.Load(); n != 2 {
+		t.Fatalf("%d starts", n)
+	}
+}
+
+// busCard writes one card into a fake sysfs root. present=false leaves the
+// directory but answers configuration reads with all ones, like a card that
+// dropped off the bus.
+func busCard(t *testing.T, root, address string, usedMB int, present bool) {
+	t.Helper()
+	dir := filepath.Join(root, "sys/bus/pci/devices", address)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := []byte{0x02, 0x10, 0xa1, 0x66}
+	if !present {
+		id = []byte{0xff, 0xff, 0xff, 0xff}
+	}
+	for name, data := range map[string][]byte{"config": id, "mem_info_vram_used": []byte(fmt.Sprintf("%d\n", usedMB<<20))} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+const (
+	cardA = "0000:01:00.0"
+	cardB = "0000:02:00.0"
+)
+
+func fakeRelease(root string) releaseWait {
+	cards := []servingCard{{Name: "A", Address: cardA, BaselineMB: 10}, {Name: "B", Address: cardB, BaselineMB: 10}}
+	return releaseWait{cards: cards, watch: newCardWatch(root, cards, 50*time.Millisecond),
+		usedMB: func(c servingCard) (int, bool) { return cardMemoryFileMB(root, c.Address) },
+		gone:   func() bool { return true }, poll: 5 * time.Millisecond, limit: 300 * time.Millisecond, say: func(string) {}}
+}
+
+func TestReleaseWaitsForEveryCard(t *testing.T) {
+	root := t.TempDir()
+	busCard(t, root, cardA, 12, true)
+	busCard(t, root, cardB, 30000, true)
+	w := fakeRelease(root)
+	err := w.run(make(chan struct{}))
+	if err == nil || !strings.Contains(err.Error(), cardB+" (B) still holds 30000 MiB, 10 MiB before the launch") || recoveryExitStatus(err) != 1 {
+		t.Fatalf("held memory: %v", err)
+	}
+	time.AfterFunc(50*time.Millisecond, func() { busCard(t, root, cardB, 10+failedLaunchGPUReleaseToleranceMB, true) })
+	if err := w.run(make(chan struct{})); err != nil {
+		t.Fatalf("memory came back: %v", err)
+	}
+}
+
+func TestReleaseRefusesBesideALivingBackend(t *testing.T) {
+	root := t.TempDir()
+	busCard(t, root, cardA, 10, true)
+	busCard(t, root, cardB, 10, true)
+	w := fakeRelease(root)
+	w.gone = func() bool { return false }
+	err := w.run(make(chan struct{}))
+	var alive *backendAliveError
+	if !errors.As(err, &alive) || recoveryExitStatus(err) != exitNoRestart {
+		t.Fatalf("err = %v", err)
+	}
+	stop := make(chan struct{})
+	close(stop)
+	if err := w.run(stop); !errors.Is(err, errServingStopped) {
+		t.Fatalf("a stop must end the wait: %v", err)
+	}
+}
+
+func TestReleaseWaitsForHostMemory(t *testing.T) {
+	root := t.TempDir()
+	busCard(t, root, cardA, 10, true)
+	busCard(t, root, cardB, 10, true)
+	w := fakeRelease(root)
+	w.hostReady = func() bool { return false }
+	if err := w.run(make(chan struct{})); err == nil || !strings.Contains(err.Error(), "host memory") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Another program may hold memory it did not hold at launch; the plan then has
+// to fit into what is free, and only after the reading has settled.
+func TestHostMemoryBack(t *testing.T) {
+	free, fits := 50000, true
+	ready := hostMemoryBack(100000, func() int { return free }, func() bool { return fits }, 30*time.Millisecond)
+	if ready() {
+		t.Fatal("ready while memory may still be returning")
+	}
+	time.Sleep(40 * time.Millisecond)
+	free = 60000 // still rising
+	if ready() {
+		t.Fatal("ready while memory is rising")
+	}
+	time.Sleep(40 * time.Millisecond)
+	if !ready() {
+		t.Fatal("a settled reading that fits the plan was refused")
+	}
+	fits = false
+	if ready() {
+		t.Fatal("ready although the plan does not fit")
+	}
+	free = 99500
+	if !ready() {
+		t.Fatal("memory back at the baseline was refused")
+	}
+}
+
+func TestLostCardIsNamedAndNotRestarted(t *testing.T) {
+	for name, lose := range map[string]func(t *testing.T, root string){
+		"address gone": func(t *testing.T, root string) {
+			if err := os.RemoveAll(filepath.Join(root, "sys/bus/pci/devices", cardB)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"reads all ones": func(t *testing.T, root string) { busCard(t, root, cardB, 10, false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			busCard(t, root, cardA, 10, true)
+			busCard(t, root, cardB, 10, true)
+			w := fakeRelease(root)
+			m := fastMonitor("http://127.0.0.1:0")
+			m.cards = newCardWatch(root, w.cards, 50*time.Millisecond)
+			lose(t, root)
+			err := w.run(make(chan struct{}))
+			var lost *cardLostError
+			if !errors.As(err, &lost) || lost.card.Address != cardB || !strings.Contains(err.Error(), cardB) || recoveryExitStatus(err) != exitNoRestart {
+				t.Fatalf("restart check: %v", err)
+			}
+			f := monitorFor(m, newFakeBackend(), 5*time.Second)
+			if f.lost == nil || f.lost.Address != cardB {
+				t.Fatalf("while serving: %+v", f)
+			}
+		})
+	}
+}
+
+// A driver reset can make a card unreadable for a moment.
+func TestCardThatComesBackIsNotLost(t *testing.T) {
+	root := t.TempDir()
+	busCard(t, root, cardA, 10, true)
+	busCard(t, root, cardB, 10, true)
+	w := fakeRelease(root)
+	busCard(t, root, cardB, 10, false)
+	time.AfterFunc(20*time.Millisecond, func() { busCard(t, root, cardB, 10, true) })
+	if err := w.run(make(chan struct{})); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A GPU the kernel never listed under its driver's address cannot get lost.
+func TestCardWatchIgnoresCardsItNeverSaw(t *testing.T) {
+	w := newCardWatch(t.TempDir(), []servingCard{{Name: "A", Address: cardA}, {Name: "B"}}, 0)
+	for i := 0; i < 3; i++ {
+		if c := w.lost(); c != nil || w.away() {
+			t.Fatalf("lost %v", c)
+		}
+	}
+}
+
+func TestServingCardsAreTheCardsOfThePlan(t *testing.T) {
+	caps := &detect.Capabilities{GPUs: []detect.GPU{{Index: 0, Name: "A", PCIBusID: "00000000:01:00.0"}, {Index: 1, Name: "B", PCIBusID: "00000000:02:00.0"}}}
+	baseline := &detect.Capabilities{GPUs: []detect.GPU{{Index: 3, VRAMUsedMB: 300}, {Index: 5, VRAMUsedMB: 500}}}
+	physical := map[int]int{0: 3, 1: 5}
+	got := servingCards(&placement.Strategy{Type: placement.MoEOffload}, caps, physical, baseline)
+	if len(got) != 2 || got[0].Address != cardA || got[1].Index != 5 || got[1].BaselineMB != 500 {
+		t.Fatalf("cards = %+v", got)
+	}
+	if got := servingCards(&placement.Strategy{TensorSplit: []float64{0, 1}}, caps, physical, baseline); len(got) != 1 || got[0].Address != cardB {
+		t.Fatalf("a card the split leaves out is watched: %+v", got)
+	}
+	if got := servingCards(&placement.Strategy{Type: placement.CPUOnly}, caps, physical, baseline); len(got) != 0 {
+		t.Fatalf("a CPU plan watches %+v", got)
+	}
+}

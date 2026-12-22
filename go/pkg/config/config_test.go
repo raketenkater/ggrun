@@ -664,3 +664,36 @@ func TestLoadFileLineWithoutKey(t *testing.T) {
 		t.Fatalf("%v: mem %d junction %d", err, cfg.AMDMemStopC, cfg.AMDJunctionStopC)
 	}
 }
+
+func TestServeHangTimeoutDefaultsToAutoAndValidates(t *testing.T) {
+	cfg := Defaults()
+	if _, auto, err := ParseServeHangTimeout(cfg.ServeHangTimeout); err != nil || !auto {
+		t.Fatalf("default %q: auto=%v err=%v", cfg.ServeHangTimeout, auto, err)
+	}
+	path := filepath.Join(t.TempDir(), "config")
+	for _, tc := range []struct {
+		value   string
+		seconds int
+		auto    bool
+	}{{"Auto", 0, true}, {"0", 0, false}, {"900", 900, false}} {
+		if err := os.WriteFile(path, []byte("SERVE_HANG_TIMEOUT="+tc.value+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg := Defaults()
+		if err := loadFile(path, cfg); err != nil {
+			t.Fatalf("%q: %v", tc.value, err)
+		}
+		seconds, auto, err := ParseServeHangTimeout(cfg.ServeHangTimeout)
+		if err != nil || seconds != tc.seconds || auto != tc.auto {
+			t.Fatalf("%q read as %d auto=%v err=%v", tc.value, seconds, auto, err)
+		}
+	}
+	for _, bad := range []string{"-1", "10m", "never"} {
+		if err := os.WriteFile(path, []byte("SERVE_HANG_TIMEOUT="+bad+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := loadFile(path, Defaults()); err == nil {
+			t.Fatalf("%q was accepted", bad)
+		}
+	}
+}

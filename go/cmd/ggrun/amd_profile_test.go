@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -332,8 +333,12 @@ func TestAMDComputeProfileCallSites(t *testing.T) {
 	if got := strings.Join(callers["ensureAMDComputeProfile"], ","); got != "startLaunchProcess" {
 		t.Fatalf("ensureAMDComputeProfile called from %q", got)
 	}
-	if got := callers["startLaunchProcess"]; len(got) != 1 {
-		t.Fatalf("startLaunchProcess called from %v", got)
+	// The second caller restarts the admitted argv of a backend that died while
+	// serving; the write step acts once per launch, so it changes nothing there.
+	starts := callers["startLaunchProcess"]
+	sort.Strings(starts)
+	if got := strings.Join(starts, ","); got != "startLaunchWithCUDAOOMRecoveryStateMode,startServingAgain" {
+		t.Fatalf("startLaunchProcess called from %q", got)
 	}
 	if got := strings.Join(callers["planAMDComputeProfile"], ","); got != "planLaunch" {
 		t.Fatalf("planAMDComputeProfile called from %q", got)

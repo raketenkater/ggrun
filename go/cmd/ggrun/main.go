@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -868,6 +867,11 @@ type launchRequest struct {
 	// tuned-looking verified config before the pending optimizer decision has
 	// itself passed promotion and been written. Runtime-only.
 	CalibrationPending bool
+	// startCancel, when closed, ends a backend start in progress, and
+	// terminalBusy keeps start output off a terminal Claude Code draws on. The
+	// serving loop sets both for its restarts.
+	startCancel  <-chan struct{}
+	terminalBusy bool
 	// AppliedCalibration is the reusable cached decision that this launch or
 	// dry-run actually replayed. It is inspect-only: argv still comes from the
 	// re-derived winner strategy, never from deserialized flags.
@@ -4483,7 +4487,11 @@ func backendStartOptions(req *launchRequest, caps *detect.Capabilities, be *back
 			maxMB = hostCeiling
 		}
 	}
-	return server.StartOptions{EnvOverrides: envOverrides, MemoryHighMB: highMB, MemoryMaxMB: maxMB}
+	opts := server.StartOptions{EnvOverrides: envOverrides, MemoryHighMB: highMB, MemoryMaxMB: maxMB}
+	if req != nil {
+		opts.Cancel, opts.Background = req.startCancel, req.terminalBusy
+	}
+	return opts
 }
 
 // resizeScopeToMeasuredFootprint re-sizes the running backend scope's hard
@@ -4698,8 +4706,13 @@ func startLaunchProcess(req *launchRequest, cfg *config.Config, model *placement
 			_, _ = fmt.Fprintf(lf, "[ggrun] launch-identity: workload=%s backend=%s shape=%s\n",
 				requestWorkloadProfile(req, model), evidenceBackendCacheTag(be), recoveryLaunchIdentity(serverArgs))
 			_, _ = fmt.Fprintf(lf, "[ggrun] launch: %s\n", formatCommand(serverArgs))
-			fmt.Printf("[claude-code] backend logs -> %s\n", logPath)
+			if !req.terminalBusy {
+				fmt.Printf("[claude-code] backend logs -> %s\n", logPath)
+			}
 			return server.StartWithTimeoutToOptions(serverArgs, req.Port, timeout, lf, lf, startOpts)
+		}
+		if req.terminalBusy {
+			return server.StartWithTimeoutToOptions(serverArgs, req.Port, timeout, io.Discard, io.Discard, startOpts)
 		}
 	}
 	return server.StartWithTimeoutToOptions(serverArgs, req.Port, timeout, os.Stdout, os.Stderr, startOpts)
@@ -4912,7 +4925,7 @@ func launchResourcesAtBaseline(baseline *detect.Capabilities) bool {
 	}
 	currentGPU := make(map[int]int, len(baseline.GPUs))
 	for _, gpu := range baseline.GPUs {
-		currentGPU[gpu.Index] = placement.QueryVRAMUsed(gpu.Index)
+		currentGPU[gpu.Index] = gpuUsedMB(gpu)
 	}
 	return releaseReadingsAtBaseline(baseline, currentAvailableRAMMB(), currentGPU)
 }
@@ -4930,7 +4943,7 @@ func captureLaunchResourceBaseline(caps *detect.Capabilities) *detect.Capabiliti
 	baseline.GPUs = append([]detect.GPU(nil), caps.GPUs...)
 	baseline.RAM.FreeMB = currentAvailableRAMMB()
 	for i := range baseline.GPUs {
-		baseline.GPUs[i].VRAMUsedMB = placement.QueryVRAMUsed(baseline.GPUs[i].Index)
+		baseline.GPUs[i].VRAMUsedMB = gpuUsedMB(baseline.GPUs[i])
 	}
 	return &baseline
 }
@@ -6380,9 +6393,9 @@ func freeVRAMByRuntimeDevice(out string, gpus []detect.GPU) map[int]int {
 // an error that only resembles an OOM is still named exactly.
 func unrecognizedCrashMessage(logData string) string {
 	if line := runtimeFatalLine(logData); line != "" {
-		return "server exited unexpectedly (not a recognized CUDA OOM): " + line + " — see the log for details."
+		return "the server died unexpectedly: " + line
 	}
-	return "server exited unexpectedly (not a recognized CUDA OOM) — see the log for details."
+	return "the server died unexpectedly"
 }
 
 // runtimeFatalLine is the first fatal line after the load-complete marker: the
@@ -7878,52 +7891,308 @@ func cmdLaunch(args []string) {
 		fmt.Fprintln(os.Stderr, "Error starting remote gateway:", err)
 		os.Exit(1)
 	}
-	if req.ClaudeCode && !req.RemoteClaude.Headless {
-		// Smooth path: one command brings up the model AND drops the user into
-		// Claude Code wired to it. When claude exits, stop the server too.
-		//
-		// Run a health monitor alongside Claude so a mid-session backend crash
-		// is recorded immediately — otherwise Claude Code times out silently
-		// and the OOM data is lost until the user notices (audit cross-check #4).
-		// Every requested stop below calls health.stop() first, which also waits
-		// out a check in flight, so a normal stop is never recorded as a crash.
-		health := startClaudeHealthMonitor(30*time.Second, func() bool { return isServerRunning(req.Host, req.Port) }, func() {
-			// A backend wedged after its fatal line still holds its memory.
-			var failedFree map[int]int
-			if p.IsRunning() {
-				failedFree = failedBackendFreeVRAM(runtimeGrowthCaps(caps, runtimeCaps))
+	say := func(line string) { fmt.Fprintf(os.Stderr, "[launch] %s\n", line) }
+	cards := servingCards(strategy, runtimeCaps, visibleToPhysical, resourceBaseline)
+	monitor := newServingMonitor(cfg, backendBaseURL(req), serverArgs, newCardWatch("/", cards, cardLostAfter), say)
+	family := familyOf(p)
+	progressLog := &swapLog{}
+	progressLog.set(p)
+	restarts := &restartBudget{}
+	startGrowth := func() *servingGrowthRecorder {
+		return startServingGrowthRecorder(cfg.CacheDir, model, strategy, scopedProbeBackendTagForStrategy(req, model, be, strategy),
+			runtimeGrowthCaps(caps, runtimeCaps), visibleToPhysical, serverProcessPID(p))
+	}
+
+	// serve owns the entire remaining lifecycle: it blocks until stop closes, or
+	// until the backend cannot be kept alive, and returns ggrun's exit status (0
+	// for a requested stop). A backend that dies or hangs is brought back.
+	// besideClaude says Claude Code owns the terminal: ggrun outlives the backend
+	// then, and the client's exit ends the launch.
+	//
+	// A crash AFTER health check (not covered by startLaunchWithCUDAOOMRecovery,
+	// which only wraps startup) used to leave this process silently blocked with
+	// no idea its child had already exited — "Press Ctrl+C to stop" claiming to
+	// serve a model that was actually gone.
+	// Reproduced 2026-07-08/09: DeepSeek-V4 crashed with a real CUDA OOM
+	// during a long request (see maximizeMoEGPUFitByUBatch's runtime-growth
+	// comment in placement.go) well after loading clean and passing health.
+	const maxRuntimeOOMRetries = 2
+	runtimeOOMRetries := 0
+	serve := func(stop <-chan struct{}, besideClaude bool) int {
+		req.startCancel, req.terminalBusy = stop, besideClaude
+		growth := startGrowth()
+		markerPath := ""
+		if besideClaude {
+			// The next launch reads this session's log and must not count an OOM twice.
+			markerPath = claudeOOMMarkerPath(cfg, req, model, be, serverArgs)
+		}
+
+		// release waits until the process of the backend that just ended is gone
+		// and, with memory set, its memory on the cards and on the host is back.
+		release := func(stop <-chan struct{}, memory bool) error {
+			old, stopped := p, make(chan struct{})
+			go func() {
+				defer close(stopped)
+				_ = old.Stop()
+			}()
+			wait := releaseWait{watch: monitor.cards, usedMB: servingCardUsedMB, poll: time.Second, limit: servingReleaseWait, say: say,
+				gone: func() bool { return stopRequested(stopped) && !old.IsRunning() && family.gone() }}
+			if memory {
+				wait.cards = cards
+				wait.hostReady = launchHostMemoryBack(req, caps, resourceBaseline, strategy)
 			}
-			fmt.Fprintf(os.Stderr, "[launch] backend died mid-session — checking its log for an OOM to record for the next launch\n")
+			return wait.run(stop)
+		}
+		recoveryFailed := func(err error) (status int, serving bool) {
+			if errors.Is(err, errServingStopped) {
+				return 0, false
+			}
+			say(err.Error() + ".")
+			return recoveryExitStatus(err), false
+		}
+
+		// adopt makes a ready backend the serving one.
+		adopt := func(newP *server.Process, newStrategy *placement.Strategy, newArgs []string) (status int, serving bool) {
+			p, strategy, serverArgs = newP, newStrategy, newArgs
+			cards = servingCards(strategy, runtimeCaps, visibleToPhysical, resourceBaseline)
+			monitor.cards = newCardWatch("/", cards, cardLostAfter)
+			family = familyOf(p)
+			progressLog.set(p)
+			if !besideClaude {
+				printMainGraphSplits(p)
+			}
+			if p != nil && p.Cmd != nil && p.Cmd.Process != nil {
+				recordMixedServer(req, cfg.CacheDir, p.Cmd.Process.Pid, mixedBaseline)
+			}
+			if err := remoteService.activate(req, model, strategy, be, claudeAuto, serverArgs, remoteProgressLog(p)); err != nil {
+				_ = p.Stop()
+				fmt.Fprintln(os.Stderr, "Error updating remote gateway:", err)
+				return 1, false
+			}
+			say(fmt.Sprintf("Server running again on port %d (PID %d)", req.Port, serverProcessPID(p)))
+			if !besideClaude {
+				fmt.Println("[launch] Press Ctrl+C to stop")
+			}
+			growth = startGrowth()
+			return 0, true
+		}
+
+		// restart brings the backend back with the argv it served with. That argv
+		// already passed admission and verification in this session, so it is only
+		// loaded and health-checked: a canary would queue behind the client's retry.
+		restart := func(cause string) (status int, serving bool) {
+			remoteService.recovering()
+			highMB, maxMB := p.MemoryLimitsMB()
+			recovery := backendRecovery{budget: restarts, say: say,
+				release: func(stop <-chan struct{}) error { return release(stop, true) },
+				start: func() error {
+					newP, err := startServingAgain(req, cfg, model, be, caps, serverArgs)
+					if newP != nil {
+						p, family = newP, familyOf(newP)
+					}
+					return err
+				}}
+			if err := recovery.run(stop, cause); err != nil {
+				return recoveryFailed(err)
+			}
+			restoreMemoryLimits(p, highMB, maxMB)
+			noteBackendLoadedVRAM(serverProcessPID(p))
+			return adopt(p, strategy, serverArgs)
+		}
+
+		for {
+			failedFree = nil
+			watch := defaultServingWatch
+			watch.onFatal = func() { failedFree = failedBackendFreeVRAM(runtimeGrowthCaps(caps, runtimeCaps)) }
+			watch.onRecover = func() { failedFree = nil }
+			deviceLost, fault, stoppedByWatch := "", servingFault{}, false
+			watch.onDeviceLost = func(device string) { deviceLost = device }
+			watch.monitor = func(ctx context.Context) servingFault { return monitor.run(ctx, processWatch{p}) }
+			watch.onFault = func(f servingFault) { fault = f }
+			watch.onStop = func() { stoppedByWatch = true }
+			crashed := waitForShutdownCrashOrWedge(processWatch{p}, stop, backendBaseURL(req)+"/health", watch)
+			// File what this backend measured before any crash handling reads the
+			// reserve, so an abort's estimate can supersede it.
+			growth.stop()
+			if !crashed || stopRequested(stop) {
+				return 0
+			}
+
+			// relaunch starts the backend again with a changed placement and verifies
+			// it like a first launch.
+			relaunch := func(nextStrategy *placement.Strategy, nextArgs []string) (status int, serving bool) {
+				// The re-plan reads the memory that is free now; only a backend that
+				// will not die, or a missing card, rules out another start.
+				if err := release(stop, false); err != nil {
+					return recoveryFailed(err)
+				}
+				fmt.Printf("[launch] %s\n", displayCommand(nextArgs))
+				newP, newStrategy, newArgs, err := startLaunchWithCUDAOOMRecoveryState(req, cfg, model, nextStrategy, be, caps, nextArgs, relaunchAdmissionWindow(model), launchRecovery)
+				if stopRequested(stop) {
+					if newP != nil {
+						p = newP
+					}
+					return 0, false
+				}
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "[launch] relaunch failed: %v\n", err)
+					return 1, false
+				}
+				if newP.LogBuf != nil {
+					recordMeasuredLaunchProbes(req, cfg, model, newStrategy, be, runtimeCaps, newP.LogBuf.String(), baselineVRAM, serverProcessPID(newP))
+					noteBackendLoadedVRAM(serverProcessPID(newP))
+				}
+				failedFree = nil
+				relaunchWatch := verifyWatch
+				relaunchWatch.cancel = stop
+				if err := runWatchingBackend(processWatch{newP}, backendBaseURL(req)+"/health", relaunchWatch, func() error {
+					return verifyAndActivateLaunch(req, cfg, model, be, runtimeCaps, newStrategy, newArgs, claudeRouterURL, processWatch{newP})
+				}); err != nil {
+					_ = newP.Stop()
+					if stopRequested(stop) {
+						p = newP
+						return 0, false
+					}
+					fmt.Fprintf(os.Stderr, "[launch] recovered placement failed lifecycle verification: %v\n", err)
+					learned := false
+					if newP.LogBuf != nil {
+						if msg, ok, recorded := learnVerificationOOM(req, cfg, model, be, caps, runtimeCaps, newStrategy, newArgs, newP.LogBuf.String(), failedFree); ok {
+							fmt.Fprintf(os.Stderr, "[launch] %s\n", msg)
+							learned = recorded
+						}
+					}
+					if !besideClaude { // a relaunch replaces this process, and Claude Code with it
+						claudeAuto.stop()
+						relaunchAfterVerificationOOM(req, learned, newP, resourceBaseline, func() {
+							if ok {
+								libhub.Cleanup(hubDir)
+							}
+						})
+					}
+					return 1, false
+				}
+				if newP.LogBuf != nil {
+					if recordLiveCheckpointEvidence(req, cfg, model, newStrategy, be, runtimeCaps, newP.LogBuf.String()) {
+						saveVerifiedConfigForLaunch(cfg, req, model, be, runtimeCaps, newStrategy, newArgs)
+					}
+				}
+				resizeScopeToMeasuredFootprint(req, runtimeCaps, newStrategy, newP)
+				return adopt(newP, newStrategy, newArgs)
+			}
+
+			if fault.lost != nil {
+				status, _ := recoveryFailed(&cardLostError{*fault.lost})
+				return status
+			}
+			cause := fault.hang
+			if deviceLost != "" {
+				cause = deviceLostCause(deviceLost)
+			}
+			if cause != "" {
+				if status, serving := restart(cause); !serving {
+					return status
+				}
+				continue
+			}
+
 			logData := ""
 			if p.LogBuf != nil {
 				logData = p.LogBuf.String()
 			}
-			markerPath := claudeOOMMarkerPath(cfg, req, model, be, serverArgs)
-			peakMB, hostOOM, recorded, hostErr := recordRuntimeHostCgroupOOM(req, cfg, model, strategy, be, runtimeCaps, serverArgs, p, logData, markerPath)
-			if hostErr != nil {
-				fmt.Fprintf(os.Stderr, "[launch] could not record host cgroup OOM from health monitor: %v\n", hostErr)
-			} else if hostOOM {
-				if recorded {
-					fmt.Fprintf(os.Stderr, "[launch] health monitor recorded host cgroup OOM at %d MiB; revoked the profile and cached host-state evidence for the next launch\n", peakMB)
+			if peakMB, hostOOM, _, hostErr := recordRuntimeHostCgroupOOM(req, cfg, model, strategy, be, runtimeCaps, serverArgs, p, logData, markerPath); hostOOM {
+				if hostErr != nil {
+					fmt.Fprintf(os.Stderr, "[launch] server was killed by its host-memory cgroup at %d MiB, but profile invalidation failed: %v\n", peakMB, hostErr)
+				} else {
+					fmt.Fprintf(os.Stderr, "[launch] server was killed by its host-memory cgroup at %d MiB. The failed profile was revoked and prompt/checkpoint evidence was cached; the next launch will derive a fresh host plan.\n", peakMB)
 				}
-			} else if p.LogBuf != nil {
-				device, reserveMB, estimated, suspect, _, ok, recordErr := recordRuntimeOOMLog(req, cfg, model, strategy, be, caps, logData, markerPath, failedFree)
-				if recordErr != nil {
-					fmt.Fprintf(os.Stderr, "[launch] could not record backend OOM from health monitor: %v\n", recordErr)
-				} else if !ok {
-					if line := runtimeFatalLine(logData); line != "" {
-						fmt.Fprintf(os.Stderr, "[launch] backend failed (not a recognized CUDA OOM): %s — nothing recorded\n", line)
-					}
-				} else if suspect != "" {
-					fmt.Fprintf(os.Stderr, "[launch] health monitor recorded suspected CUDA OOM on device %d (%s) and a %d MiB reserve for the next launch\n", device, suspect, reserveMB)
-				} else if ok && estimated {
-					fmt.Fprintf(os.Stderr, "[launch] health monitor recorded CUDA VMM OOM on device %d and a %d MiB reserve for the next launch\n", device, reserveMB)
-				} else if ok {
-					fmt.Fprintf(os.Stderr, "[launch] health monitor recorded CUDA OOM on device %d and a %d MiB reserve for the next launch\n", device, reserveMB)
-				}
+				return 1
 			}
-		})
+			code, exited := awaitExitCode(p)
+			if exited && !stoppedByWatch && backendStoppedOnPurpose(code) {
+				say(fmt.Sprintf("the server was stopped from outside ggrun (%s), so it is not restarted", describeExit(code)))
+				return 0
+			}
+			cacheBackendTag := scopedProbeBackendTagForStrategy(req, model, be, strategy)
+			// Runtime growth is filed under the GPU set the backend actually ran on,
+			// the key its measured probes use; the full detected set never matches a
+			// --gpus launch, so its learned reserve was never read back.
+			growthCaps := runtimeGrowthCaps(caps, runtimeCaps)
+			prior := placement.RuntimeGraphGrowthByGPU(cfg.CacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, cacheBackendTag, growthCaps.GPUs, strategy.Parallel)
+			device, allocMB, estimated, suspect, ok := runtimeLogCUDAOOM(logData, growthCaps, model, prior, failedFree)
+			if !ok {
+				cause := unrecognizedCrashMessage(logData)
+				if exited && !stoppedByWatch {
+					cause += " (" + describeExit(code) + ")"
+				}
+				if status, serving := restart(cause); !serving {
+					return status
+				}
+				continue
+			}
 
+			what := fmt.Sprintf("CUDA OOM on device %d", device)
+			if suspect != "" {
+				what = fmt.Sprintf("suspected CUDA OOM on device %d (%s)", device, suspect)
+			}
+			reason := what + " after health verification"
+			if err := invalidateRuntimeOOMLaunch(req, cfg, model, be, runtimeCaps, strategy, serverArgs, reason); err != nil {
+				fmt.Fprintf(os.Stderr, "[launch] cannot invalidate runtime-failed profile: %v\n", err)
+				return 1
+			}
+			if err := recordAbortGrowth(cfg.CacheDir, model, strategy, cacheBackendTag, growthCaps.GPUs, device, allocMB, estimated, prior); err != nil {
+				fmt.Fprintf(os.Stderr, "[launch] cannot persist runtime OOM evidence: %v\n", err)
+				return 1
+			}
+			if markerPath != "" {
+				_ = os.WriteFile(markerPath, []byte(oomLogFingerprint(logData)+"\n"), 0o600)
+			}
+			if runtimeOOMRetries >= maxRuntimeOOMRetries {
+				fmt.Fprintf(os.Stderr, "[launch] server crashed (%s, %d MiB) after %d recovery attempt(s) — giving up. The failed profile and placement cache were revoked; the recorded deficit will drive the next launch.%s\n", what, allocMB, runtimeOOMRetries, cardSubsetAdvice(strategy))
+				return 1
+			}
+
+			remoteService.recovering()
+			runtimeOOMRetries++
+			if suspect != "" {
+				fmt.Fprintf(os.Stderr, "[launch] server crashed after health check: %s — reserving %d MiB, re-planning and relaunching (attempt %d/%d)...\n",
+					what, allocMB, runtimeOOMRetries, maxRuntimeOOMRetries)
+			} else if estimated {
+				fmt.Fprintf(os.Stderr, "[launch] server crashed after health check: CUDA VMM OOM on device %d omitted its allocation size — reserving %d MiB, re-planning and relaunching (attempt %d/%d)...\n",
+					device, allocMB, runtimeOOMRetries, maxRuntimeOOMRetries)
+			} else {
+				fmt.Fprintf(os.Stderr, "[launch] server crashed after health check: CUDA OOM on device %d needing %d MiB more mid-request — recorded, re-planning and relaunching (attempt %d/%d)...\n",
+					device, allocMB, runtimeOOMRetries, maxRuntimeOOMRetries)
+			}
+
+			nextStrategy, nextArgs, err := escalateSizelessRuntimeOOM(estimated, func() (*placement.Strategy, []string, error) {
+				if usesCardSubset(strategy) {
+					return replanCardSubset(req, cfg, model, be, caps, strategy, serverArgs, device, allocMB, launchRecovery)
+				}
+				return replanAfterRuntimeOOM(req, cfg, model, be, caps, serverArgs, strategy, launchRecovery)
+			}, func() error {
+				prior := placement.RuntimeGraphGrowthByGPU(cfg.CacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, cacheBackendTag, growthCaps.GPUs, strategy.Parallel)
+				allocMB = sizelessCUDAOOMReserveMB(growthCaps, model, device, prior)
+				fmt.Fprintf(os.Stderr, "[launch] that reserve left the plan unchanged, but the crash shows its headroom was too small — reserving %d MiB on device %d\n", allocMB, device)
+				return recordAbortGrowth(cfg.CacheDir, model, strategy, cacheBackendTag, growthCaps.GPUs, device, allocMB, true, prior)
+			})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "[launch] re-plan after runtime OOM failed: %v\n", err)
+				return 1
+			}
+			if status, serving := relaunch(nextStrategy, nextArgs); !serving {
+				return status
+			}
+		}
+	}
+
+	if req.ClaudeCode && !req.RemoteClaude.Headless {
+		// Smooth path: one command brings up the model AND drops the user into
+		// Claude Code wired to it. When claude exits, stop the server too.
+		//
+		// The serving loop runs beside Claude, so a backend that dies or hangs
+		// mid-session comes back while the client retries. Every requested stop
+		// below calls beside.stop() first, which also cancels a restart in
+		// progress, so a normal stop is never taken for a crash.
 		clientHost := req.Host
 		if claudeAuto != nil {
 			clientHost = "127.0.0.1"
@@ -7936,7 +8205,7 @@ func cmdLaunch(args []string) {
 		progressEnabled := !progressDisabled()
 		progressStop := func() {}
 		if progressEnabled {
-			progressStop = startClaudeProgressMonitor(clientHost, claudeClientPort, p.LogBuf, !statusLineEnabled)
+			progressStop = startClaudeProgressMonitor(clientHost, claudeClientPort, progressLog, !statusLineEnabled)
 		}
 		defer progressStop()
 		if !progressEnabled {
@@ -7949,29 +8218,33 @@ func cmdLaunch(args []string) {
 		sessionSpec, sessionErr := claudeLaunchSession(cfg, req, serverArgs, claudeClientPort)
 		if sessionErr != nil {
 			progressStop()
-			health.stop()
 			_ = p.Stop()
 			claudeAuto.stop()
 			fmt.Fprintf(os.Stderr, "Error: %v\n", sessionErr)
 			os.Exit(1)
 		}
 		sessionSpec.NoSearch = req.ClaudeSearchOff
-		if code := runClaudeCodeClient(clientHost, claudeClientPort, serverArgs, clientArgs, sessionSpec, strategy.ContextSize); code >= 0 {
+		// The loop may replace these while the client runs.
+		clientServerArgs, clientCtx := serverArgs, strategy.ContextSize
+		beside := superviseBesideClient(func(stop <-chan struct{}) {
+			if serve(stop, true) != 0 {
+				say("the server stays down; Claude Code stays open until you leave it")
+			}
+		})
+		if code := runClaudeCodeClient(clientHost, claudeClientPort, clientServerArgs, clientArgs, sessionSpec, clientCtx); code >= 0 {
 			progressStop()
-			health.stop()
+			beside.stop()
 			// Record on exit as well as on launch: the workflow run ID is
 			// assigned inside Claude Code, so only now is the resume handle
 			// complete.
 			refreshClaudeSessionRecord(cfg.CacheDir, sessionSpec, req.ModelPath, req.Backend,
 				req.Port, claudeStripResumeArgs(req.OriginalArgs), serverArgs)
-			// The terminal was handed to `claude`, so a mid-session backend
-			// crash isn't something this process can retry live — but it can
-			// still be recorded before Stop(), so the NEXT `--claude-code`
-			// launch of this exact model/context reserves the measured
-			// deficit instead of repeating the same crash blind.
+			// A backend that died in the client's last moments was not handled by
+			// the loop any more. Record it before Stop(), so the next
+			// `--claude-code` launch of this exact model/context reserves the
+			// measured deficit; the marker keeps an OOM from counting twice.
 			// The backend has exited and released its memory, so nothing
-			// corroborates a cuBLAS-form failure here; a wedged one was
-			// sampled by the health monitor.
+			// corroborates a cuBLAS-form failure here.
 			if !p.IsRunning() && p.LogBuf != nil {
 				markerPath := claudeOOMMarkerPath(cfg, req, model, be, serverArgs)
 				logData := p.LogBuf.String()
@@ -8007,9 +8280,8 @@ func cmdLaunch(args []string) {
 			os.Exit(code)
 		}
 		// `claude` isn't installed — fall back to the copy-paste recipe.
-		// The serving loop below watches the backend from here on; its Ctrl+C
-		// stop must not reach this monitor's OOM recorder.
-		health.stop()
+		// The serving loop below watches the backend from here on.
+		beside.stop()
 		printClaudeCodeRecipe(clientHost, claudeClientPort, serverArgs, strategy.ContextSize)
 	}
 
@@ -8017,196 +8289,19 @@ func cmdLaunch(args []string) {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, shutdownSignals()...)
 	server.OwnShutdownSignals()
-	growth := startServingGrowthRecorder(cfg.CacheDir, model, strategy, scopedProbeBackendTagForStrategy(req, model, be, strategy),
-		runtimeGrowthCaps(caps, runtimeCaps), visibleToPhysical, serverProcessPID(p))
-
-	// The loop below owns the entire remaining lifecycle: it blocks until
-	// either the user asks to stop, or the backend dies on its own. A crash
-	// AFTER health check (not covered by startLaunchWithCUDAOOMRecovery,
-	// which only wraps startup) used to leave this process silently blocked
-	// forever on <-sigCh with no idea its child had already exited — "Press
-	// Ctrl+C to stop" claiming to serve a model that was actually gone.
-	// Reproduced 2026-07-08/09: DeepSeek-V4 crashed with a real CUDA OOM
-	// during a long request (see maximizeMoEGPUFitByUBatch's runtime-growth
-	// comment in placement.go) well after loading clean and passing health.
-	const maxRuntimeOOMRetries = 2
-	runtimeOOMRetries := 0
-	deviceLostRestarts := 0
-	for {
-		failedFree = nil
-		watch := defaultServingWatch
-		watch.onFatal = func() { failedFree = failedBackendFreeVRAM(runtimeGrowthCaps(caps, runtimeCaps)) }
-		watch.onRecover = func() { failedFree = nil }
-		deviceLost := ""
-		watch.onDeviceLost = func(device string) { deviceLost = device }
-		crashed := waitForShutdownCrashOrWedge(processWatch{p}, sigCh, backendBaseURL(req)+"/health", watch)
-		// File what this backend measured before any crash handling reads the
-		// reserve, so an abort's estimate can supersede it.
-		growth.stop()
-		if !crashed {
-			remoteService.stopping()
-			fmt.Fprintln(os.Stderr, "\n[launch] Shutting down...")
-			break
-		}
-		exitOnAMDStop(p, claudeAuto.stop)
-
-		// relaunch starts the backend again with the given placement, verifies it
-		// and resumes serving; it exits the process when that fails.
-		relaunch := func(nextStrategy *placement.Strategy, nextArgs []string) {
-			fmt.Printf("[launch] %s\n", displayCommand(nextArgs))
-			newP, newStrategy, newArgs, err := startLaunchWithCUDAOOMRecoveryState(req, cfg, model, nextStrategy, be, caps, nextArgs, relaunchAdmissionWindow(model), launchRecovery)
-			if err != nil {
-				exitOnAMDStop(newP, claudeAuto.stop)
-				claudeAuto.stop()
-				fmt.Fprintf(os.Stderr, "[launch] relaunch failed: %v\n", err)
-				os.Exit(1)
-			}
-			if newP.LogBuf != nil {
-				recordMeasuredLaunchProbes(req, cfg, model, newStrategy, be, runtimeCaps, newP.LogBuf.String(), baselineVRAM, serverProcessPID(newP))
-				noteBackendLoadedVRAM(serverProcessPID(newP))
-			}
-			failedFree = nil
-			if err := runWatchingBackend(processWatch{newP}, backendBaseURL(req)+"/health", verifyWatch, func() error {
-				return verifyAndActivateLaunch(req, cfg, model, be, runtimeCaps, newStrategy, newArgs, claudeRouterURL, processWatch{newP})
-			}); err != nil {
-				exitOnAMDStop(newP, claudeAuto.stop)
-				_ = newP.Stop()
-				claudeAuto.stop()
-				fmt.Fprintf(os.Stderr, "[launch] recovered placement failed lifecycle verification: %v\n", err)
-				learned := false
-				if newP.LogBuf != nil {
-					if msg, ok, recorded := learnVerificationOOM(req, cfg, model, be, caps, runtimeCaps, newStrategy, newArgs, newP.LogBuf.String(), failedFree); ok {
-						fmt.Fprintf(os.Stderr, "[launch] %s\n", msg)
-						learned = recorded
-					}
-				}
-				relaunchAfterVerificationOOM(req, learned, newP, resourceBaseline, func() {
-					if ok {
-						libhub.Cleanup(hubDir)
-					}
-				})
-				os.Exit(1)
-			}
-			if newP.LogBuf != nil {
-				if recordLiveCheckpointEvidence(req, cfg, model, newStrategy, be, runtimeCaps, newP.LogBuf.String()) {
-					saveVerifiedConfigForLaunch(cfg, req, model, be, runtimeCaps, newStrategy, newArgs)
-				}
-			}
-			resizeScopeToMeasuredFootprint(req, runtimeCaps, newStrategy, newP)
-			p, strategy, serverArgs = newP, newStrategy, newArgs
-			printMainGraphSplits(p)
-			if p != nil && p.Cmd != nil && p.Cmd.Process != nil {
-				recordMixedServer(req, cfg.CacheDir, p.Cmd.Process.Pid, mixedBaseline)
-			}
-			if err := remoteService.activate(req, model, strategy, be, claudeAuto, serverArgs, remoteProgressLog(p)); err != nil {
-				_ = p.Stop()
-				claudeAuto.stop()
-				fmt.Fprintln(os.Stderr, "Error updating remote gateway:", err)
-				os.Exit(1)
-			}
-			fmt.Printf("[launch] Server running on port %d (PID %d)\n", req.Port, p.Cmd.Process.Pid)
-			fmt.Println("[launch] Press Ctrl+C to stop")
-			growth = startServingGrowthRecorder(cfg.CacheDir, model, strategy, scopedProbeBackendTagForStrategy(req, model, be, strategy),
-				runtimeGrowthCaps(caps, runtimeCaps), visibleToPhysical, serverProcessPID(p))
-		}
-
-		if deviceLost != "" {
-			if !deviceLostRestartAllowed(deviceLostRestarts) {
-				claudeAuto.stop()
-				fmt.Fprintf(os.Stderr, "[launch] GPU device %s was lost after %d backend restart(s) for a lost device — giving up. Check the kernel log (dmesg) for a GPU reset.\n", deviceLost, deviceLostRestarts)
-				os.Exit(1)
-			}
-			deviceLostRestarts++
-			remoteService.recovering()
-			fmt.Fprintf(os.Stderr, "[launch] %s\n", deviceLostNotice(deviceLost, deviceLostRestarts, maxDeviceLostRestarts))
-			// the killed backend held the whole placement: load again only once its memory is back
-			if err := stopFailedLaunchBeforeAdvisor(p, resourceBaseline, failedStartReleaseWait); err != nil {
-				claudeAuto.stop()
-				fmt.Fprintf(os.Stderr, "[launch] %s\n", deviceLostNoReleaseMessage(deviceLost, failedStartReleaseWait))
-				os.Exit(1)
-			}
-			relaunch(strategy, serverArgs)
-			continue
-		}
-
-		logData := ""
-		if p.LogBuf != nil {
-			logData = p.LogBuf.String()
-		}
-		if peakMB, hostOOM, _, hostErr := recordRuntimeHostCgroupOOM(req, cfg, model, strategy, be, runtimeCaps, serverArgs, p, logData, ""); hostOOM {
-			claudeAuto.stop()
-			if hostErr != nil {
-				fmt.Fprintf(os.Stderr, "[launch] server was killed by its host-memory cgroup at %d MiB, but profile invalidation failed: %v\n", peakMB, hostErr)
-			} else {
-				fmt.Fprintf(os.Stderr, "[launch] server was killed by its host-memory cgroup at %d MiB. The failed profile was revoked and prompt/checkpoint evidence was cached; the next launch will derive a fresh host plan.\n", peakMB)
-			}
-			os.Exit(1)
-		}
-		cacheBackendTag := scopedProbeBackendTagForStrategy(req, model, be, strategy)
-		// Runtime growth is filed under the GPU set the backend actually ran on,
-		// the key its measured probes use; the full detected set never matches a
-		// --gpus launch, so its learned reserve was never read back.
-		growthCaps := runtimeGrowthCaps(caps, runtimeCaps)
-		prior := placement.RuntimeGraphGrowthByGPU(cfg.CacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, cacheBackendTag, growthCaps.GPUs, strategy.Parallel)
-		device, allocMB, estimated, suspect, ok := runtimeLogCUDAOOM(logData, growthCaps, model, prior, failedFree)
-		if !ok {
-			claudeAuto.stop()
-			fmt.Fprintf(os.Stderr, "[launch] %s\n", unrecognizedCrashMessage(logData))
-			os.Exit(1)
-		}
-
-		what := fmt.Sprintf("CUDA OOM on device %d", device)
-		if suspect != "" {
-			what = fmt.Sprintf("suspected CUDA OOM on device %d (%s)", device, suspect)
-		}
-		reason := what + " after health verification"
-		if err := invalidateRuntimeOOMLaunch(req, cfg, model, be, runtimeCaps, strategy, serverArgs, reason); err != nil {
-			claudeAuto.stop()
-			fmt.Fprintf(os.Stderr, "[launch] cannot invalidate runtime-failed profile: %v\n", err)
-			os.Exit(1)
-		}
-		if err := recordAbortGrowth(cfg.CacheDir, model, strategy, cacheBackendTag, growthCaps.GPUs, device, allocMB, estimated, prior); err != nil {
-			claudeAuto.stop()
-			fmt.Fprintf(os.Stderr, "[launch] cannot persist runtime OOM evidence: %v\n", err)
-			os.Exit(1)
-		}
-		if runtimeOOMRetries >= maxRuntimeOOMRetries {
-			claudeAuto.stop()
-			fmt.Fprintf(os.Stderr, "[launch] server crashed (%s, %d MiB) after %d recovery attempt(s) — giving up. The failed profile and placement cache were revoked; the recorded deficit will drive the next launch.%s\n", what, allocMB, runtimeOOMRetries, cardSubsetAdvice(strategy))
-			os.Exit(1)
-		}
-
-		remoteService.recovering()
-		runtimeOOMRetries++
-		if suspect != "" {
-			fmt.Fprintf(os.Stderr, "[launch] server crashed after health check: %s — reserving %d MiB, re-planning and relaunching (attempt %d/%d)...\n",
-				what, allocMB, runtimeOOMRetries, maxRuntimeOOMRetries)
-		} else if estimated {
-			fmt.Fprintf(os.Stderr, "[launch] server crashed after health check: CUDA VMM OOM on device %d omitted its allocation size — reserving %d MiB, re-planning and relaunching (attempt %d/%d)...\n",
-				device, allocMB, runtimeOOMRetries, maxRuntimeOOMRetries)
-		} else {
-			fmt.Fprintf(os.Stderr, "[launch] server crashed after health check: CUDA OOM on device %d needing %d MiB more mid-request — recorded, re-planning and relaunching (attempt %d/%d)...\n",
-				device, allocMB, runtimeOOMRetries, maxRuntimeOOMRetries)
-		}
-
-		nextStrategy, nextArgs, err := escalateSizelessRuntimeOOM(estimated, func() (*placement.Strategy, []string, error) {
-			if usesCardSubset(strategy) {
-				return replanCardSubset(req, cfg, model, be, caps, strategy, serverArgs, device, allocMB, launchRecovery)
-			}
-			return replanAfterRuntimeOOM(req, cfg, model, be, caps, serverArgs, strategy, launchRecovery)
-		}, func() error {
-			prior := placement.RuntimeGraphGrowthByGPU(cfg.CacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, cacheBackendTag, growthCaps.GPUs, strategy.Parallel)
-			allocMB = sizelessCUDAOOMReserveMB(growthCaps, model, device, prior)
-			fmt.Fprintf(os.Stderr, "[launch] that reserve left the plan unchanged, but the crash shows its headroom was too small — reserving %d MiB on device %d\n", allocMB, device)
-			return recordAbortGrowth(cfg.CacheDir, model, strategy, cacheBackendTag, growthCaps.GPUs, device, allocMB, true, prior)
-		})
-		if err != nil {
-			claudeAuto.stop()
-			fmt.Fprintf(os.Stderr, "[launch] re-plan after runtime OOM failed: %v\n", err)
-			os.Exit(1)
-		}
-		relaunch(nextStrategy, nextArgs)
+	// The first signal ends serving and cancels a restart in progress; a second
+	// one stays in the channel and forces the quit below.
+	shutdown := make(chan struct{})
+	go func() {
+		<-sigCh
+		close(shutdown)
+	}()
+	if status := serve(shutdown, false); status != 0 {
+		claudeAuto.stop()
+		os.Exit(status)
 	}
+	remoteService.stopping()
+	fmt.Fprintln(os.Stderr, "\n[launch] Shutting down...")
 
 	done := make(chan struct{})
 	go func() {
@@ -9330,22 +9425,6 @@ func claudeClientExitMessage(code int) string {
 		return ""
 	}
 	return fmt.Sprintf("[claude-code] Claude Code exited with code %d; stopping the server.", code)
-}
-
-// isServerRunning returns true if the server at host:port responds to /health
-// with 200 OK within a short timeout.
-func isServerRunning(host string, port int) bool {
-	clientHost := host
-	if clientHost == "" || clientHost == "0.0.0.0" || clientHost == "::" {
-		clientHost = "127.0.0.1"
-	}
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get(fmt.Sprintf("http://%s:%d/health", clientHost, port))
-	if err != nil {
-		return false
-	}
-	resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
 }
 
 func cmdProbe() {
