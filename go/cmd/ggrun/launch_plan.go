@@ -97,7 +97,7 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		return nil, &planError{Code: 2, Message: fmt.Sprintf("Error loading config: %v", err), Err: err}
 	}
 	if !fromInventory {
-		if err := gpuIndexError(req.GPUsFlag, caps, in.Cards.Inventory); err != nil {
+		if err := gpuIndexError(req.GPUsFlag, cfg.ReservedGPUs, caps, in.Cards.Inventory); err != nil {
 			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
 		}
 		// The cards RESERVED_GPUS leaves when none are named.

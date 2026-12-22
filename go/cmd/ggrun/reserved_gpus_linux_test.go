@@ -433,8 +433,23 @@ func TestNumericGPUsNeedNvidiaSMI(t *testing.T) {
 	h.nvidiaSMI(t, false)
 	for _, reserved := range []string{reservedUUID, ""} {
 		t.Setenv("LLM_RESERVED_GPUS", reserved)
-		if got := h.plan(t, nil, "--gpus", "0"); !strings.Contains(got.err, "--gpus 0: the numbers are nvidia-smi's") || !strings.Contains(got.err, synthNV0) {
-			t.Errorf("RESERVED_GPUS=%q: %q, cards %v", reserved, got.err, got.cards)
+		for _, driver := range []string{"nvidia", "nouveau", ""} {
+			got := h.plan(t, func(_ *launchRequest, in *planInputs) {
+				all := in.Cards.Inventory
+				in.Cards.Inventory = func() []detect.PCIDisplay {
+					inv := slices.Clone(all())
+					for i := range inv {
+						if inv[i].Vendor == "nvidia" {
+							inv[i].Driver = driver
+						}
+					}
+					return inv
+				}
+			}, "--gpus", "0")
+			refused := strings.Contains(got.err, "--gpus 0: the numbers are nvidia-smi's") && strings.Contains(got.err, synthNV0+" ("+driverOrNone(driver)+")")
+			if want := reserved != "" || driver == "nvidia"; refused != want || (!want && got.err != "") {
+				t.Errorf("RESERVED_GPUS=%q, driver %q: %q, want a refusal %v", reserved, driver, got.err, want)
+			}
 		}
 	}
 	vulkan := vulkaninfoMI50Caps(2)
@@ -446,14 +461,13 @@ func TestNumericGPUsNeedNvidiaSMI(t *testing.T) {
 		refused bool
 	}{
 		{"an NVIDIA card nvidia-smi does not report", "0,1", vulkan, detect.PCIDisplay{Address: synthNV0, Vendor: "nvidia", Driver: "nvidia"}, true},
-		{"without a driver", "0", vulkan, detect.PCIDisplay{Address: synthNV0, Vendor: "nvidia"}, true},
 		{"passed through to a virtual machine", "0", vulkan, detect.PCIDisplay{Address: synthNV0, Vendor: "nvidia", Driver: "vfio-pci"}, false},
 		{"no NVIDIA card", "0", vulkan, detect.PCIDisplay{Address: mi50Address(0), Vendor: "amd", Driver: "amdgpu"}, false},
 		{"nvidia-smi works", "0", synthTwoNVIDIA(), detect.PCIDisplay{Address: synthNV0, Vendor: "nvidia", Driver: "nvidia"}, false},
 		{"nothing typed", "", vulkan, detect.PCIDisplay{Address: synthNV0, Vendor: "nvidia", Driver: "nvidia"}, false},
 		{"an address typed", "pci:" + synthNV0, vulkan, detect.PCIDisplay{Address: synthNV0, Vendor: "nvidia", Driver: "nvidia"}, false},
 	} {
-		if err := gpuIndexError(c.gpus, c.caps, func() []detect.PCIDisplay { return []detect.PCIDisplay{c.card} }); (err != nil) != c.refused {
+		if err := gpuIndexError(c.gpus, "", c.caps, func() []detect.PCIDisplay { return []detect.PCIDisplay{c.card} }); (err != nil) != c.refused {
 			t.Errorf("%s: %v", c.name, err)
 		}
 	}

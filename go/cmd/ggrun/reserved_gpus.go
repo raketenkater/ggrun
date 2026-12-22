@@ -137,9 +137,11 @@ func defaultSelectionError(req *launchRequest, err error) error {
 // gpuIndexError refuses a numeric --gpus that could name another card than the
 // user means: the numbers are nvidia-smi's, and while it reports nothing
 // although an NVIDIA card is installed, detection lists what vulkaninfo finds,
-// where 0 can be an AMD card. A host without an NVIDIA card, or whose NVIDIA
-// card is passed through to a virtual machine, keeps its numbers.
-func gpuIndexError(gpus string, caps *detect.Capabilities, inventory func() []detect.PCIDisplay) error {
+// where 0 can be an AMD card. That is an error with RESERVED_GPUS, and on the
+// nvidia driver, whose cards nvidia-smi reports when all is well. On another
+// driver or none (nouveau) the numbers are vulkaninfo's, as on a host without
+// an NVIDIA card.
+func gpuIndexError(gpus, reserved string, caps *detect.Capabilities, inventory func() []detect.PCIDisplay) error {
 	if indices, err := parseGPUIndices(gpus); err != nil || len(indices) == 0 || caps == nil || inventory == nil {
 		return nil
 	}
@@ -149,7 +151,7 @@ func gpuIndexError(gpus string, caps *detect.Capabilities, inventory func() []de
 		}
 	}
 	for _, d := range inventory() {
-		if d.Vendor == "nvidia" && d.Driver != "vfio-pci" {
+		if d.Vendor == "nvidia" && (d.Driver == "nvidia" || strings.TrimSpace(reserved) != "") {
 			return fmt.Errorf("--gpus %s: the numbers are nvidia-smi's, and it reports no GPU although an NVIDIA card is at %s (%s), so %s could name another card; repair the NVIDIA driver, or select AMD cards with --gpus pci:<address> and GGRUN_EXPERIMENTAL_AMD=1",
 				strings.TrimSpace(gpus), d.Address, driverOrNone(d.Driver), strings.TrimSpace(gpus))
 		}
@@ -162,7 +164,11 @@ func gpuIndexError(gpus string, caps *detect.Capabilities, inventory func() []de
 // must neither use a reserved card nor size for cards a launch does not use.
 // fix is what to do instead; empty for a command that takes --gpus and --cpu.
 func reservedGPUsUnsupported(command, fix string, cfg *config.Config, req *launchRequest, caps *detect.Capabilities, read detect.CardReaders) error {
-	if err := gpuIndexError(req.GPUsFlag, caps, read.Inventory); err != nil {
+	reserved := ""
+	if cfg != nil {
+		reserved = cfg.ReservedGPUs
+	}
+	if err := gpuIndexError(req.GPUsFlag, reserved, caps, read.Inventory); err != nil {
 		return err
 	}
 	free, err := freeGPUs(cfg, req.GPUsFlag, req.CPUMode, caps, read)

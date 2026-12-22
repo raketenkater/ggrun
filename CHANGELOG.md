@@ -35,7 +35,7 @@
 
 ### Changed
 
-- A numeric `--gpus` is refused while `nvidia-smi` reports no GPU although an NVIDIA card is installed: the number could name an AMD card.
+- A numeric `--gpus` is refused while `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` driver, or is installed at all when `RESERVED_GPUS` is set: the number could name an AMD card.
 - Launches of a HIP (ROCm) build no longer set `CUDA_DEVICE_ORDER` and `CUDA_SCALE_LAUNCH_QUEUES`.
 - `ggrun dry-run` replays the saved verified config a launch of the same scope would replay.
 - `ggrun dry-run` stops with exit 1 where a launch without a terminal would: a plan that needs disk-backed mmap is refused until `--mmap` approves it, and a plan the host-memory limit cannot contain is re-planned or refused.

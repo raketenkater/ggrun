@@ -106,8 +106,9 @@ an AMD card; list its `pci:` address to leave it out.
 `ggrun daemon`, `spec-test`, `memory-probe`, `kv-probe`, `probe-reset` and
 `detect --bandwidth` do not support the reservation and say what to do instead.
 
-While `nvidia-smi` reports no GPU although an NVIDIA card is installed, a numeric
-`--gpus` is refused: the numbers are `nvidia-smi`'s, and could name an AMD card then.
+While `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` driver, or
+is installed at all when `RESERVED_GPUS` is set, a numeric `--gpus` is refused: the
+numbers are `nvidia-smi`'s, and could name an AMD card then.
 
 **Temperature stop.** A launch on selected AMD cards (`amd:`, `pci:`, the mixed-vendor
 mode) always runs with one. Each card stops at its own critical junction and memory
