@@ -258,7 +258,9 @@ func TestLaunchPlanInputsDifferOnlyWhereNamed(t *testing.T) {
 			differ = append(differ, dry.Type().Field(i).Name)
 		}
 	}
-	want := []string{"Policy", "Answers", "Model", "ResolveBackend", "Config", "Staged", "Prepare", "ContainHost", "Escalate", "ListVulkanFresh"}
+	// Detect: a launch does not wait for steady memory on cards it does not use
+	// (TestLaunchDetectionReadsItsOwnCardsLikeTheDryRun).
+	want := []string{"Policy", "Answers", "Detect", "Model", "ResolveBackend", "Config", "Staged", "Prepare", "ContainHost", "Escalate", "ListVulkanFresh"}
 	slices.Sort(differ)
 	slices.Sort(want)
 	if !slices.Equal(differ, want) {

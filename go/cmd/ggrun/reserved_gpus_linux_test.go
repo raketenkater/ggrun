@@ -786,6 +786,49 @@ func TestRecoveryIgnoresTheMemoryOfOtherCards(t *testing.T) {
 	}
 }
 
+// The launch's detection differs from the dry run's only in the reading of a
+// card it does not use, here one whose memory changes with every read.
+func TestLaunchDetectionReadsItsOwnCardsLikeTheDryRun(t *testing.T) {
+	launchOrderTestEnv(t)
+	h := newReservedHost(t, map[string]string{synthNV0: otherUUID, synthNV1: reservedUUID})
+	reads := filepath.Join(h.smi, "reads")
+	bus := func(address string) string { return "0000" + strings.ToUpper(address) }
+	h.script(t, "nvidia-smi", fmt.Sprintf(`case "$*" in
+*index,pci.bus_id,name*)
+echo '0, %[1]s, NVIDIA Test GPU 24G, 24576, 2000, 22576, 570.00, 8.6, 10501'
+echo '1, %[2]s, NVIDIA Test GPU 24G, 24576, 2000, 22576, 570.00, 8.6, 10501' ;;
+*pcie.link*) echo '3, 16, 3, 16'; echo '3, 16, 3, 16' ;;
+*pci.bus_id,memory*)
+echo x >> '%[3]s'
+n=$(wc -l < '%[3]s')
+echo "%[1]s, 1500, 23076"
+echo "%[2]s, $((2000 + 7000 * (n %% 2))), 100" ;;
+esac
+`, bus(synthNV0), bus(synthNV1), reads))
+	req := &launchRequest{GPUsFlag: "0"}
+	dry, err := dryRunPlanInputs(printPlanNote).Detect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dryReads, _ := os.ReadFile(reads)
+	_ = os.Remove(reads)
+	launch, err := launchPlanInputs(req, &config.Config{}, &placement.ModelProfile{}, "", nil).Detect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchReads, _ := os.ReadFile(reads)
+	if len(dry.GPUs) != 2 || len(launch.GPUs) != 2 || dry.GPUs[0] != launch.GPUs[0] || launch.GPUs[0].VRAMUsedMB != 1500 {
+		t.Fatalf("own card: dry run %+v, launch %+v", dry.GPUs, launch.GPUs)
+	}
+	dry.GPUs[1].VRAMUsedMB, dry.GPUs[1].VRAMReservedMB = launch.GPUs[1].VRAMUsedMB, launch.GPUs[1].VRAMReservedMB
+	if dry.GPUs[1] != launch.GPUs[1] {
+		t.Errorf("the other card differs in more than its memory in use: %+v and %+v", dry.GPUs[1], launch.GPUs[1])
+	}
+	if d, l := strings.Count(string(dryReads), "x"), strings.Count(string(launchReads), "x"); d != 4 || l != 2 {
+		t.Errorf("reads until steady: dry run %d, launch %d; want 4 and 2", d, l)
+	}
+}
+
 // The support helper's release is checked on the launch's cards, and cmdLaunch
 // hands no wait every detected card.
 func TestLaunchWaitsGetTheLaunchsCards(t *testing.T) {
