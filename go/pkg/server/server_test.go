@@ -98,6 +98,14 @@ func TestChildEnvEnablesScaledQueuesOnlyForMultiGPU(t *testing.T) {
 	if strings.Contains(strings.Join(got, "\n"), "CUDA_SCALE_LAUNCH_QUEUES=") {
 		t.Fatalf("single-GPU launch should not receive scaled queues: %v", got)
 	}
+
+	was := HIPLaunch
+	HIPLaunch = true
+	t.Cleanup(func() { HIPLaunch = was })
+	got = ChildEnv([]string{"PATH=/bin", "CUDA_DEVICE_ORDER=FASTEST_FIRST", "CUDA_SCALE_LAUNCH_QUEUES=2x"}, []string{"llama-server", "-ts", "1,1"})
+	if joined = strings.Join(got, "\n"); !strings.Contains(joined, "PATH=/bin") || strings.Contains(joined, "CUDA_") {
+		t.Fatalf("a HIP launch gets CUDA variables: %v", got)
+	}
 }
 
 func TestOverrideEnvReplacesInheritedGPUVisibility(t *testing.T) {

@@ -149,7 +149,7 @@ func renderReference(t *testing.T) string {
 	for _, k := range config.EnvKeys {
 		fmt.Fprintf(&b, "| `%s` | `%s` |\n", k, config.GGRUNAlias(k))
 	}
-	b.WriteString("\nThe `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental). Their older names still work, in the environment and in the config file; the present name wins:\n\n| Older name | Present name |\n|---|---|\n")
+	b.WriteString("\n`RESERVED_GPUS` and `AMD_LLAMA_SERVER` set the [cards and backend of a launch without `--gpus`](usage.md#amd-cards-experimental). The other `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental). Their older names still work, in the environment and in the config file; the present name wins:\n\n| Older name | Present name |\n|---|---|\n")
 	renamed := make([]string, 0, len(config.RenamedKeys))
 	for old := range config.RenamedKeys {
 		renamed = append(renamed, old)

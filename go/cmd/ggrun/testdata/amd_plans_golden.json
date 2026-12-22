@@ -15,8 +15,6 @@
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -221,8 +219,6 @@
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -425,8 +421,6 @@
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -631,8 +625,6 @@
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -836,8 +828,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -1043,8 +1033,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -1248,7 +1236,6 @@
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -1438,7 +1425,6 @@
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -1626,7 +1612,6 @@
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000"
       },
       "server_argv": [
@@ -1760,7 +1745,6 @@
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000"
       },
       "server_argv": [
@@ -1889,8 +1873,6 @@
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001"
       },
       "server_argv": [
@@ -2041,8 +2023,6 @@
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001"
       },
       "server_argv": [
@@ -2187,8 +2167,6 @@
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002"
       },
       "server_argv": [
@@ -2351,8 +2329,6 @@
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002"
       },
       "server_argv": [
@@ -2512,8 +2488,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002"
       },
       "server_argv": [
@@ -2676,8 +2650,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002"
       },
       "server_argv": [
@@ -2838,8 +2810,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -3046,8 +3016,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -3400,8 +3368,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -3600,8 +3566,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -3798,8 +3762,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002"
       },
       "server_argv": [
@@ -3965,8 +3927,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002"
       },
       "server_argv": [
@@ -4130,8 +4090,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001"
       },
       "server_argv": [
@@ -4289,8 +4247,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001"
       },
       "server_argv": [
@@ -4445,8 +4401,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -4643,8 +4597,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -4845,8 +4797,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -5047,8 +4997,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -5245,8 +5193,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -5443,8 +5389,6 @@
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -5639,8 +5583,6 @@
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -5847,8 +5789,6 @@
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-        "CUDA_SCALE_LAUNCH_QUEUES": "4x",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [
@@ -6055,7 +5995,6 @@
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
         "ROCR_VISIBLE_DEVICES": "GPU-00a0000000000000,GPU-00a0000000000001,GPU-00a0000000000002,GPU-00a0000000000003,GPU-00a0000000000004,GPU-00a0000000000005"
       },
       "server_argv": [

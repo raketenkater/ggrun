@@ -204,6 +204,13 @@ func cmdRecommend(args []string) {
 		fmt.Fprintf(os.Stderr, "Error detecting hardware: %v\n", err)
 		os.Exit(1)
 	}
+	if err = gpuIndexError(opts.gpus, cfg.ReservedGPUs, caps, detect.HostCards.Inventory); err == nil {
+		caps, err = freeGPUsView("recommend", cfg, opts.gpus, opts.cpuOnly, caps, detect.HostCards)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(2)
+	}
 	caps, err = recommendationCapabilities(caps, opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)

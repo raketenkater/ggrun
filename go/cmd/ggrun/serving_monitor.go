@@ -329,6 +329,9 @@ type servingCard struct {
 	Measured bool
 	// MemoryFile says the card's memory is read from amdgpu's sysfs file.
 	MemoryFile bool
+	// AMD says nvidia-smi does not know the card: without a memory file its use
+	// cannot be read.
+	AMD bool
 }
 
 func (c servingCard) String() string {

@@ -138,6 +138,8 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 | `LLM_CLAUDE_PENALTIES` | `GGRUN_CLAUDE_PENALTIES` |
 | `LLM_SEARCH_BACKEND` | `GGRUN_SEARCH_BACKEND` |
 | `LLM_SEARCH_SEARXNG_URL` | `GGRUN_SEARCH_SEARXNG_URL` |
+| `LLM_RESERVED_GPUS` | `GGRUN_RESERVED_GPUS` |
+| `LLM_AMD_LLAMA_SERVER` | `GGRUN_AMD_LLAMA_SERVER` |
 | `LLM_AMD_JUNCTION_STOP_C` | `GGRUN_AMD_JUNCTION_STOP_C` |
 | `LLM_AMD_JUNCTION_CRIT_MARGIN_C` | `GGRUN_AMD_JUNCTION_CRIT_MARGIN_C` |
 | `LLM_AMD_MEM_STOP_C` | `GGRUN_AMD_MEM_STOP_C` |
@@ -153,7 +155,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 | `LLM_NGRAM_STAGE_DIR` | `GGRUN_NGRAM_STAGE_DIR` |
 | `LLM_SERVE_HANG_TIMEOUT` | `GGRUN_SERVE_HANG_TIMEOUT` |
 
-The `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental). Their older names still work, in the environment and in the config file; the present name wins:
+`RESERVED_GPUS` and `AMD_LLAMA_SERVER` set the [cards and backend of a launch without `--gpus`](usage.md#amd-cards-experimental). The other `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental). Their older names still work, in the environment and in the config file; the present name wins:
 
 | Older name | Present name |
 |---|---|
@@ -177,6 +179,7 @@ The `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental
 - `GGRUN_AMD_FAN_SERVICE`
 - `GGRUN_AMD_JUNCTION_CRIT_MARGIN_C`
 - `GGRUN_AMD_JUNCTION_STOP_C`
+- `GGRUN_AMD_LLAMA_SERVER`
 - `GGRUN_AMD_MEM_STOP_C`
 - `GGRUN_AMD_POWER_CAP_W`
 - `GGRUN_APP_HOME`
@@ -231,6 +234,7 @@ The `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental
 - `GGRUN_RAM_BUDGET`
 - `GGRUN_RAM_HEADROOM`
 - `GGRUN_RAM_LIMIT_PERCENT`
+- `GGRUN_RESERVED_GPUS`
 - `GGRUN_SCOPE_MODE`
 - `GGRUN_SEARCH_BACKEND`
 - `GGRUN_SEARCH_SEARXNG_URL`
@@ -254,6 +258,7 @@ The `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental
 - `LLM_AMD_FAN_SERVICE`
 - `LLM_AMD_JUNCTION_CRIT_MARGIN_C`
 - `LLM_AMD_JUNCTION_STOP_C`
+- `LLM_AMD_LLAMA_SERVER`
 - `LLM_AMD_MEM_STOP_C`
 - `LLM_AMD_POWER_CAP_W`
 - `LLM_APP_HOME`
@@ -292,6 +297,7 @@ The `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental
 - `LLM_RAM_BUDGET`
 - `LLM_RAM_HEADROOM`
 - `LLM_RAM_LIMIT_PERCENT`
+- `LLM_RESERVED_GPUS`
 - `LLM_SCRIPT_DIR`
 - `LLM_SEARCH_BACKEND`
 - `LLM_SEARCH_SEARXNG_URL`

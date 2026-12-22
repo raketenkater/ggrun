@@ -25,6 +25,7 @@ ggrun model.gguf --gpus 0,1
 # by PCI address (or amd:<n>, the n-th amdgpu card in PCI address order, iGPUs
 # included), on a Vulkan or HIP (ROCm) build of llama-server
 GGRUN_EXPERIMENTAL_AMD=1 ggrun model.gguf --gpus pci:<address> --server-bin <llama-server>
+# or by default, with RESERVED_GPUS and AMD_LLAMA_SERVER in the config (below)
 ggrun model.gguf --ram-budget 90G
 ggrun model.gguf --vram-headroom 2G   # leave 2 GB of VRAM free for other apps
 ggrun model.gguf --ram-headroom 8G    # leave 8 GB of system RAM free for other apps
@@ -75,6 +76,49 @@ Identical cards (same model and memory) on a Vulkan build are paired with the Vu
 listing in PCI address order and checked after load; until a listing proves the order,
 each is planned with the memory use of the fullest of them, and after that with the
 fullest of those within 2 GiB of its own use, which the listing cannot tell apart.
+
+**Cards kept free, and AMD cards by default.** Two config keys decide which cards a
+launch without `--gpus` uses:
+
+| Key | Effect |
+|---|---|
+| `RESERVED_GPUS` | cards such a launch never uses, comma separated: GPU UUIDs as `nvidia-smi -L` prints them (`GPU-...`; a UUID stays with the card when it moves to another slot), or `pci:<address>` |
+| `AMD_LLAMA_SERVER` | the Vulkan or HIP (ROCm) `llama-server` for AMD cards |
+
+```ini
+RESERVED_GPUS="GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+AMD_LLAMA_SERVER="/path/to/llama-server"
+```
+
+When only AMD cards are left, plain `ggrun model.gguf` selects all of them, as if their
+`pci:` addresses had been typed, and runs `AMD_LLAMA_SERVER` unless `--server-bin` or
+`--backend` is given; `GGRUN_EXPERIMENTAL_AMD` is not needed. One line names the cards,
+the backend and the card kept free. The configured `BACKEND` and `LLAMA_SERVER` stay the
+choice for other cards. ggrun refuses the launch when `AMD_LLAMA_SERVER` is not set, is
+not an executable file or does not know the model's architecture: it never falls back to
+another build. While NVIDIA cards that are not reserved are left, the launch uses those.
+Any `--gpus`, and `--cpu`, overrides the reservation: `--gpus 0` is the first NVIDIA
+card, reserved or not. `--cpu` hides no card from a Vulkan build, which still opens all
+of them, the reserved ones included. An entry that matches no card is treated with
+caution: an NVIDIA card that no other entry names then counts as reserved, and without a
+readable PCI inventory the launch is refused when `nvidia-smi` does not answer either.
+An integrated AMD GPU counts as an AMD card; list its `pci:` address to leave it out.
+
+A Vulkan build numbers identical cards in its own order, so the cards that are left are
+found by PCI address (`vulkaninfo`, from vulkan-tools) before anything starts, in the dry
+run too. When that fails and a card kept free could pass for one of them, or when the
+build opens the cards through Vulkan beside CUDA or ROCm, ggrun refuses the launch.
+
+`ggrun recommend`, `ggrun download`, `ggrun freetoken` and the TUI use the same cards.
+`ggrun daemon`, `spec-test`, `memory-probe`, `kv-probe`, `probe-reset` and
+`detect --bandwidth` do not support the reservation and say what to do instead.
+
+Another program may load and unload on a card the launch does not use: ggrun neither
+waits for that card's memory nor refuses a start or restart because of it.
+
+While `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` driver, or
+is installed at all when `RESERVED_GPUS` is set, a numeric `--gpus` is refused: the
+numbers are `nvidia-smi`'s, and could name an AMD card then.
 
 **Temperature stop.** A launch on selected AMD cards (`amd:`, `pci:`, the mixed-vendor
 mode) always runs with one. Each card stops at its own critical junction and memory

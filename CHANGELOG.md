@@ -26,6 +26,7 @@
 - Experimental card choice for MoE models that fit in AMD card memory (`GGRUN_PLANNER=subset`, off by default): the launch uses the fewest cards that hold the model and its context, or the fastest layout saved with `ggrun layout-result add`, and says which and why.
 - Opt-in mixed-vendor Vulkan mode (`--mixed-vendor-vulkan`, `--mixed-cards`, `MIXED_VENDOR_VULKAN`): one Vulkan server over NVIDIA and AMD cards chosen by PCI address, admitted through the fit tool of the same build.
 - Temperature stop on every launch that selects AMD cards (Linux): each card stops at its own critical junction and memory temperature, or lower with `AMD_JUNCTION_STOP_C`, `AMD_JUNCTION_CRIT_MARGIN_C` and `AMD_MEM_STOP_C`; a card that cannot be read or is in use is refused; `AMD_POWER_CAP_W` and `AMD_FAN_SERVICE` add checks. After a stop ggrun exits with status 4. The `MIXED_` names of these keys still work.
+- `RESERVED_GPUS` (GPU UUIDs or `pci:<address>`) keeps cards free of launches without `--gpus`; when only AMD cards are left, plain `ggrun <model>` runs on them with the `llama-server` that `AMD_LLAMA_SERVER` names (Linux).
 - Mixed-vendor mode: placement flags (`--mixed-tensor-split`, `--mixed-expert-layers`, `--mixed-split-mode layer`, `--mixed-placement dense-fast`) whose argv the fit tool still has to admit. Opt-in and not yet proven on a live load; a watchdog killed after ggrun has exited leaves the server unwatched.
 
 - A backend that dies or hangs while serving, also beside Claude Code, is restarted with the same command, at most 3 times an hour and only after its process is gone and its cards have room for it; `SERVE_HANG_TIMEOUT` (seconds, default `auto`, 0 = off) sets the hang limit.
@@ -34,6 +35,9 @@
 
 ### Changed
 
+- A numeric `--gpus` is refused while `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` driver, or is installed at all when `RESERVED_GPUS` is set: the number could name an AMD card.
+- A launch on selected cards (`--gpus`, `RESERVED_GPUS`, `--cpu`) no longer waits for or fails on memory in use on the other cards.
+- Launches on selected AMD cards with a HIP (ROCm) build no longer set `CUDA_DEVICE_ORDER` and `CUDA_SCALE_LAUNCH_QUEUES`.
 - `ggrun dry-run` replays the saved verified config a launch of the same scope would replay.
 - `ggrun dry-run` stops with exit 1 where a launch without a terminal would: a plan that needs disk-backed mmap is refused until `--mmap` approves it, and a plan the host-memory limit cannot contain is re-planned or refused.
 - `ggrun dry-run` applies what a launch learns before it loads: the reserve from the previous Claude Code run's out-of-memory log, and the removal of a generated flag the backend's parser rejects. It works on a private copy and saves nothing.

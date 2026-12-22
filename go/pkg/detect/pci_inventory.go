@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 // PCIDisplay is one display or compute-accelerator PCI function as the Linux
@@ -55,9 +56,19 @@ type PCIDisplay struct {
 
 // ExperimentalAMD reports the opt-in for multi-vendor behaviour
 // (GGRUN_EXPERIMENTAL_AMD=1). It is ignored outside Linux. The mixed-vendor
-// Vulkan mode (MixedVendorVulkan) implies it.
+// Vulkan mode (MixedVendorVulkan) implies it, and so does a launch that
+// RESERVED_GPUS puts on the AMD cards (EnableAMD).
 func ExperimentalAMD() bool {
-	return runtime.GOOS == "linux" && (os.Getenv("GGRUN_EXPERIMENTAL_AMD") == "1" || MixedVendorVulkan())
+	return runtime.GOOS == "linux" && (os.Getenv("GGRUN_EXPERIMENTAL_AMD") == "1" || amdEnabled.Load() || MixedVendorVulkan())
+}
+
+var amdEnabled atomic.Bool
+
+// EnableAMD turns ExperimentalAMD on for the rest of this process, without
+// writing its environment (a dry run never does). It returns the undo.
+func EnableAMD() (undo func()) {
+	was := amdEnabled.Swap(true)
+	return func() { amdEnabled.Store(was) }
 }
 
 // MixedVendorEnv is the process switch of the mixed-vendor Vulkan mode: one
@@ -77,6 +88,15 @@ func MixedVendorVulkan() bool {
 // nil otherwise: without the opt-in nothing is read.
 func HostPCIDisplays() []PCIDisplay {
 	if !ExperimentalAMD() {
+		return nil
+	}
+	return PCIInventory()
+}
+
+// PCIInventory is this host's inventory whatever ExperimentalAMD says; nil
+// outside Linux and when sysfs cannot be read.
+func PCIInventory() []PCIDisplay {
+	if runtime.GOOS != "linux" {
 		return nil
 	}
 	displays, err := ReadPCIDisplays("/")
@@ -388,10 +408,10 @@ func readSysfsInt(dir, name string) (int64, bool) {
 	return v, err == nil
 }
 
-// reachableByAnotherAPI reports whether a GPU-API backend could open this
-// card: a known GPU vendor with a bound driver that is not a VM passthrough.
-// A server board's BMC display (an unknown vendor) does not count.
-func (d PCIDisplay) reachableByAnotherAPI() bool {
+// Openable reports whether a GPU-API backend could open this card: a known GPU
+// vendor with a bound driver that is not a VM passthrough. A server board's BMC
+// display (an unknown vendor) does not count.
+func (d PCIDisplay) Openable() bool {
 	known := d.Vendor == "nvidia" || d.Vendor == "amd" || d.Vendor == "intel"
 	return known && d.Driver != "" && d.Driver != "vfio-pci"
 }
@@ -426,7 +446,7 @@ func OtherVendorBesideNVIDIA(caps *Capabilities, inv []PCIDisplay) bool {
 		return false
 	}
 	for _, d := range inv {
-		if d.Vendor != "nvidia" && d.reachableByAnotherAPI() {
+		if d.Vendor != "nvidia" && d.Openable() {
 			return true
 		}
 	}

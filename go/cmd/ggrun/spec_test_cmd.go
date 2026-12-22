@@ -126,6 +126,9 @@ func runSpecTest(args []string) error {
 	if err != nil {
 		return fmt.Errorf("detect hardware: %w", err)
 	}
+	if err := reservedGPUsUnsupported("spec-test", "", cfg, req, caps, detect.HostCards); err != nil {
+		return err
+	}
 	be := resolveLaunchBackend(req, model, caps)
 	if be == nil {
 		return fmt.Errorf("backend resolution: %s", backendUnavailableMessage(req))

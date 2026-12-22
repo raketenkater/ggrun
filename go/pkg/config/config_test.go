@@ -697,3 +697,42 @@ func TestServeHangTimeoutDefaultsToAutoAndValidates(t *testing.T) {
 		}
 	}
 }
+
+func TestReservedGPUKeysDefaultUnsetAndRoundTrip(t *testing.T) {
+	const uuid = "GPU-00000000-1111-2222-3333-444444444444"
+	path := filepath.Join(t.TempDir(), "config")
+	t.Setenv("LLM_CONFIG", path)
+	for _, key := range []string{"LLM_RESERVED_GPUS", "GGRUN_RESERVED_GPUS", "LLM_AMD_LLAMA_SERVER", "GGRUN_AMD_LLAMA_SERVER"} {
+		t.Setenv(key, "")
+	}
+	cfg := Defaults()
+	if cfg.ReservedGPUs != "" || cfg.AMDLlamaServer != "" {
+		t.Fatalf("defaults: %q %q", cfg.ReservedGPUs, cfg.AMDLlamaServer)
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || strings.Contains(string(data), "RESERVED_GPUS") || strings.Contains(string(data), "AMD_LLAMA_SERVER") {
+		t.Fatalf("unset keys were written: %v\n%s", err, data)
+	}
+	cfg.ReservedGPUs, cfg.AMDLlamaServer = uuid+",pci:0000:0a:00.0", "/opt/amd/llama-server"
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load()
+	if err != nil || loaded.ReservedGPUs != cfg.ReservedGPUs || loaded.AMDLlamaServer != cfg.AMDLlamaServer {
+		t.Fatalf("loaded %q %q, %v", loaded.ReservedGPUs, loaded.AMDLlamaServer, err)
+	}
+	if show := loaded.Show(); !strings.Contains(show, uuid) || !strings.Contains(show, "/opt/amd/llama-server") {
+		t.Fatalf("config show:\n%s", show)
+	}
+	t.Setenv("LLM_RESERVED_GPUS", "pci:0000:0b:00.0")
+	if loaded, err = Load(); err != nil || loaded.ReservedGPUs != "pci:0000:0b:00.0" {
+		t.Fatalf("environment: %q, %v", loaded.ReservedGPUs, err)
+	}
+	// A malformed value is an error: it must never read as "nothing reserved".
+	t.Setenv("LLM_RESERVED_GPUS", "0")
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "RESERVED_GPUS") {
+		t.Fatalf("malformed: %v", err)
+	}
+}

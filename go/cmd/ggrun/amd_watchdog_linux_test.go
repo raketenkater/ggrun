@@ -368,8 +368,10 @@ func TestWatchdogRefusesToArmAndStopsTheBackend(t *testing.T) {
 // resetStartHooks clears the server's start hooks for one test.
 func resetStartHooks(t *testing.T) {
 	t.Helper()
-	oldPre, oldGuard, oldLaunch := server.PreStartCheck, server.StartGuard, launchAMDGuard
-	t.Cleanup(func() { server.PreStartCheck, server.StartGuard, launchAMDGuard = oldPre, oldGuard, oldLaunch })
+	oldPre, oldGuard, oldLaunch, oldHIP := server.PreStartCheck, server.StartGuard, launchAMDGuard, server.HIPLaunch
+	t.Cleanup(func() {
+		server.PreStartCheck, server.StartGuard, launchAMDGuard, server.HIPLaunch = oldPre, oldGuard, oldLaunch, oldHIP
+	})
 	server.PreStartCheck, server.StartGuard, launchAMDGuard = nil, nil, nil
 }
 

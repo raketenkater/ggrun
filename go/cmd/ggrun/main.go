@@ -700,7 +700,16 @@ func cmdDetect(args []string) {
 	for _, note := range detect.UnusableGPUNotes(caps, detect.HostPCIDisplays()) {
 		fmt.Fprintf(os.Stderr, "[detect] %s\n", note)
 	}
+	cfg, cfgErr := config.Load() // for RESERVED_GPUS
 	if *measureBandwidth {
+		err := cfgErr
+		if err == nil {
+			err = reservedGPUsUnsupported("detect --bandwidth", "it measures every NVIDIA card: take the key out of the config for the measurement", cfg, &launchRequest{}, caps, detect.HostCards)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 		fmt.Fprintln(os.Stderr, "[detect] measuring host memcpy and pinned CUDA transfer bandwidth...")
 		profile, path, measureErr := detect.MeasureAndSaveBandwidth(caps)
 		if measureErr != nil {
@@ -712,6 +721,10 @@ func cmdDetect(args []string) {
 			os.Exit(1)
 		}
 		fmt.Fprintf(os.Stderr, "[detect] saved hardware-matched bandwidth profile: %s\n", path)
+	}
+	// The JSON stays what was detected; stderr says what a launch makes of it.
+	if cfgErr == nil {
+		_, _ = freeGPUsView("detect", cfg, "", false, caps, detect.HostCards)
 	}
 	data, err := caps.JSON()
 	if err != nil {
@@ -848,6 +861,14 @@ type launchRequest struct {
 	// vendorSelection is a --gpus amd:<n> or pci:<address> selection of AMD
 	// cards (amd_select.go); nil otherwise.
 	vendorSelection *vendorSelection
+	// reservedDefault says that RESERVED_GPUS, not a typed --gpus, selected the
+	// cards (selectDefaultGPUs), keptFree which addresses it keeps free, and
+	// amdDefaultServer that AMD_LLAMA_SERVER is the backend. vulkanVisible is
+	// the GGML_VK_VISIBLE_DEVICES value proven to show only the NVIDIA cards of
+	// such a launch (proveDefaultVulkan).
+	reservedDefault, amdDefaultServer bool
+	keptFree                          []string
+	vulkanVisible                     string
 	// amdProfile is the COMPUTE power profile plan of a Vulkan AMD selection
 	// (amd_profile.go); nil otherwise.
 	amdProfile *amdProfilePlan
@@ -2069,6 +2090,7 @@ func normalizePlacementAwareExtraArgs(req *launchRequest, args []string) []strin
 // --gpus nor --cpu was given.
 func applyGPUVisibility(req *launchRequest, backendTag string) string {
 	key, value := gpuVisibilityEnv(req, backendTag)
+	server.HIPLaunch = key == rocmVisibleDevicesKey
 	if key == "" {
 		return ""
 	}
@@ -2095,6 +2117,9 @@ func gpuVisibilityEnv(req *launchRequest, backendTag string) (key, value string)
 	if req != nil && req.vendorSelection != nil && req.vendorSelection.VisKey != "" {
 		// An AMD selection's own variable: raw Vulkan indexes or ROCr ids.
 		return req.vendorSelection.VisKey, req.vendorSelection.VisValue
+	}
+	if req != nil && req.vulkanVisible != "" && strings.EqualFold(backendTag, "vulkan") {
+		return vulkanVisibleDevicesKey, req.vulkanVisible
 	}
 	if req == nil || req.GPUsFlag == "" {
 		return "", ""
@@ -2273,8 +2298,10 @@ func runtimeGPUCapabilitiesWithUsage(caps *detect.Capabilities, req *launchReque
 	for i := range adjusted.GPUs {
 		physical := physicalGPUIndex(adjusted.GPUs[i].Index, visibleToPhysical)
 		usedFloor := adjusted.GPUs[i].VRAMUsedMB + plannedByPhysical[physical]
-		if liveUsed := liveUsedMB(physical); liveUsed > usedFloor {
-			usedFloor = liveUsed
+		if !isAMDCard(adjusted.GPUs[i]) {
+			if liveUsed := liveUsedMB(physical); liveUsed > usedFloor {
+				usedFloor = liveUsed
+			}
 		}
 		adjusted.GPUs[i].VRAMUsedMB = usedFloor
 	}
@@ -4919,6 +4946,10 @@ func stopFailedLaunchBeforeAdvisor(process *server.Process, baseline *detect.Cap
 	}
 }
 
+// isAMDCard reports a selected AMD card (vendorDeviceGPU). nvidia-smi knows
+// nothing about it, and one that hangs costs its whole timeout per question.
+func isAMDCard(gpu detect.GPU) bool { return gpu.Driver == "amdgpu" }
+
 func launchResourcesAtBaseline(baseline *detect.Capabilities) bool {
 	if baseline == nil {
 		return true
@@ -4935,8 +4966,9 @@ func launchResourcesAtBaseline(baseline *detect.Capabilities) bool {
 // against this point, not the earlier hardware discovery snapshot; otherwise a
 // legitimate worker looked like leaked VRAM, while a just-stopped main process
 // could still be occupying memory when the next preflight sampled the cards.
-func captureLaunchResourceBaseline(caps *detect.Capabilities) *detect.Capabilities {
-	if caps == nil {
+// It holds the launch's own cards only (ownCards).
+func captureLaunchResourceBaseline(req *launchRequest, caps *detect.Capabilities) *detect.Capabilities {
+	if caps = ownCards(req, caps); caps == nil {
 		return nil
 	}
 	baseline := *caps
@@ -5900,7 +5932,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 			fmt.Printf("[launch] %s\n", displayCommand(serverArgs))
 			shownArgs = current
 		}
-		resourceBaseline := captureLaunchResourceBaseline(caps)
+		resourceBaseline := captureLaunchResourceBaseline(req, caps)
 		loadStarted := time.Now()
 		limit := work.loadLimit(processTimeout)
 		p, err := startLaunchProcess(req, cfg, model, be, caps, serverArgs, limit)
@@ -6352,7 +6384,7 @@ func cublasWorkspaceOOM(errorLineLower, deviceLine string, freeMB int, sampled b
 // backtrace helper that can deadlock, and the B2 and A1 backends sat alive like
 // that, holding their memory. nil when nothing could be sampled.
 func failedBackendFreeVRAM(runtime *detect.Capabilities) map[int]int {
-	if runtime == nil || len(runtime.GPUs) == 0 {
+	if runtime == nil || len(runtime.GPUs) == 0 || onlyAMDCards(runtime) {
 		return nil
 	}
 	out, err := boundexec.Output(boundexec.ProbeTimeout, "nvidia-smi", "--query-gpu=pci.bus_id,memory.free", "--format=csv,noheader,nounits")
@@ -7554,8 +7586,8 @@ func cmdLaunch(args []string) {
 		fmt.Fprintf(os.Stderr, "[launch] port %d is still occupied after 75s; continuing, but placement may see its VRAM as used and the bind may fail\n", launchPort)
 	}
 	if releaseIsPending(cfg.CacheDir) {
-		if pre, perr := detect.Detect(); perr == nil {
-			waitForPendingRelease(cfg.CacheDir, 90*time.Second, currentReleaseReadings(pre.GPUs), time.Sleep)
+		if pre, perr := detectForLaunch(req, cfg); perr == nil {
+			waitForPendingRelease(cfg.CacheDir, 90*time.Second, currentReleaseReadings(launchGPUs(req, cfg, pre.GPUs, detect.HostCards)), time.Sleep)
 		}
 	}
 
@@ -7623,6 +7655,10 @@ func cmdLaunch(args []string) {
 	baselineVRAM := map[int]int{}
 	if runtimeCaps != nil && len(runtimeCaps.GPUs) > 0 {
 		for _, g := range runtimeCaps.GPUs {
+			if isAMDCard(g) {
+				baselineVRAM[g.Index] = 0
+				continue
+			}
 			baselineVRAM[g.Index] = placement.QueryVRAMUsed(physicalGPUIndex(g.Index, visibleToPhysical))
 		}
 	}
@@ -7630,7 +7666,7 @@ func cmdLaunch(args []string) {
 	// Companions are now resident. This is the resource floor every later
 	// promotion/calibration transition must return to before another main-model
 	// process may start.
-	resourceBaseline := captureLaunchResourceBaseline(caps)
+	resourceBaseline := captureLaunchResourceBaseline(req, caps)
 	launchRecovery := newLaunchMemoryRecovery()
 	// The first start gets room for a probe, a corrected probe and a slow
 	// production load; every nested step shares that one window.
@@ -7639,7 +7675,7 @@ func cmdLaunch(args []string) {
 	if err != nil {
 		exitOnAMDStop(p, idleCards(strategy, runtimeCaps), claudeAuto.stop)
 		claudeAuto.stop()
-		if releaseErr := stopFailedLaunchBeforeAdvisor(p, caps, 30*time.Second); releaseErr != nil {
+		if releaseErr := stopFailedLaunchBeforeAdvisor(p, ownCards(req, caps), 30*time.Second); releaseErr != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", releaseErr)
 			os.Exit(1)
 		}
@@ -7685,7 +7721,7 @@ func cmdLaunch(args []string) {
 	modelusage.RecordLaunch(cfg.CacheDir, req.ModelPath)
 	if p.LogBuf != nil {
 		recordMeasuredLaunchProbes(req, cfg, model, strategy, be, runtimeCaps, p.LogBuf.String(), baselineVRAM, serverProcessPID(p))
-		noteBackendLoadedVRAM(serverProcessPID(p))
+		noteBackendLoadedVRAM(runtimeCaps, serverProcessPID(p))
 	}
 	// Allocation evidence seeds optimizer candidates; it must never replace a
 	// healthy baseline before a matched workload comparison. In particular,
@@ -8010,7 +8046,7 @@ func cmdLaunch(args []string) {
 				return recoveryFailed(err)
 			}
 			restoreMemoryLimits(p, highMB, maxMB)
-			noteBackendLoadedVRAM(serverProcessPID(p))
+			noteBackendLoadedVRAM(runtimeCaps, serverProcessPID(p))
 			amdProfileEvidenceSettled(req, os.Stderr) // says so when a GPU reset dropped COMPUTE
 			return adopt(p, strategy, serverArgs)
 		}
@@ -8056,7 +8092,7 @@ func cmdLaunch(args []string) {
 				}
 				if newP.LogBuf != nil {
 					recordMeasuredLaunchProbes(req, cfg, model, newStrategy, be, runtimeCaps, newP.LogBuf.String(), baselineVRAM, serverProcessPID(newP))
-					noteBackendLoadedVRAM(serverProcessPID(newP))
+					noteBackendLoadedVRAM(runtimeCaps, serverProcessPID(newP))
 				}
 				failedFree = nil
 				relaunchWatch := verifyWatch
@@ -8670,11 +8706,15 @@ func cmdKVProbe(args []string) {
 		fmt.Fprintln(os.Stderr, "kv-probe needs at least one GPU (it measures KV via VRAM delta)")
 		os.Exit(1)
 	}
+	cfg := loadConfigOrExit()
+	if err := reservedGPUsUnsupported("kv-probe", "", cfg, req, caps, detect.HostCards); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	if err := amdKVProbeRefusal(caps); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	cfg := loadConfigOrExit()
 	req.ModelPath = resolveModelPath(req.ModelPath, cfg.ModelDir)
 	model, err := parseModel(req.ModelPath)
 	if err != nil {
@@ -8818,6 +8858,9 @@ func cmdGUI() {
 
 		if req.DownloadRepo != "" {
 			caps, err := detect.Detect()
+			if err == nil {
+				caps, err = freeGPUsView("download", cfg, req.GPUs, req.CPUOnly, caps, detect.HostCards)
+			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error detecting hardware: %v\n", err)
 				os.Exit(1)
@@ -9075,14 +9118,15 @@ func launchPlanEnvironment(serverArgs []string, envPrefix string, backendPath ..
 		"LD_LIBRARY_PATH":          true,
 	}
 	result := map[string]string{}
-	for _, item := range server.ChildEnv(os.Environ(), serverArgs) {
+	visKey, visValue, restricted := strings.Cut(envPrefix, "=")
+	for _, item := range server.ChildEnvFor(os.Environ(), serverArgs, visKey == rocmVisibleDevicesKey) {
 		key, value, ok := strings.Cut(item, "=")
 		if ok && allowed[key] {
 			result[key] = value
 		}
 	}
-	if key, value, ok := strings.Cut(envPrefix, "="); ok && key != "" {
-		result[key] = value
+	if restricted && visKey != "" {
+		result[visKey] = visValue
 	}
 	if len(backendPath) > 0 {
 		if stable, ok := libhub.StableLibraryPath(backendPath[0]); ok {
@@ -9619,6 +9663,9 @@ func cmdDownload(args []string) {
 	}
 
 	caps, derr := detect.Detect()
+	if derr == nil {
+		caps, derr = freeGPUsView("download", cfg, "", false, caps, detect.HostCards)
+	}
 	if derr != nil {
 		fmt.Fprintf(os.Stderr, "Error detecting hardware: %v\n", derr)
 		os.Exit(1)
@@ -9774,6 +9821,9 @@ func measuredLaunchVRAMMB(caps *detect.Capabilities, visibleToPhysical map[int]i
 	}
 	total := 0
 	for _, gpu := range caps.GPUs {
+		if isAMDCard(gpu) {
+			continue
+		}
 		physical := physicalGPUIndex(gpu.Index, visibleToPhysical)
 		used := placement.QueryVRAMUsed(physical) - baseline[gpu.Index]
 		if used > 0 {
@@ -9801,6 +9851,9 @@ func computeServerArgs(modelPath string, port int) ([]string, error) {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
 	if err := mixedDaemonRefusal(cfg); err != nil {
+		return nil, err
+	}
+	if err := reservedGPUsUnsupported("the daemon", "use ggrun launch", cfg, &launchRequest{}, caps, detect.HostCards); err != nil {
 		return nil, err
 	}
 	// Find the backend FIRST so its tag feeds placement — otherwise the

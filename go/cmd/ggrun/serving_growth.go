@@ -42,9 +42,10 @@ var loadedBackendVRAM = struct {
 }{byPID: map[int]map[int]int{}}
 
 // noteBackendLoadedVRAM snapshots a freshly loaded backend's own VRAM per
-// physical device, before any request reaches it.
-func noteBackendLoadedVRAM(root int) {
-	if root <= 0 {
+// physical device, before any request reaches it. Only nvidia-smi tells, so
+// there is nothing to note for a launch on AMD cards.
+func noteBackendLoadedVRAM(runtime *detect.Capabilities, root int) {
+	if root <= 0 || onlyAMDCards(runtime) {
 		return
 	}
 	snapshot := backendTreeVRAMByPhysicalGPU(root)

@@ -299,7 +299,9 @@ func launchOrderInputs(t *testing.T, name string, dry planInputs, req *launchReq
 	in.RepairArgv = nil // it runs the backend
 	in.Prepare = func(model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) error {
 		*envPrefix = applyGPUVisibility(req, backendDialect(be))
-		if vkEnv, vkErr := vulkanDeviceOrderEnv(req, be, caps, dry.ListVulkan); vkErr != nil {
+		if req.vendorSelection != nil || req.vulkanVisible != "" {
+			// applyVulkanDeviceOrder leaves these alone.
+		} else if vkEnv, vkErr := vulkanDeviceOrderEnv(req, be, caps, dry.ListVulkan); vkErr != nil {
 			t.Fatalf("%s: vulkan device order: %v", name, vkErr)
 		} else if vkEnv != "" {
 			*envPrefix = vkEnv

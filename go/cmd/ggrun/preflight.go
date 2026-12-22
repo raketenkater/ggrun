@@ -1151,10 +1151,10 @@ func runFitPreflight(fitBin string, serverArgs []string) ([]preflightDevice, str
 	if oldLibraryPath != "" {
 		libraryPath += string(os.PathListSeparator) + oldLibraryPath
 	}
-	cmd.Env = append(filtered,
-		"CUDA_DEVICE_ORDER=PCI_BUS_ID",
-		"LD_LIBRARY_PATH="+libraryPath,
-	)
+	if !server.HIPLaunch {
+		filtered = append(filtered, "CUDA_DEVICE_ORDER=PCI_BUS_ID")
+	}
+	cmd.Env = append(filtered, "LD_LIBRARY_PATH="+libraryPath)
 
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

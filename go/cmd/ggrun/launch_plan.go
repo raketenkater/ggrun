@@ -88,15 +88,6 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	if fromInventory && hasVendorSelector(req.GPUsFlag) {
 		return nil, &planError{Code: 2, Message: "Error: --gpus amd:<n> and pci:<address> select this host's cards and cannot be used with --inventory"}
 	}
-	if selectNote, selErr := resolveGPUSelectors(req, caps, in.HostDisplays); selErr != nil {
-		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", selErr), Err: selErr}
-	} else if selectNote != "" {
-		note(planNote{Stream: planStderr, Text: tag + selectNote + "\n"})
-	}
-	if gpuErr := requestedGPUsPlanError(caps, req); gpuErr != nil {
-		return nil, gpuErr
-	}
-
 	loadConfig := in.Config
 	if loadConfig == nil {
 		loadConfig = config.Load
@@ -105,11 +96,39 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	if err != nil {
 		return nil, &planError{Code: 2, Message: fmt.Sprintf("Error loading config: %v", err), Err: err}
 	}
+	if !fromInventory {
+		if err := gpuIndexError(req.GPUsFlag, cfg.ReservedGPUs, caps, in.Cards.Inventory); err != nil {
+			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
+		}
+		// The cards RESERVED_GPUS leaves when none are named.
+		view, notes, err := selectDefaultGPUs(req, cfg, caps, in.Cards)
+		for _, line := range notes {
+			note(planNote{Stream: planStderr, Text: tag + line + "\n"})
+		}
+		if err != nil {
+			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
+		}
+		caps = view
+	}
+	if selectNote, selErr := resolveGPUSelectors(req, caps, in.HostDisplays); selErr != nil {
+		selErr = defaultSelectionError(req, selErr)
+		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", selErr), Err: selErr}
+	} else if selectNote != "" {
+		note(planNote{Stream: planStderr, Text: tag + selectNote + "\n"})
+	}
+	if gpuErr := requestedGPUsPlanError(caps, req); gpuErr != nil {
+		return nil, gpuErr
+	}
 	req.ModelPath = resolveModelPath(req.ModelPath, cfg.ModelDir)
 
 	model, err := in.Model(req.ModelPath)
 	if err != nil {
 		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error parsing model: %v", err), Err: err}
+	}
+	if req.reservedDefault && req.ProfilePolicyIdentity != "" {
+		// cmdLaunch froze it before the default cards were known. With them it
+		// is the identity of the launch that names them with --gpus.
+		req.ProfilePolicyIdentity = requestedLaunchPolicyIdentity(req, model)
 	}
 	if in.Policy.Launch {
 		req.stagedModelPath = in.Staged
@@ -129,6 +148,9 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		req.cacheHold = applyCacheHoldCredit(caps, cfg.CacheDir, req.ModelPath, cfg.ModelDir, procStartTime)
 	}
 
+	if err := amdDefaultArchError(req, model); err != nil {
+		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
+	}
 	be := in.ResolveBackend(req, model, caps)
 	if mixErr := mixedBackendCheck(req, model, be); mixErr != nil {
 		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", mixErr), Err: mixErr}
@@ -144,11 +166,20 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		if dialectNote := refineVulkanDialect(be, in.ListDevices); dialectNote != "" {
 			note(planNote{Stream: planStderr, Text: tag + dialectNote + "\n"})
 		}
+		if provenNote, err := proveDefaultVulkan(req, be, caps, in); err != nil {
+			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
+		} else if provenNote != "" {
+			note(planNote{Stream: planStderr, Text: tag + provenNote + "\n"})
+		}
 	}
 	if req.vendorSelection != nil {
+		if len(req.keptFree) > 0 {
+			in.Mixed.Displays = in.Cards.Inventory
+		}
 		listers := vendorListers{ListVulkan: in.ListVulkan, ListVulkanUnder: in.ListVulkanUnder, ListVulkanFresh: in.ListVulkanFresh, ListUnderEnv: in.ListUnderEnv, Environ: os.Environ, Mixed: in.Mixed}
 		selected, selectNote, selErr := applyVendorSelection(req, be, caps, listers)
 		if selErr != nil {
+			selErr = defaultSelectionError(req, selErr)
 			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", selErr), Err: selErr}
 		}
 		caps = selected
@@ -340,7 +371,7 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		plan.EnvPrefix = key + "=" + value
 		plan.EnvUnset = gpuVisibilityUnset(req, key)
 	}
-	pciOrdered := false
+	pciOrdered := req.vulkanVisible != "" // by proveDefaultVulkan
 	if !fromInventory && in.Mixed.VulkanInfo != nil && vulkanPCIOrderApplies(req, be, caps) {
 		if key, value, pciNote, pciErr := vulkanOrderByPCI(req, be, caps, in.Mixed); pciErr == nil {
 			plan.EnvPrefix, pciOrdered = key+"="+value, true
@@ -716,6 +747,8 @@ type planInputs struct {
 	// listing's output under a given GGML_VK_VISIBLE_DEVICES. Nil leaves
 	// today's order.
 	HostDisplays func() []detect.PCIDisplay
+	// Cards are the reads of the default card selection (selectDefaultGPUs).
+	Cards detect.CardReaders
 	// FitTool finds the backend's memory-oracle tool for the gated
 	// admission check (findFitParamsBin); nil uses findFitParamsBin.
 	FitTool         func(serverPath, modelArch string) string
@@ -761,6 +794,7 @@ func dryRunPlanInputs(note func(planNote)) planInputs {
 		RepairArgv:      validateAndRepairBackendArgs,
 		ListVulkan:      listVulkanDevices,
 		HostDisplays:    detect.HostPCIDisplays,
+		Cards:           detect.HostCards,
 		FitTool:         findFitParamsBin,
 		ListVulkanUnder: listVulkanOutputUnder,
 		ListUnderEnv:    listDevicesUnderEnv,
@@ -781,6 +815,7 @@ func launchPlanInputs(req *launchRequest, cfg *config.Config, model *placement.M
 	in := dryRunPlanInputs(printPlanNote)
 	in.Policy = planPolicy{Launch: true}
 	in.Answers = planAnswers{In: os.Stdin, Terminal: stdinIsTerminal()}
+	in.Detect = func() (*detect.Capabilities, error) { return detectForLaunch(req, cfg) }
 	in.Config = func() (*config.Config, error) { return cfg, nil }
 	in.Model = func(string) (*placement.ModelProfile, error) { return model, nil }
 	in.Staged = staged

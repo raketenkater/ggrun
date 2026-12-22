@@ -8,6 +8,7 @@ import (
 	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/placement"
+	"github.com/raketenkater/ggrun/pkg/server"
 )
 
 // dryRunFitRefusal returns the refusal a dry run prints when the plan's own
@@ -236,7 +237,7 @@ func dryRunPreflight(plan *launchPlan, replanned bool) (lines []string, refusal 
 }
 
 // setPlanEnvironment applies a plan's device variable (KEY=VALUE) and unsets
-// what the launch unsets beside it, as the launch does before its preflight;
+// what the launch unsets beside it, as applyGPUVisibility does in a launch;
 // the returned func restores the previous values.
 func setPlanEnvironment(prefix string, unset []string) (restore func()) {
 	type saved struct {
@@ -248,7 +249,10 @@ func setPlanEnvironment(prefix string, unset []string) (restore func()) {
 		val, ok := os.LookupEnv(key)
 		prev = append(prev, saved{key, val, ok})
 	}
-	if key, val, ok := strings.Cut(prefix, "="); ok && key != "" {
+	hip := server.HIPLaunch
+	key, val, ok := strings.Cut(prefix, "=")
+	server.HIPLaunch = ok && key == rocmVisibleDevicesKey
+	if ok && key != "" {
 		keep(key)
 		_ = os.Setenv(key, val)
 	}
@@ -257,6 +261,7 @@ func setPlanEnvironment(prefix string, unset []string) (restore func()) {
 		_ = os.Unsetenv(key)
 	}
 	return func() {
+		server.HIPLaunch = hip
 		for i := len(prev) - 1; i >= 0; i-- {
 			if prev[i].ok {
 				_ = os.Setenv(prev[i].key, prev[i].val)

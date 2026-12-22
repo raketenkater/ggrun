@@ -812,6 +812,19 @@ func TestLaunchPlanEnvironmentMatchesServerChildCUDAContract(t *testing.T) {
 	if got := env["CUDA_VISIBLE_DEVICES"]; got != "2,0" {
 		t.Fatalf("CUDA_VISIBLE_DEVICES=%q, want 2,0", got)
 	}
+
+	// A HIP plan gets neither, whatever this process last launched.
+	keepHIPLaunch(t)
+	for _, hip := range []bool{false, true} {
+		server.HIPLaunch = hip
+		args := []string{"llama-server", "--tensor-split", "1,1"}
+		if env := launchPlanEnvironment(args, rocmVisibleDevicesKey+"=GPU-a,GPU-b"); env["CUDA_DEVICE_ORDER"] != "" || env["CUDA_SCALE_LAUNCH_QUEUES"] != "" {
+			t.Fatalf("HIP plan environment %v (HIPLaunch %v)", env, hip)
+		}
+		if env := launchPlanEnvironment(args, "CUDA_VISIBLE_DEVICES=0,1"); env["CUDA_DEVICE_ORDER"] != "PCI_BUS_ID" || env["CUDA_SCALE_LAUNCH_QUEUES"] != "4x" {
+			t.Fatalf("CUDA plan environment %v (HIPLaunch %v)", env, hip)
+		}
+	}
 }
 
 func TestLaunchPlanEnvironmentIncludesStableBackendLibraries(t *testing.T) {

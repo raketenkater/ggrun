@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,7 +32,10 @@ type Runner struct {
 	StartupTimeout time.Duration
 	RequestTimeout time.Duration
 	MemoryMaxMB    int
-	HTTPClient     *http.Client
+	// GPUs are the nvidia-smi indexes whose memory must be back after the
+	// helper, which runs on the CPU, has stopped; nil is every card.
+	GPUs       []int
+	HTTPClient *http.Client
 }
 
 type RunReport struct {
@@ -93,7 +98,7 @@ func (runner Runner) Analyze(ctx context.Context, incident Incident) (Decision, 
 		incident.Knowledge = incident.Knowledge[:12]
 	}
 
-	baseline := captureResources()
+	baseline := runner.releaseBaseline()
 	port, err := freeLoopbackPort()
 	if err != nil {
 		return Decision{}, report, err
@@ -338,6 +343,16 @@ func freeLoopbackPort() (int, error) {
 	}
 	defer listener.Close()
 	return listener.Addr().(*net.TCPAddr).Port, nil
+}
+
+// releaseBaseline is what waitForResourceRelease compares with: the memory in
+// use now, on the runner's GPUs only.
+func (runner Runner) releaseBaseline() resourceSnapshot {
+	baseline := captureResources()
+	if runner.GPUs != nil {
+		maps.DeleteFunc(baseline.GPUUsedMB, func(gpu, _ int) bool { return !slices.Contains(runner.GPUs, gpu) })
+	}
+	return baseline
 }
 
 func captureResources() resourceSnapshot {

@@ -7824,7 +7824,7 @@ func measureLoadedVRAM(backendPath string, args []string, gpus []detect.GPU, tim
 		time.Sleep(1500 * time.Millisecond)
 		total := 0
 		for _, g := range gpus {
-			total += QueryVRAMUsed(g.Index)
+			total += gpuVRAMUsed(g)
 		}
 		// Plateau = two consecutive readings within 64 MiB, above a floor.
 		if total > 512 && prev > 512 && absInt(total-prev) <= 64 {
@@ -8665,7 +8665,7 @@ func RecordPostLaunchRuntimeGraphGrowth(
 	}
 	usedVRAMByGPU := map[int]int{}
 	for _, g := range gpus {
-		if usedMB := QueryVRAMUsed(g.Index); usedMB > 0 {
+		if usedMB := gpuVRAMUsed(g); usedMB > 0 {
 			usedVRAMByGPU[g.Index] = usedMB
 		}
 	}
@@ -8852,7 +8852,7 @@ func RunPostLaunchModelProbeVRAMDelta(
 
 	usedVRAMByGPU := map[int]int{}
 	for _, g := range gpus {
-		usedMB := QueryVRAMUsed(g.Index)
+		usedMB := gpuVRAMUsed(g)
 		if usedMB > 0 {
 			usedVRAMByGPU[g.Index] = usedMB
 		}
@@ -9149,9 +9149,9 @@ func RunPostLaunchProbe(cacheDir string, gpus []detect.GPU, serverLog string, se
 		if oracleMB <= 0 {
 			continue
 		}
-		usedMB := QueryVRAMUsedByPIDOnGPU(serverPID, gpu.Index)
+		usedMB := gpuVRAMUsedByPID(serverPID, gpu)
 		if usedMB <= 0 {
-			if live := QueryVRAMUsed(gpu.Index); live > 0 {
+			if live := gpuVRAMUsed(gpu); live > 0 {
 				usedMB = live - companionVRAMByGPU[gpu.Index]
 			}
 		}
@@ -9210,7 +9210,7 @@ func RunPostLaunchProbe(cacheDir string, gpus []detect.GPU, serverLog string, se
 		if _, ok := overheadByGPU[gpu.Index]; ok {
 			continue // breakdown table already provided this device
 		}
-		usedMB := QueryVRAMUsedByPIDOnGPU(serverPID, gpu.Index)
+		usedMB := gpuVRAMUsedByPID(serverPID, gpu)
 		if usedMB <= 0 {
 			continue
 		}
@@ -9254,7 +9254,7 @@ func RunPostLaunchProbe(cacheDir string, gpus []detect.GPU, serverLog string, se
 		if _, ok := overheadByGPU[gpu.Index]; ok {
 			continue // an earlier source already answered for this device
 		}
-		liveUsedMB := QueryVRAMUsed(gpu.Index)
+		liveUsedMB := gpuVRAMUsed(gpu)
 		if liveUsedMB <= 0 {
 			continue
 		}
@@ -9427,6 +9427,27 @@ func queryHostNonReclaimableMB(pid int) int {
 		}
 	}
 	return int(totalBytes / (1024 * 1024))
+}
+
+// smiUnknown reports an AMD card. nvidia-smi does not know it, and its index in
+// a plan can be the number of an NVIDIA card another program uses.
+func smiUnknown(g detect.GPU) bool { return g.Driver == "amdgpu" }
+
+// gpuVRAMUsed is QueryVRAMUsed for a card of a plan, 0 for an AMD card.
+func gpuVRAMUsed(g detect.GPU) int {
+	if smiUnknown(g) {
+		return 0
+	}
+	return QueryVRAMUsed(g.Index)
+}
+
+// gpuVRAMUsedByPID is QueryVRAMUsedByPIDOnGPU for a card of a plan, 0 for an AMD
+// card.
+func gpuVRAMUsedByPID(pid int, g detect.GPU) int {
+	if smiUnknown(g) {
+		return 0
+	}
+	return QueryVRAMUsedByPIDOnGPU(pid, g.Index)
 }
 
 // QueryVRAMUsed returns current nvidia-smi memory.used for a given GPU index.

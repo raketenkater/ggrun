@@ -18,7 +18,7 @@ import (
 // vulkanPCIOrderApplies reports a launch this selection is for: the opt-in,
 // a Vulkan backend, numeric --gpus, no inventory selection.
 func vulkanPCIOrderApplies(req *launchRequest, be *backendInfo, caps *detect.Capabilities) bool {
-	if req == nil || req.vendorSelection != nil || strings.TrimSpace(req.GPUsFlag) == "" || !detect.ExperimentalAMD() {
+	if req == nil || req.vendorSelection != nil || req.vulkanVisible != "" || strings.TrimSpace(req.GPUsFlag) == "" || !detect.ExperimentalAMD() {
 		return false
 	}
 	if _, err := parseGPUIndices(req.GPUsFlag); err != nil {
@@ -84,7 +84,17 @@ func refineVulkanDialect(be *backendInfo, list func(path string) (string, error)
 	if err != nil && out == "" {
 		return ""
 	}
-	vulkan, other := 0, 0
+	vulkan, other := countListedDevices(out)
+	if vulkan == 0 || other > 0 {
+		return ""
+	}
+	be.Dialect = "vulkan"
+	return fmt.Sprintf("%s lists %d Vulkan device(s) and no other GPU backend; using the Vulkan device selection", be.Path, vulkan)
+}
+
+// countListedDevices counts a listing's Vulkan devices and those of other GPU
+// backends.
+func countListedDevices(out string) (vulkan, other int) {
 	for _, line := range strings.Split(out, "\n") {
 		t := strings.TrimSpace(line)
 		switch {
@@ -96,11 +106,7 @@ func refineVulkanDialect(be *backendInfo, list func(path string) (string, error)
 			}
 		}
 	}
-	if vulkan == 0 || other > 0 {
-		return ""
-	}
-	be.Dialect = "vulkan"
-	return fmt.Sprintf("%s lists %d Vulkan device(s) and no other GPU backend; using the Vulkan device selection", be.Path, vulkan)
+	return vulkan, other
 }
 
 // listBackendDevices is the backend's whole default listing.
