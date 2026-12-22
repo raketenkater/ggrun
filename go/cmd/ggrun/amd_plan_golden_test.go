@@ -338,12 +338,25 @@ func amdPlanHost(t *testing.T, in *planInputs, selected int, root string) {
 func amdPlanLocalContract(t *testing.T, be *backendInfo) {
 	t.Helper()
 	be.Path = filepath.Join("engine", "llama-server")
+	for _, name := range []string{"llama-server", "llama-fit-params"} {
+		amdPlanWrite(t, filepath.Join("engine", name), name, 0o755)
+	}
+	amdPlanWriteContract(t, "engine")
+}
+
+// amdPlanWriteContract writes the local contract of the build in dir, below the
+// current folder.
+func amdPlanWriteContract(t *testing.T, dir string) {
+	t.Helper()
 	t.Setenv("LLM_CONFIG", filepath.Join("config", "config"))
 	sums := map[string]string{}
 	for _, name := range []string{"llama-server", "llama-fit-params"} {
-		sum := sha256.Sum256([]byte(name))
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(data)
 		sums[name] = hex.EncodeToString(sum[:])
-		amdPlanWrite(t, filepath.Join("engine", name), name, 0o755)
 	}
 	amdPlanWrite(t, filepath.Join("config", localSparseLookupLoadersFile), localContractsJSON(t, map[string]any{
 		"id":        "golden-lazy/v1",

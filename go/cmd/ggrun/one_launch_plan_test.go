@@ -1,11 +1,16 @@
+//go:build linux
+
 package main
 
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,11 +29,18 @@ import (
 // backend is a script that answers the parser check and, started for real,
 // writes down its argv and exits, and its memory oracle a script that prices
 // what it is asked.
+//
+// The simulated launch runs planLaunch, prepareLaunchDevices and the memory
+// admission, not cmdLaunch. Its hardware reads, backend resolution and one-time
+// containment check are the test's; TestLaunchPlanInputsDifferOnlyWhereNamed
+// pins what else a launch hands planLaunch. Not covered: the offers in
+// resolveLaunchBackendWithOffers, the waits, and cmdLaunch's own steps before
+// and after planLaunch.
 
 // oneLaunchBackend writes the backend and its oracle, whose compute buffer on
-// every card is computeMB at microbatch 512, and returns the file the backend
-// writes its argv to.
-func oneLaunchBackend(t *testing.T, arch string, devices []string, computeMB int) (be func() *backendInfo, started string) {
+// every card is computeMB at microbatch 512 and whose host weights are hostMB,
+// and returns the file the backend writes its argv to.
+func oneLaunchBackend(t *testing.T, arch string, devices []string, computeMB, hostMB int) (be func() *backendInfo, started string) {
 	t.Helper()
 	dir := t.TempDir()
 	started = filepath.Join(dir, "started")
@@ -48,7 +60,7 @@ done
 for d in $(echo "$dev" | tr , ' '); do
   echo "$d 5000 $((ctx / 200)) $((` + fmt.Sprint(computeMB) + ` * ub / 512))"
 done
-echo "Host 20000 0 300"
+echo "Host ` + fmt.Sprint(hostMB) + ` 0 300"
 exit 0
 ` + "\x00" + arch + "\x00\n"
 	for path, text := range map[string]string{bin: script, filepath.Join(dir, backends.FitParamsTool): oracle} {
@@ -68,12 +80,14 @@ exit 0
 type oneLaunchHost struct {
 	inventory string // goldenPlanInventories; "" is the AMD host
 	devices   []string
+	contract  bool // a local loader contract covers the backend and prefers paged tables
 }
 
 var (
-	oneLaunchNVIDIA24 = oneLaunchHost{"gpu24", []string{"CUDA0"}}
-	oneLaunchNVIDIA3  = oneLaunchHost{"mixed3", []string{"CUDA0", "CUDA1", "CUDA2"}}
-	oneLaunchAMD6     = oneLaunchHost{"", []string{"ROCm0", "ROCm1", "ROCm2", "ROCm3", "ROCm4", "ROCm5"}}
+	oneLaunchNVIDIA24 = oneLaunchHost{inventory: "gpu24", devices: []string{"CUDA0"}}
+	oneLaunchNVIDIA3  = oneLaunchHost{inventory: "mixed3", devices: []string{"CUDA0", "CUDA1", "CUDA2"}}
+	oneLaunchAMD6     = oneLaunchHost{devices: []string{"ROCm0", "ROCm1", "ROCm2", "ROCm3", "ROCm4", "ROCm5"}}
+	oneLaunchAMD6Lazy = oneLaunchHost{devices: oneLaunchAMD6.devices, contract: true}
 )
 
 // oneLaunchInputs is a dry run's request and inputs on the simulated host, with
@@ -85,7 +99,14 @@ func oneLaunchInputs(t *testing.T, host oneLaunchHost, model *placement.ModelPro
 	t.Setenv("LLM_CACHE_DIR", "cache")
 	selectorsOn(t)
 	goldenPlanUnsetenv(t, "CUDA_VISIBLE_DEVICES", "GGML_VK_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL")
-	be, started := oneLaunchBackend(t, model.ModelArch, host.devices, computeMB)
+	hostMB := 20000
+	if host.contract {
+		hostMB += amdPlanNgramTableBytes >> 20 // the contract's oracle counts the table
+	}
+	be, started := oneLaunchBackend(t, model.ModelArch, host.devices, computeMB, hostMB)
+	if host.contract {
+		amdPlanWriteContract(t, filepath.Dir(started))
+	}
 	req, err := parseLaunchArgs(args)
 	if err != nil {
 		t.Fatalf("parse %v: %v", args, err)
@@ -107,6 +128,10 @@ func oneLaunchInputs(t *testing.T, host oneLaunchHost, model *placement.ModelPro
 		t.Cleanup(func() { amdgpuSysfsRoot, hostPCIDisplays = savedRoot, savedDisplays })
 		amdPlanHost(t, &in, len(host.devices), root)
 		amdgpuSysfsRoot, hostPCIDisplays = root, in.HostDisplays
+		for k := range host.devices {
+			newFakeCard(t, root, mi50Address(k), 110)
+		}
+		resetStartHooks(t)
 		fakeAdmissionListing(t, mi50HIPListing(make([]int, len(host.devices))), nil)
 	}
 	in.RepairArgv = validateAndRepairBackendArgs
@@ -120,6 +145,7 @@ func oneLaunchArgv(t *testing.T, host oneLaunchHost, model *placement.ModelProfi
 	t.Helper()
 	req, in, started := oneLaunchInputs(t, host, model, computeMB, args)
 	if !launch {
+		in.AMDHost = oneLaunchAMDHost
 		plan, _, refusal, planErr := planDryRun(req, in)
 		if planErr != nil || refusal != nil || plan.Refusal != nil {
 			t.Fatalf("dry run %v: %+v %+v %+v", args, planErr, refusal, plan)
@@ -137,10 +163,20 @@ func oneLaunchArgv(t *testing.T, host oneLaunchHost, model *placement.ModelProfi
 	var envPrefix string
 	req.ProfilePolicyIdentity = requestedLaunchPolicyIdentity(req, model)
 	in = launchOrderInputs(t, model.Basename, in, req, cfg, &envPrefix)
-	in.RepairArgv = validateAndRepairBackendArgs
+	in.RepairArgv = launchPlanInputs(req, cfg, model, "", nil).RepairArgv
+	if req.Host == config.Defaults().Host {
+		// The launch's own step; it probes the port, so not with a typed host.
+		in.Prepare = func(model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) error {
+			_, err := prepareLaunchDevices(req, cfg, oneLaunchAMDHost(cfg), model, be, caps)
+			return err
+		}
+	}
 	plan, planErr := planLaunch(req, in)
 	if planErr != nil || plan.Refusal != nil {
 		t.Fatalf("launch %v: %+v %+v", args, planErr, plan)
+	}
+	if amd := host.inventory == ""; (server.StartGuard != nil) != amd || (server.PreStartCheck != nil) != amd {
+		t.Fatalf("launch %v: the AMD temperature stop is not installed for AMD cards only", args)
 	}
 	_, _, _, startErr := startLaunchWithCUDAOOMRecoveryState(req, cfg, model, plan.Strategy, plan.Backend, plan.Caps, plan.ServerArgv, 30*time.Second, newLaunchMemoryRecovery())
 	data, err := os.ReadFile(started)
@@ -148,6 +184,13 @@ func oneLaunchArgv(t *testing.T, host oneLaunchHost, model *placement.ModelProfi
 		t.Fatalf("the launch started no backend: %v (%v)", err, startErr)
 	}
 	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"), server.LoadModeArgs(plan.ServerArgv)[1:]
+}
+
+// oneLaunchAMDHost is amdHostChecksFromConfig on the simulated cards' sensors.
+func oneLaunchAMDHost(cfg *config.Config) amdHostChecks {
+	host := amdHostChecksFromConfig(cfg)
+	host.Root = amdgpuSysfsRoot
+	return host
 }
 
 // oneLaunchFakeSMI answers the sample of the cards' use a launch takes before
@@ -159,6 +202,66 @@ func oneLaunchFakeSMI(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", smi+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// oneLaunchFreePort is a port nothing listens on: a launch probes its port.
+func oneLaunchFreePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// The launch hands planLaunch the dry run's inputs except for the fields named
+// here. A new difference is a new way for the two plans to part: check it, and
+// have launchOrderInputs take it, before adding it to the list.
+func TestLaunchPlanInputsDifferOnlyWhereNamed(t *testing.T) {
+	dry := reflect.ValueOf(dryRunPlanInputs(printPlanNote))
+	in := launchPlanInputs(&launchRequest{}, &config.Config{}, &placement.ModelProfile{}, "staged", nil)
+	launch := reflect.ValueOf(in)
+	var differ []string
+	for i := 0; i < dry.NumField(); i++ {
+		if !samePlanInput(dry.Field(i), launch.Field(i)) {
+			differ = append(differ, dry.Type().Field(i).Name)
+		}
+	}
+	want := []string{"Policy", "Answers", "Model", "ResolveBackend", "Config", "Staged", "Prepare", "ContainHost", "Escalate", "ListVulkanFresh"}
+	slices.Sort(differ)
+	slices.Sort(want)
+	if !slices.Equal(differ, want) {
+		t.Errorf("launchPlanInputs differs from dryRunPlanInputs in\n%v, want\n%v", differ, want)
+	}
+	if in.Policy != (planPolicy{Launch: true}) {
+		t.Errorf("policy %+v", in.Policy)
+	}
+	for name, f := range map[string][2]any{
+		"ContainHost":     {in.ContainHost, validateHostMemoryContainmentWaiting},
+		"Escalate":        {in.Escalate, escalatePlacementFailure},
+		"ListVulkanFresh": {in.ListVulkanFresh, listVulkanOutputUnderFresh},
+	} {
+		if reflect.ValueOf(f[0]).Pointer() != reflect.ValueOf(f[1]).Pointer() {
+			t.Errorf("the launch's %s is another function", name)
+		}
+	}
+}
+
+// samePlanInput compares two inputs; functions are the same when their code is.
+func samePlanInput(a, b reflect.Value) bool {
+	switch a.Kind() {
+	case reflect.Func:
+		return a.Pointer() == b.Pointer()
+	case reflect.Struct:
+		for i := 0; i < a.NumField(); i++ {
+			if !samePlanInput(a.Field(i), b.Field(i)) {
+				return false
+			}
+		}
+		return true
+	}
+	return a.Equal(b)
 }
 
 func TestOneLaunchPlan(t *testing.T) {
@@ -173,22 +276,25 @@ func TestOneLaunchPlan(t *testing.T) {
 		model     func() *placement.ModelProfile
 		host      oneLaunchHost
 		computeMB int
+		lazy      bool // the argv says --lazy-mode on
 	}{
-		{"nvidia/moe-ngram", amdPlanMoENgram, oneLaunchNVIDIA3, 5000},
-		{"nvidia/moe-lookup", amdPlanMoELookup, oneLaunchNVIDIA3, 600},
-		{"nvidia/dense-27b", amdPlanDense27B, oneLaunchNVIDIA24, 600},
-		{"nvidia/dense-27b/three-cards", amdPlanDense27B, oneLaunchNVIDIA3, 5000},
-		{"amd/moe-ngram", amdPlanMoENgram, oneLaunchAMD6, 600},
-		{"amd/moe-lookup", amdPlanMoELookup, oneLaunchAMD6, 5000},
-		{"amd/dense-27b", amdPlanDense27B, oneLaunchAMD6, 600},
+		{"nvidia/moe-ngram", amdPlanMoENgram, oneLaunchNVIDIA3, 5000, false},
+		{"nvidia/moe-lookup", amdPlanMoELookup, oneLaunchNVIDIA3, 600, true},
+		{"nvidia/dense-27b", amdPlanDense27B, oneLaunchNVIDIA24, 600, false},
+		{"nvidia/dense-27b/three-cards", amdPlanDense27B, oneLaunchNVIDIA3, 5000, false},
+		{"amd/moe-ngram", amdPlanMoENgram, oneLaunchAMD6, 600, false},
+		{"amd/moe-ngram/loader-contract", amdPlanMoENgram, oneLaunchAMD6Lazy, 600, true},
+		{"amd/moe-lookup", amdPlanMoELookup, oneLaunchAMD6, 5000, true},
+		{"amd/dense-27b", amdPlanDense27B, oneLaunchAMD6, 600, false},
 	} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.name}}, func(t *testing.T) {
 			cfg := config.Defaults()
 			path := c.model().Path
-			args := []string{path}
+			port := oneLaunchFreePort(t)
+			args := []string{path, "--port", strconv.Itoa(port)}
 			// What the screen sends when nothing on it was changed; the cards are
 			// the ones `ggrun tui --gpus` was opened with.
-			screen := &tui.LaunchRequest{ModelPath: path, Port: cfg.Port, CtxFlag: "fit", KVPlacement: "auto", SupportExpert: "auto"}
+			screen := &tui.LaunchRequest{ModelPath: path, Port: port, CtxFlag: "fit", KVPlacement: "auto", SupportExpert: "auto"}
 			if c.host.inventory == "" {
 				args, screen.GPUs = append(args, "--gpus", allAMD), allAMD
 			}
@@ -200,6 +306,12 @@ func TestOneLaunchPlan(t *testing.T) {
 			}
 			if !slices.Equal(launch, fromTUI) {
 				t.Errorf("CLI and TUI launch differ:\n%q\n%q", launch, fromTUI)
+			}
+			for from, argv := range map[string][]string{"dry run": dry, "CLI": launch, "TUI": fromTUI} {
+				at := slices.Index(argv, placement.SparseLookupLazyFlag)
+				if got := at >= 0 && at+1 < len(argv) && argv[at+1] == "on"; got != c.lazy {
+					t.Errorf("%s: %s on is %v, want %v: %q", from, placement.SparseLookupLazyFlag, got, c.lazy, argv)
+				}
 			}
 			if !slices.Equal(first, launch) {
 				replanned++
@@ -244,23 +356,31 @@ func TestOneLaunchPlanTypedArgv(t *testing.T) {
 }
 
 // Where a launch would plan once more, the dry run says so before the second
-// plan, so a refusal of that plan is explained.
+// plan, so a refusal of that plan is explained. The AMD cards' checks belong to
+// the first plan and print once.
 func TestDryRunExplainsItsSecondPlan(t *testing.T) {
 	launchOrderTestEnv(t)
 	launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "nvidia/dense-30b/second-plan"}}, func(t *testing.T) {
 		oneLaunchFakeSMI(t)
 		model := amdPlanDense30B()
+		amd := []string{"--gpus", "amd:0,amd:1,amd:2,amd:3,amd:4,amd:5"}
 		for _, c := range []struct {
 			name    string
+			host    oneLaunchHost
+			compute int
+			args    []string
 			second  func() (*placement.ModelProfile, error) // what the second plan reads
 			refused func(plan *launchPlan, refusal, planErr *planError) bool
 		}{
-			{"admission refuses it", func() (*placement.ModelProfile, error) { return model, nil },
+			{"admission refuses it", oneLaunchNVIDIA24, 5000, nil, func() (*placement.ModelProfile, error) { return model, nil },
 				func(_ *launchPlan, refusal, planErr *planError) bool { return refusal != nil && planErr == nil }},
-			{"it does not plan", func() (*placement.ModelProfile, error) { return nil, os.ErrNotExist },
+			{"it does not plan", oneLaunchNVIDIA24, 5000, nil, func() (*placement.ModelProfile, error) { return nil, os.ErrNotExist },
 				func(_ *launchPlan, _, planErr *planError) bool { return planErr != nil }},
+			{"AMD cards", oneLaunchAMD6, 1000000, amd, func() (*placement.ModelProfile, error) { return model, nil },
+				func(_ *launchPlan, refusal, planErr *planError) bool { return refusal != nil && planErr == nil }},
 		} {
-			req, in, _ := oneLaunchInputs(t, oneLaunchNVIDIA24, model, 5000, []string{model.Path})
+			req, in, _ := oneLaunchInputs(t, c.host, model, c.compute, append([]string{model.Path}, c.args...))
+			in.AMDHost = oneLaunchAMDHost
 			reads := 0
 			in.Model = func(string) (*placement.ModelProfile, error) {
 				if reads++; reads > 1 {
@@ -269,15 +389,22 @@ func TestDryRunExplainsItsSecondPlan(t *testing.T) {
 				return model, nil
 			}
 			var said []string
+			stops := 0
 			in.Note = func(n planNote) {
 				if n.Stream == planStderr && strings.Contains(n.Text, "planning once more") {
 					said = append(said, fmt.Sprintf("after %d plans", reads))
+				}
+				if strings.Contains(n.Text, "AMD temperature stop") {
+					stops++
 				}
 			}
 			plan, lines, refusal, planErr := planDryRun(req, in)
 			plan.discardScratch()
 			if reads != 2 || !c.refused(plan, refusal, planErr) {
 				t.Errorf("%s: %d plans, refusal %+v, error %+v", c.name, reads, refusal, planErr)
+			}
+			if want := len(c.args) / 2; stops != want {
+				t.Errorf("%s: %d lines on the AMD temperature stop, want %d", c.name, stops, want)
 			}
 			if !slices.Equal(said, []string{"after 1 plans"}) || strings.Contains(strings.Join(lines, ""), "planning once more") {
 				t.Errorf("%s: the second plan was announced %q, lines %q", c.name, said, lines)
