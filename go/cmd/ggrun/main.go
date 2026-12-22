@@ -861,10 +861,14 @@ type launchRequest struct {
 	// vendorSelection is a --gpus amd:<n> or pci:<address> selection of AMD
 	// cards (amd_select.go); nil otherwise.
 	vendorSelection *vendorSelection
-	// amdDefault says that RESERVED_GPUS, not a typed --gpus, selected the AMD
-	// cards (selectDefaultGPUs); amdDefaultServer that AMD_LLAMA_SERVER is the
-	// backend.
-	amdDefault, amdDefaultServer bool
+	// reservedDefault says that RESERVED_GPUS, not a typed --gpus, selected the
+	// cards (selectDefaultGPUs), keptFree which addresses it keeps free, and
+	// amdDefaultServer that AMD_LLAMA_SERVER is the backend. vulkanVisible is
+	// the GGML_VK_VISIBLE_DEVICES value proven to show only the NVIDIA cards of
+	// such a launch (proveDefaultVulkan).
+	reservedDefault, amdDefaultServer bool
+	keptFree                          []string
+	vulkanVisible                     string
 	// amdProfile is the COMPUTE power profile plan of a Vulkan AMD selection
 	// (amd_profile.go); nil otherwise.
 	amdProfile *amdProfilePlan
@@ -2113,6 +2117,9 @@ func gpuVisibilityEnv(req *launchRequest, backendTag string) (key, value string)
 	if req != nil && req.vendorSelection != nil && req.vendorSelection.VisKey != "" {
 		// An AMD selection's own variable: raw Vulkan indexes or ROCr ids.
 		return req.vendorSelection.VisKey, req.vendorSelection.VisValue
+	}
+	if req != nil && req.vulkanVisible != "" && strings.EqualFold(backendTag, "vulkan") {
+		return vulkanVisibleDevicesKey, req.vulkanVisible
 	}
 	if req == nil || req.GPUsFlag == "" {
 		return "", ""

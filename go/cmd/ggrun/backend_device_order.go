@@ -267,28 +267,36 @@ func restrictedVulkanDeviceOrder(req *launchRequest, be *backendInfo, caps *dete
 		}
 		return key, value, fmt.Sprintf("warning: restricting the Vulkan backend to the detected GPUs failed its check (%v); keeping %s", reason, kept), nil
 	}
-	launch, err := vulkanLaunchDevices(req, caps, listed)
-	if err != nil {
-		return keep(err)
-	}
-	raw, err := vulkanRawDevices(listUnder)
-	if err != nil {
-		return keep(err)
-	}
-	indices, err := vulkanRawIndices(listed, launch, raw)
-	if err != nil {
-		return keep(err)
-	}
-	restricted := strings.Join(indices, ",")
-	out, err := listUnder(restricted)
-	if err == nil {
-		err = vulkanVisibleListingMatches(launch, parseVulkanDeviceList(out))
-	}
+	restricted, err := checkedVulkanOrder(req, caps, listed, listUnder)
 	if err != nil {
 		return keep(err)
 	}
 	return vulkanVisibleDevicesKey, restricted,
-		fmt.Sprintf("Vulkan backend restricted to the %d detected GPU(s) because this host also has a GPU of another vendor; checked against the backend's own listing", len(launch)), nil
+		fmt.Sprintf("Vulkan backend restricted to the %d detected GPU(s) because this host also has a GPU of another vendor; checked against the backend's own listing", strings.Count(restricted, ",")+1), nil
+}
+
+// checkedVulkanOrder is the raw indexes of the launch's devices, found by name,
+// driver and total, after the backend's listing under them showed exactly these
+// devices.
+func checkedVulkanOrder(req *launchRequest, caps *detect.Capabilities, listed []listedDevice, listUnder func(visible string) (string, error)) (string, error) {
+	launch, err := vulkanLaunchDevices(req, caps, listed)
+	if err != nil {
+		return "", err
+	}
+	raw, err := vulkanRawDevices(listUnder)
+	if err != nil {
+		return "", err
+	}
+	indices, err := vulkanRawIndices(listed, launch, raw)
+	if err != nil {
+		return "", err
+	}
+	value := strings.Join(indices, ",")
+	out, err := listUnder(value)
+	if err == nil {
+		err = vulkanVisibleListingMatches(launch, parseVulkanDeviceList(out))
+	}
+	return value, err
 }
 
 // vulkanLaunchDevices is the default-listing device of each launch GPU, in
@@ -429,8 +437,9 @@ var hostPCIDisplays = detect.HostPCIDisplays
 
 // applyVulkanDeviceOrder runs vulkanDeviceOrderEnv for a launch and reports it.
 func applyVulkanDeviceOrder(req *launchRequest, be *backendInfo, caps *detect.Capabilities) {
-	if req != nil && req.vendorSelection != nil {
-		// An AMD selection exported its checked raw indexes already.
+	if req != nil && (req.vendorSelection != nil || req.vulkanVisible != "") {
+		// An AMD selection exported its checked raw indexes already, and so did
+		// the default selection of NVIDIA cards.
 		return
 	}
 	var listUnder func(string, string) (string, error)

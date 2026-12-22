@@ -161,8 +161,16 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		if dialectNote := refineVulkanDialect(be, in.ListDevices); dialectNote != "" {
 			note(planNote{Stream: planStderr, Text: tag + dialectNote + "\n"})
 		}
+		if provenNote, err := proveDefaultVulkan(req, be, caps, in); err != nil {
+			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
+		} else if provenNote != "" {
+			note(planNote{Stream: planStderr, Text: tag + provenNote + "\n"})
+		}
 	}
 	if req.vendorSelection != nil {
+		if len(req.keptFree) > 0 {
+			in.Mixed.Displays = in.Cards.Inventory
+		}
 		listers := vendorListers{ListVulkan: in.ListVulkan, ListVulkanUnder: in.ListVulkanUnder, ListVulkanFresh: in.ListVulkanFresh, ListUnderEnv: in.ListUnderEnv, Environ: os.Environ, Mixed: in.Mixed}
 		selected, selectNote, selErr := applyVendorSelection(req, be, caps, listers)
 		if selErr != nil {
@@ -358,7 +366,7 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		plan.EnvPrefix = key + "=" + value
 		plan.EnvUnset = gpuVisibilityUnset(req, key)
 	}
-	pciOrdered := false
+	pciOrdered := req.vulkanVisible != "" // by proveDefaultVulkan
 	if !fromInventory && in.Mixed.VulkanInfo != nil && vulkanPCIOrderApplies(req, be, caps) {
 		if key, value, pciNote, pciErr := vulkanOrderByPCI(req, be, caps, in.Mixed); pciErr == nil {
 			plan.EnvPrefix, pciOrdered = key+"="+value, true

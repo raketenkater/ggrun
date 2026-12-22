@@ -11,6 +11,7 @@ import (
 	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/placement"
+	"github.com/raketenkater/ggrun/pkg/server"
 )
 
 // The default cards of a launch: RESERVED_GPUS names cards that a launch
@@ -36,7 +37,7 @@ func selectDefaultGPUs(req *launchRequest, cfg *config.Config, caps *detect.Capa
 	case free.None:
 		return nil, notes, fmt.Errorf("RESERVED_GPUS leaves no GPU for this launch%s; name its cards with --gpus, or use --cpu", reservedCards(free, " (it keeps %s free)"))
 	case len(free.NVIDIA) > 0:
-		req.GPUsFlag = joinInts(free.NVIDIA)
+		req.GPUsFlag, req.reservedDefault, req.keptFree = joinInts(free.NVIDIA), true, free.Reserved
 		return caps, append(notes, "using GPU "+req.GPUsFlag+reservedCards(free, "; RESERVED_GPUS keeps %s free (use it with --gpus)")), nil
 	case len(free.AMD) == 0:
 		return caps, notes, nil
@@ -67,7 +68,7 @@ func selectDefaultGPUs(req *launchRequest, cfg *config.Config, caps *detect.Capa
 		notes = append(notes, "Claude Code reviewer off (reviews use the main model): it is not supported beside an AMD selection yet")
 	}
 	line := fmt.Sprintf("using the AMD cards at %s with %s", cards, engine) + reservedCards(free, "; RESERVED_GPUS keeps %s free (use it with --gpus)")
-	req.GPUsFlag, req.amdDefault = strings.Join(tokens, ","), true
+	req.GPUsFlag, req.reservedDefault, req.keptFree = strings.Join(tokens, ","), true, free.Reserved
 	detect.EnableAMD()
 	return free.Beside(caps), append(notes, line), nil
 }
@@ -79,6 +80,89 @@ func freeGPUs(cfg *config.Config, gpus string, cpuOnly bool, caps *detect.Capabi
 		return detect.FreeGPUs{}, nil
 	}
 	return detect.ReserveGPUs(cfg.ReservedGPUs, caps, read)
+}
+
+// A Vulkan listing prints names and totals but no addresses, its numbers are the
+// loader's, and a build without a selection opens the cards of every vendor. So
+// when RESERVED_GPUS chose a launch's cards they are found by PCI address before
+// anything starts. Names are enough only while no card that is kept free could
+// pass for one of them. A typed --gpus keeps the name match.
+
+// proveDefaultVulkan finds the NVIDIA cards RESERVED_GPUS left among a Vulkan
+// backend's devices and stores the checked GGML_VK_VISIBLE_DEVICES value in
+// req.vulkanVisible; it refuses when it cannot. A build whose path does not say
+// Vulkan is asked for its devices first. The AMD cards' step is selectOnVulkan.
+func proveDefaultVulkan(req *launchRequest, be *backendInfo, caps *detect.Capabilities, in planInputs) (note string, err error) {
+	if len(req.keptFree) == 0 || req.vendorSelection != nil || be == nil {
+		return "", nil
+	}
+	refuse := func(why string) error {
+		return fmt.Errorf("RESERVED_GPUS keeps %s free, but %s; use a CUDA build without Vulkan, or name the launch's cards with --gpus", strings.Join(req.keptFree, ", "), why)
+	}
+	if !be.IsIK && strings.EqualFold(backendDialect(be), "llama") && in.ListUnderEnv != nil {
+		// A CUDA build sees only the launch's cards while it lists.
+		out, _ := in.ListUnderEnv(be.Path, server.OverrideEnv(vulkanListingEnv("", false), []string{"CUDA_DEVICE_ORDER=PCI_BUS_ID", "CUDA_VISIBLE_DEVICES=" + req.GPUsFlag}))
+		vulkan, other := countListedDevices(out)
+		if vulkan > 0 && other > 0 {
+			return "", refuse(be.Path + " opens the cards through Vulkan as well")
+		}
+		if vulkan > 0 {
+			be.Dialect = "vulkan"
+		}
+	}
+	if !vulkanDeviceOrderApplies(be, caps) {
+		return "", nil
+	}
+	in.Mixed.Displays = in.Cards.Inventory
+	_, value, note, err := vulkanOrderByPCI(req, be, caps, in.Mixed)
+	if err != nil && in.ListVulkanUnder != nil && !keptNVIDIATwin(req, caps, in.Cards.Inventory) {
+		listed, listErr := in.ListVulkan(be.Path)
+		if listErr != nil {
+			return "", refuse(listErr.Error())
+		}
+		value, err = checkedVulkanOrder(req, caps, listed, func(visible string) (string, error) { return in.ListVulkanUnder(be.Path, visible) })
+		note = "Vulkan devices selected by name and memory; no card kept free has the same name"
+	}
+	if err != nil {
+		return "", refuse(fmt.Sprintf("the other cards could not be found for certain among the Vulkan devices (%v)", err))
+	}
+	req.vulkanVisible = value
+	return note, nil
+}
+
+// keptNVIDIATwin reports whether a card kept free could pass for one of the
+// launch's NVIDIA cards in a Vulkan listing: it has the same name, or
+// nvidia-smi does not report it although a driver is bound to it.
+func keptNVIDIATwin(req *launchRequest, caps *detect.Capabilities, inventory func() []detect.PCIDisplay) bool {
+	var inv []detect.PCIDisplay
+	if inventory != nil {
+		inv = inventory()
+	}
+	own := selectedGPUs(req.GPUsFlag, false, caps.GPUs)
+	return slices.ContainsFunc(req.keptFree, func(address string) bool {
+		for _, g := range caps.GPUs {
+			if a, _ := detect.CanonicalPCIAddress(g.PCIBusID); a == address {
+				return slices.ContainsFunc(own, func(o detect.GPU) bool {
+					return strings.EqualFold(strings.TrimSpace(o.Name), strings.TrimSpace(g.Name))
+				})
+			}
+		}
+		return slices.ContainsFunc(inv, func(d detect.PCIDisplay) bool {
+			return d.Address == address && d.Vendor == "nvidia" && d.Openable()
+		})
+	})
+}
+
+// keptAMDTwin is the same question for an AMD selection, whose listing is
+// matched by memory: the kept card has the same device id or total, or its
+// total is unknown.
+func keptAMDTwin(sel *vendorSelection, inventory func() []detect.PCIDisplay) bool {
+	return inventory == nil || slices.ContainsFunc(inventory(), func(d detect.PCIDisplay) bool {
+		return d.Vendor == "amd" && d.Openable() && slices.Contains(sel.KeptFree, d.Address) &&
+			slices.ContainsFunc(sel.Devices, func(own vendorDevice) bool {
+				return d.VRAMTotalMB <= 0 || d.DeviceID == own.Display.DeviceID || admissionTotalMatches(d.VRAMTotalMB, own.Display.VRAMTotalMB)
+			})
+	})
 }
 
 // ownCards is caps with only the cards the launch runs on, under the host's
@@ -191,7 +275,7 @@ func amdDefaultArchError(req *launchRequest, model *placement.ModelProfile) erro
 
 // defaultSelectionError says that a refused --gpus value was not typed.
 func defaultSelectionError(req *launchRequest, err error) error {
-	if err == nil || !req.amdDefault {
+	if err == nil || !req.reservedDefault {
 		return err
 	}
 	return fmt.Errorf("the AMD cards RESERVED_GPUS leaves for a launch without --gpus cannot be used: %w (a card added to RESERVED_GPUS is left out)", err)

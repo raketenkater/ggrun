@@ -78,6 +78,9 @@ type vendorSelection struct {
 	VisKey   string
 	VisValue string
 	Unset    []string // variables the backend must not inherit
+	// KeptFree are the addresses RESERVED_GPUS keeps free when it chose the
+	// cards; empty for a typed selection.
+	KeptFree []string
 	// Replace is set on a host without an NVIDIA card: the selected cards
 	// replace the detected GPUs (vulkaninfo's, without a PCI address) instead
 	// of being appended after nvidia-smi's.
@@ -282,7 +285,7 @@ func resolveGPUSelectors(req *launchRequest, caps *detect.Capabilities, displays
 	if req.ClaudeCode && !req.ClaudeReviewerDisabled {
 		return "", fmt.Errorf("--gpus %s: the separate Claude Code reviewer is placed on the NVIDIA GPUs by index and is not supported beside an AMD selection yet; add --claude-reviewer off", flag)
 	}
-	sel := &vendorSelection{Flag: flag, Replace: replace}
+	sel := &vendorSelection{Flag: flag, Replace: replace, KeptFree: req.keptFree}
 	for _, p := range picks {
 		d := p.display
 		if d.Driver != "amdgpu" {
@@ -695,8 +698,19 @@ func vendorDeviceGPU(d vendorDevice) detect.GPU {
 }
 
 // selectOnVulkan maps the selection to the backend's raw Vulkan indexes and
-// checks the listing under them.
+// checks the listing under them. When RESERVED_GPUS chose the cards they are
+// found by PCI address, and by order only while no kept card could be one of
+// them.
 func selectOnVulkan(sel *vendorSelection, be *backendInfo, caps *detect.Capabilities, in vendorListers) error {
+	if len(sel.KeptFree) > 0 {
+		err := selectOnVulkanByPCI(sel, be, in.Mixed)
+		if err == nil {
+			return nil
+		}
+		if keptAMDTwin(sel, in.Mixed.Displays) {
+			return fmt.Errorf("Vulkan cannot tell them from a card RESERVED_GPUS keeps free, and they were not found by PCI address (%v); use a HIP (ROCm) build, or name the cards with --gpus", err)
+		}
+	}
 	if in.ListVulkan == nil || in.ListVulkanUnder == nil {
 		return fmt.Errorf("the Vulkan backend's device listing is not available")
 	}
@@ -745,6 +759,30 @@ func selectOnVulkan(sel *vendorSelection, be *backendInfo, caps *detect.Capabili
 			}
 			sel.Devices[k].TwinOrderProven = ok
 		}
+	}
+	sel.Dialect, sel.VisKey, sel.VisValue, sel.Unset = "vulkan", vulkanVisibleDevicesKey, value, nil
+	return nil
+}
+
+// selectOnVulkanByPCI is selectOnVulkan by the cards' PCI addresses.
+func selectOnVulkanByPCI(sel *vendorSelection, be *backendInfo, in mixedListers) error {
+	addresses := make([]string, len(sel.Devices))
+	for k, d := range sel.Devices {
+		addresses[k] = d.Display.Address
+	}
+	raws, value, listed, err := vulkanRawByPCI(addresses, false, be.Path, in)
+	if err != nil {
+		return err
+	}
+	for k, d := range sel.Devices {
+		if l := listed[k]; l.Index != k || !strings.EqualFold(strings.TrimSpace(l.Name), strings.TrimSpace(raws[k].Name)) || !admissionTotalMatches(l.TotalMB, d.Display.VRAMTotalMB) {
+			return fmt.Errorf("under %s=%s the backend's Vulkan%d is %s (%d MiB), want %s at %s (%d MiB)",
+				vulkanVisibleDevicesKey, value, l.Index, l.Name, l.TotalMB, raws[k].Name, addresses[k], d.Display.VRAMTotalMB)
+		}
+	}
+	for k, l := range listed {
+		sel.Devices[k].Row, sel.Devices[k].Name, sel.Devices[k].TotalMB = "Vulkan"+strconv.Itoa(k), l.Name, l.TotalMB
+		sel.Devices[k].TwinOrderProven = true
 	}
 	sel.Dialect, sel.VisKey, sel.VisValue, sel.Unset = "vulkan", vulkanVisibleDevicesKey, value, nil
 	return nil
@@ -854,6 +892,9 @@ func selectOnROCm(sel *vendorSelection, be *backendInfo, caps *detect.Capabiliti
 			return selectOnVulkan(sel, be, caps, in)
 		}
 		return fmt.Errorf("%s lists no ROCm or Vulkan device under %s=%s; an AMD card needs a Vulkan or HIP (ROCm) build of llama-server, passed with --server-bin", be.Path, rocmVisibleDevicesKey, value)
+	}
+	if len(sel.KeptFree) > 0 && len(parseVulkanDeviceList(out)) > 0 {
+		return fmt.Errorf("%s opens the cards through Vulkan as well, also those RESERVED_GPUS keeps free; use a build with ROCm or Vulkan alone, or name the cards with --gpus", be.Path)
 	}
 	if len(rows) != len(sel.Devices) {
 		return fmt.Errorf("%s lists %d ROCm devices under %s=%s, the selection has %d", be.Path, len(rows), rocmVisibleDevicesKey, value, len(sel.Devices))

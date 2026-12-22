@@ -400,6 +400,256 @@ func TestReservedGPUsDefaultIsTheTypedLaunch(t *testing.T) {
 	}
 }
 
+// vulkanCards is a Vulkan loader over cards of a reservedHost: raw device k is
+// the card at addresses[k], "" a CPU renderer.
+type vulkanCards struct {
+	fakeVulkanLoader
+	addresses []string
+	noInfo    bool // vulkaninfo does not run
+}
+
+func newVulkanCards(h *reservedHost, addresses ...string) *vulkanCards {
+	l := &vulkanCards{fakeVulkanLoader: fakeVulkanLoader{driverLines: true}, addresses: addresses}
+	for _, address := range addresses {
+		switch uuid, nvidia := h.uuids[address]; {
+		case address == "":
+			l.devices = append(l.devices, vkCPU)
+		case nvidia:
+			l.devices = append(l.devices, fakeVulkanDevice{name: "NVIDIA Test GPU 24G", driver: "NVIDIA", totalMB: 24576, uuid: strings.TrimPrefix(uuid, "GPU-")})
+		default:
+			l.devices = append(l.devices, fakeVulkanDevice{name: mi50VulkanName, driver: "radv", totalMB: 32752, uuid: "00000000-" + address[5:7] + "00-0000-0000-000000000000"})
+		}
+	}
+	return l
+}
+
+// summary is vulkaninfo --summary.
+func (l *vulkanCards) summary() (string, error) {
+	if l.noInfo {
+		return "", errors.New("vulkaninfo: not found")
+	}
+	var b strings.Builder
+	b.WriteString("Devices:\n========\n")
+	for i, d := range l.devices {
+		vendor, driver := "0x1002", "DRIVER_ID_MESA_RADV"
+		if d.cpu {
+			vendor, driver = "0x10005", "DRIVER_ID_MESA_LLVMPIPE"
+		} else if strings.HasPrefix(d.name, "NVIDIA") {
+			vendor, driver = "0x10de", "DRIVER_ID_NVIDIA_PROPRIETARY"
+		}
+		fmt.Fprintf(&b, "GPU%d:\n\tvendorID = %s\n\tdeviceName = %s\n\tdriverID = %s\n\tdeviceUUID = %s\n", i, vendor, d.name, driver, d.uuid)
+	}
+	return b.String(), nil
+}
+
+// opened are the cards a Vulkan build opens under a GGML_VK_VISIBLE_DEVICES
+// assignment ("" for none).
+func (l *vulkanCards) opened(t *testing.T, assignment string) []string {
+	t.Helper()
+	raw := l.defaultIndices()
+	if value, ok := strings.CutPrefix(assignment, vulkanVisibleDevicesKey+"="); ok {
+		var err error
+		if raw, err = parseGPUIndices(value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out []string
+	for _, i := range raw {
+		out = append(out, l.addresses[i])
+	}
+	slices.Sort(out)
+	return out
+}
+
+// A Vulkan build numbers cards in its loader's order and opens every vendor's.
+// When RESERVED_GPUS chose the cards of a launch it must open those cards and
+// no other, or not start.
+func TestReservedGPUsAreNotOpenedThroughVulkan(t *testing.T) {
+	launchOrderTestEnv(t)
+	amd := allMI50Addresses()
+	both := map[string]string{synthNV0: reservedUUID, synthNV1: otherUUID}
+	one := map[string]string{synthNV0: reservedUUID}
+	amdSwapped := append([]string{"", synthNV0, amd[1], amd[0]}, amd[2:]...)
+	noInfo := func(_ *testing.T, l *vulkanCards, _ *planInputs) { l.noInfo = true }
+	// otherModel makes the reserved NVIDIA card another model.
+	otherModel := func(_ *testing.T, l *vulkanCards, in *planInputs) {
+		l.noInfo = true
+		l.devices[slices.Index(l.addresses, synthNV0)].name = "NVIDIA Test GPU 12G"
+		detected := in.Detect
+		in.Detect = func() (*detect.Capabilities, error) {
+			caps, err := detected()
+			caps.GPUs[0].Name = "NVIDIA Test GPU 12G"
+			return caps, err
+		}
+	}
+	inventory := func(edit func(*detect.PCIDisplay)) func(*testing.T, *vulkanCards, *planInputs) {
+		return func(_ *testing.T, l *vulkanCards, in *planInputs) {
+			l.noInfo = true
+			all, display := in.Cards.Inventory, in.HostDisplays
+			change := func(inv []detect.PCIDisplay) []detect.PCIDisplay {
+				inv = slices.Clone(inv)
+				for i := range inv {
+					edit(&inv[i])
+				}
+				return inv
+			}
+			in.Cards.Inventory = func() []detect.PCIDisplay { return change(all()) }
+			in.HostDisplays = func() []detect.PCIDisplay { return change(display()) }
+		}
+	}
+	for _, c := range []struct {
+		name     string
+		uuids    map[string]string
+		reserved string
+		loader   []string
+		change   func(*testing.T, *vulkanCards, *planInputs)
+		dialect  string // "llama" is a build whose path does not say Vulkan; "" is "vulkan"
+		alsoHas  string // rows of another GPU backend in the build's listing
+		args     []string
+		opens    []string
+		err      []string
+	}{
+		{name: "identical NVIDIA cards", uuids: both, reserved: reservedUUID, loader: []string{synthNV1, synthNV0, amd[0]}, opens: []string{synthNV1}},
+		{name: "a CPU renderer first", uuids: both, reserved: reservedUUID, loader: []string{"", synthNV1, synthNV0}, opens: []string{synthNV1}},
+		{name: "the other one reserved", uuids: both, reserved: otherUUID, loader: []string{synthNV1, synthNV0}, opens: []string{synthNV0}},
+		{name: "a build whose path does not say Vulkan", uuids: both, reserved: reservedUUID, loader: []string{synthNV1, synthNV0}, dialect: "llama", opens: []string{synthNV1}},
+		{name: "identical NVIDIA cards, no address", uuids: both, reserved: reservedUUID, loader: []string{synthNV0, synthNV1}, change: noInfo,
+			err: []string{"RESERVED_GPUS keeps " + synthNV0 + " free", "vulkaninfo", "CUDA build", "--gpus"}},
+		{name: "a CUDA build with Vulkan", uuids: both, reserved: reservedUUID, loader: []string{synthNV0, synthNV1}, dialect: "llama",
+			alsoHas: "  CUDA0: NVIDIA Test GPU 24G (24576 MiB, 24000 MiB free)\n", err: []string{"through Vulkan as well", "CUDA build", "--gpus"}},
+		{name: "another NVIDIA model reserved, no address", uuids: both, reserved: reservedUUID, loader: []string{"", synthNV1, synthNV0}, change: otherModel, opens: []string{synthNV1}},
+		{name: "an AMD card reserved, NVIDIA left", uuids: one, reserved: "pci:" + amd[0], loader: []string{"", amd[0], synthNV0}, opens: []string{synthNV0}},
+		{name: "an AMD card reserved, NVIDIA left, no address", uuids: one, reserved: "pci:" + amd[0], loader: []string{"", amd[0], synthNV0}, change: noInfo, opens: []string{synthNV0}},
+		{name: "a reserved card only the inventory knows, no address", uuids: map[string]string{synthNV1: otherUUID}, reserved: "pci:0000:0d:00.0", loader: []string{synthNV1},
+			change: func(_ *testing.T, l *vulkanCards, in *planInputs) {
+				l.noInfo = true
+				all := in.Cards.Inventory
+				in.Cards.Inventory = func() []detect.PCIDisplay {
+					return append(slices.Clone(all()), detect.PCIDisplay{Address: "0000:0d:00.0", Vendor: "nvidia", Driver: "nvidia"})
+				}
+			}, err: []string{"RESERVED_GPUS keeps 0000:0d:00.0 free"}},
+		{name: "the same passed through to a virtual machine", uuids: map[string]string{synthNV1: otherUUID}, reserved: "pci:0000:0d:00.0", loader: []string{synthNV1},
+			change: func(_ *testing.T, l *vulkanCards, in *planInputs) {
+				l.noInfo = true
+				all := in.Cards.Inventory
+				in.Cards.Inventory = func() []detect.PCIDisplay {
+					return append(slices.Clone(all()), detect.PCIDisplay{Address: "0000:0d:00.0", Vendor: "nvidia", Driver: "vfio-pci"})
+				}
+			}, opens: []string{synthNV1}},
+
+		{name: "an identical AMD card reserved", uuids: one, reserved: reservedUUID + ",pci:" + amd[0], loader: amdSwapped, opens: amd[1:]},
+		{name: "an identical AMD card reserved, no address", uuids: one, reserved: reservedUUID + ",pci:" + amd[0], loader: amdSwapped, change: noInfo,
+			err: []string{"cannot tell them from a card RESERVED_GPUS keeps free", "vulkaninfo", "HIP (ROCm) build", "--gpus"}},
+		{name: "an identical AMD card reserved whose memory is unknown", uuids: one, reserved: reservedUUID + ",pci:" + amd[0], loader: amdSwapped,
+			change: inventory(func(d *detect.PCIDisplay) {
+				if d.Address == amd[0] {
+					d.VRAMTotalMB, d.DeviceID = 0, "0x7550"
+				}
+			}), err: []string{"cannot tell them from a card RESERVED_GPUS keeps free"}},
+		{name: "another AMD model reserved, no address", uuids: one, reserved: reservedUUID + ",pci:" + amd[0], loader: append([]string{"", amd[0]}, amd[1:]...),
+			change: func(t *testing.T, l *vulkanCards, in *planInputs) {
+				inventory(func(d *detect.PCIDisplay) {
+					if d.Address == amd[0] {
+						d.VRAMTotalMB, d.DeviceID = 16368, "0x7550"
+					}
+				})(t, l, in)
+				l.devices[1].name, l.devices[1].totalMB = "AMD Test GPU 16G (RADV TEST)", 16368
+			}, opens: amd[1:]},
+		{name: "every AMD card selected, no address", uuids: one, reserved: reservedUUID, loader: amdSwapped, change: noInfo, opens: amd},
+
+		// A typed selection keeps the name match and asks for no address.
+		{name: "typed", uuids: both, reserved: reservedUUID, loader: []string{synthNV1, synthNV0}, args: []string{"--gpus", "1"}, opens: []string{synthNV0},
+			change: func(t *testing.T, _ *vulkanCards, in *planInputs) {
+				in.Mixed.VulkanInfo = func() (string, error) { t.Error("ran vulkaninfo"); return "", nil }
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			goldenPlanUnsetenv(t, "CUDA_VISIBLE_DEVICES", "GGML_VK_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL")
+			goldenPlanStubLiveVRAM(t)
+			keepHIPLaunch(t)
+			h := newReservedHost(t, c.uuids)
+			t.Setenv("LLM_RESERVED_GPUS", c.reserved)
+			loader := newVulkanCards(h, c.loader...)
+			var hidden []string // what the build's own listing was told to hide
+			got := h.plan(t, func(_ *launchRequest, in *planInputs) {
+				in.Mixed = mixedListers{VulkanInfo: loader.summary, NvidiaUUIDs: detect.NVIDIAUUIDs,
+					ListVulkanUnder: func(_, visible string) (string, error) { return loader.output(visible, true), nil }}
+				in.ListVulkan = func(string) ([]listedDevice, error) { return loader.defaultListing(), nil }
+				in.ListVulkanUnder = in.Mixed.ListVulkanUnder
+				in.ListUnderEnv = func(_ string, env []string) (string, error) {
+					hidden = env
+					return loader.output("", false) + c.alsoHas, nil
+				}
+				resolve := in.ResolveBackend
+				in.ResolveBackend = func(req *launchRequest, m *placement.ModelProfile, caps *detect.Capabilities) *backendInfo {
+					be := *resolve(req, m, caps)
+					be.Dialect = c.dialect
+					if be.Dialect == "" {
+						be.Dialect = "vulkan"
+					}
+					// The launch's name match, if it ran, would list this.
+					be.Path = filepath.Join(h.smi, "llama-server")
+					h.script(t, "llama-server", "cat <<'END'\n"+loader.output("", false)+"END\n")
+					return &be
+				}
+				if c.change != nil {
+					c.change(t, loader, in)
+				}
+			}, c.args...)
+			if len(c.err) > 0 {
+				if got.err == "" {
+					t.Fatalf("planned %q, opens %v; %s", got.EnvPrefix, loader.opened(t, got.EnvPrefix), got.notes)
+				}
+				for _, part := range c.err {
+					if !strings.Contains(got.err, part) {
+						t.Errorf("refusal %q does not say %q", got.err, part)
+					}
+				}
+				return
+			}
+			if got.err != "" {
+				t.Fatalf("refused: %s", got.err)
+			}
+			want := slices.Sorted(slices.Values(c.opens))
+			if opened := loader.opened(t, got.EnvPrefix); !slices.Equal(opened, want) {
+				t.Errorf("the dry run's %q opens %v, want %v", got.EnvPrefix, opened, want)
+			}
+			if c.dialect == "llama" && !slices.Contains(hidden, "CUDA_VISIBLE_DEVICES="+got.Req.GPUsFlag) {
+				t.Error("the build was listed with the reserved card visible to CUDA")
+			}
+			// The launch's steps before a start, as in prepareLaunchDevices.
+			applyGPUVisibility(got.Req, backendDialect(got.Backend))
+			if len(c.args) == 0 {
+				if !applyVulkanPCIOrder(got.Req, got.Backend, got.Caps, mixedListers{}) {
+					applyVulkanDeviceOrder(got.Req, got.Backend, got.Caps)
+				}
+				if exported := vulkanVisibleDevicesKey + "=" + os.Getenv(vulkanVisibleDevicesKey); exported != got.EnvPrefix {
+					t.Errorf("the launch exports %q, the dry run shows %q", exported, got.EnvPrefix)
+				}
+			}
+		})
+	}
+}
+
+// A HIP build that also has Vulkan opens the reserved cards beside its own.
+func TestReservedGPUsRefuseAHIPBuildWithVulkan(t *testing.T) {
+	launchOrderTestEnv(t)
+	goldenPlanStubLiveVRAM(t)
+	h := newReservedHost(t, map[string]string{synthNV0: reservedUUID})
+	listing := func(_ *launchRequest, in *planInputs) {
+		in.ListUnderEnv = func(string, []string) (string, error) {
+			return mi50HIPListing(make([]int, len(amdPlanLinks))) + "  Vulkan0: NVIDIA Test GPU 24G (24576 MiB, 24000 MiB free)\n", nil
+		}
+	}
+	if got := h.plan(t, listing); !strings.Contains(got.err, "through Vulkan as well") || !strings.Contains(got.err, "--gpus") {
+		t.Errorf("default: %q", got.err)
+	}
+	selectorsOn(t)
+	if got := h.plan(t, listing, "--gpus", "pci:"+strings.Join(allMI50Addresses(), ",pci:"), "--server-bin", h.server); got.err != "" {
+		t.Errorf("typed: %q", got.err)
+	}
+}
+
 // Without the key, and with typed cards, nothing is read and nothing changes.
 func TestReservedGPUsLeavesOtherLaunchesAlone(t *testing.T) {
 	launchOrderTestEnv(t)
