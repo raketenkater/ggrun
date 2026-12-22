@@ -40,6 +40,9 @@ scenario() { # name action expect-code expect-text
     ok "$name: backend stopped" "! kill -0 $T"
     ok "$name: log names the stop '$text'" "grep -q -F 'STOP: ' $R.log && grep -q -F '$text' $R.log"
     ok "$name: trip file written" "grep -q -F '$text' $R.trip"
+    local kind=temperature
+    case $code in 8) kind=unreadable ;; 9) kind='power cap' ;; esac
+    ok "$name: trip file names the kind '$kind'" "head -n 1 $R.trip | grep -q -x 'kind: $kind'"
   fi
   ok "$name: bystander alive" "kill -0 $BY"
   kill $T 2>/dev/null; wait $T 2>/dev/null

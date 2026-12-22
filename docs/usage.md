@@ -84,12 +84,18 @@ directory). ggrun reads the cards before every backend start, and a second ggrun
 reaches its stop, or can no longer be read (a read that hangs for 3 seconds counts),
 that process stops this launch's server and nothing else, killing it after 4 seconds if
 it does not end by itself. The launch starts no further one and exits with status 4,
-which [`ggrun.service`](../examples/systemd/ggrun.service) does not restart. A card the
-driver has suspended while the server is idle is off, not a fault; the start check wakes
-it. A card whose temperature or critical value cannot be read is refused, and so is a
-card with more than 512 MiB in use by something else, a display included. The dry run
-prints the stop values and refuses an unreadable card too; a hot or busy card it only
-reports. These config keys tighten the checks:
+which [`ggrun.service`](../examples/systemd/ggrun.service) does not restart. One stop may
+end by itself: when a sensor became unreadable while serving, as in a driver reset, and
+no value that could be read was over its limit, ggrun waits up to 5 minutes and restarts
+the server once the whole start check passes again, with a new watchdog (see [When the
+server dies or hangs](#when-the-server-dies-or-hangs)). If the card then reads too hot,
+its power cap or the fan service is wrong, or it stays unreadable, the stop is final.
+Every selected card is watched, also one that the plan does not use; leave such a card
+out with `--gpus`. A card the driver has suspended while the server is idle is off, not
+a fault; the start check wakes it. A card whose temperature or critical value cannot be
+read is refused, and so is a card with more than 512 MiB in use by something else, a
+display included. The dry run prints the stop values and refuses an unreadable card too;
+a hot or busy card it only reports. These config keys tighten the checks:
 
 | Key | Effect |
 |---|---|
@@ -365,6 +371,37 @@ place. Nothing is removed when the server stops, and one launch at a time
 stages into a directory. A launch, and its dry run, refuse when the copy plus
 1 GiB does not fit the free space; a dry run prints the decision and copies
 nothing.
+
+## When the server dies or hangs
+
+ggrun watches the backend it serves, also while Claude Code runs. When the backend
+crashes, is killed, or hangs, ggrun starts it again with the same command: at once the
+first time, then after 30 seconds, then after 5 minutes, and at most 3 times within an
+hour. The request that was running fails and can be sent again. Before each restart the
+old process must be gone and each of its cards must have room for the same server again,
+also when another program has taken memory there meanwhile. ggrun waits up to 5 minutes
+for that; otherwise it gives up and names the card, the memory it needs and what is free.
+A GPU out-of-memory error while serving is planned again with more reserve instead, at
+most twice.
+
+A hang means that a request is being processed and none of its token counters in the
+backend's `/slots` moves for 10 minutes, or longer with a very large batch size.
+`SERVE_HANG_TIMEOUT` in the config file sets that limit in seconds; `0` turns hang
+detection off. A server that stops answering altogether and uses no CPU for 3 minutes
+counts as hung as well. A backend without usable `/slots` counters (ik_llama.cpp) and one
+started with `--sleep-idle-seconds` get only this second check; the launch says so. Set
+`SERVE_HANG_TIMEOUT=0` when you use live audio sessions (`/v1/realtime`): one in which
+nobody speaks looks like a request without progress.
+
+ggrun does not restart the backend when you stop ggrun (Ctrl+C, `kill`, leaving Claude
+Code) or stop the backend yourself with SIGINT or SIGTERM. When a GPU has dropped off the
+PCI bus, ggrun names it, stops the server and exits with status 4 instead of loading the
+model on fewer cards. It uses the same status when a card has no room for the same
+server, when the old backend cannot be killed, when the [temperature
+stop](#amd-cards-experimental) of an AMD card ended the server, and when the 3 restarts
+are used up. Only a temperature stop for an unreadable sensor is followed by a restart,
+which counts as one of the 3. The example systemd unit does not start ggrun again after
+status 4.
 
 ## Tuning
 

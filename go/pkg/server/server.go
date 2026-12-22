@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/raketenkater/ggrun/pkg/libhub"
@@ -29,7 +30,9 @@ type Process struct {
 	// for a wildcard bind.
 	host   string
 	cancel context.CancelFunc
-	LogBuf *threadSafeBuffer // captured stderr for post-launch probe
+	// startCanceled is StartOptions.Cancel; nil never fires.
+	startCanceled <-chan struct{}
+	LogBuf        *threadSafeBuffer // captured stderr for post-launch probe
 
 	// done closes exactly once after cmd.Wait records its result. Keeping the
 	// result separately avoids the old receive-and-reinsert channel pattern,
@@ -171,7 +174,23 @@ type StartOptions struct {
 	// them, "[launch]" by default. Backend output itself is not forwarded.
 	ProgressOut io.Writer
 	ProgressTag string
+	// Cancel, when closed, ends a start that is not ready yet: the backend is
+	// stopped and the start fails with ErrStartCanceled.
+	Cancel <-chan struct{}
+	// Background keeps the start's own status lines off the terminal, because
+	// another program (Claude Code) draws on it; they go to termErr only.
+	Background bool
 }
+
+// StartRefused is a start that PreStartCheck or StartGuard did not allow. Trying
+// again would run a backend the launch's own safety check rejects.
+type StartRefused struct{ Err error }
+
+func (e *StartRefused) Error() string { return e.Err.Error() }
+func (e *StartRefused) Unwrap() error { return e.Err }
+
+// ErrStartCanceled is a start ended by StartOptions.Cancel.
+var ErrStartCanceled = errors.New("start canceled")
 
 // Backend log retention. A verbose backend writes hundreds of megabytes over a
 // long session; keeping all of it in memory grows ggrun without bound. The
@@ -390,7 +409,7 @@ func StartWithTimeoutToOptions(args []string, port int, timeout time.Duration, t
 	// keep the screen clean during model load only when writing directly to the
 	// terminal; a caller-provided log file should receive startup output too.
 	logBuf := &threadSafeBuffer{}
-	tty := stdoutIsTTY()
+	tty := stdoutIsTTY() && !opts.Background
 	streamFromStart := streamLogsFromStart(tty, termOut, termErr)
 	logStartupEvents := dedicatedLogWriter(termOut, termErr)
 	// os/exec may copy stdout and stderr concurrently while the readiness loop
@@ -425,10 +444,16 @@ func StartWithTimeoutToOptions(args []string, port int, timeout time.Duration, t
 		}
 	}
 
+	select {
+	case <-opts.Cancel:
+		cancel()
+		return nil, ErrStartCanceled
+	default:
+	}
 	if PreStartCheck != nil {
 		if err := PreStartCheck(); err != nil {
 			cancel()
-			return nil, fmt.Errorf("start server: %w", err)
+			return nil, fmt.Errorf("start server: %w", &StartRefused{err})
 		}
 	}
 	// A shutdown signal from here until the caller's own loop owns it stops
@@ -439,7 +464,7 @@ func StartWithTimeoutToOptions(args []string, port int, timeout time.Duration, t
 		return nil, fmt.Errorf("start server: %w", err)
 	}
 
-	p := &Process{Cmd: cmd, Port: port, host: readinessHost(args), cancel: cancel, LogBuf: logBuf, done: make(chan struct{}), stopDone: make(chan struct{}), scopeUnit: scopeUnit, scopeMode: owner}
+	p := &Process{Cmd: cmd, Port: port, host: readinessHost(args), cancel: cancel, startCanceled: opts.Cancel, LogBuf: logBuf, done: make(chan struct{}), stopDone: make(chan struct{}), scopeUnit: scopeUnit, scopeMode: owner}
 	// Without this tie an abrupt ggrun exit on Windows (Ctrl+C during model
 	// load) left llama-server running and holding its VRAM.
 	if release, err := bindToParentLifetime(cmd); err != nil {
@@ -474,7 +499,7 @@ func StartWithTimeoutToOptions(args []string, port int, timeout time.Duration, t
 		// ends the whole scope, so a server behind the wrapper ends too.
 		if err := StartGuard(p); err != nil {
 			_ = p.Stop()
-			return nil, fmt.Errorf("start server: %w", err)
+			return nil, fmt.Errorf("start server: %w", &StartRefused{err})
 		}
 	}
 	start := time.Now()
@@ -501,7 +526,7 @@ func StartWithTimeoutToOptions(args []string, port int, timeout time.Duration, t
 			failure.LastOutputAge = time.Since(last)
 		}
 		logStartupEvent(eventsOn, eventsW, "%s health check failed after %s: %v", tag, time.Since(start).Round(time.Second), err)
-		if tty {
+		if tty && !errors.Is(err, ErrStartCanceled) {
 			fmt.Fprintln(os.Stderr, "[launch] backend failed to start; last output:")
 			fmt.Fprintln(os.Stderr, tailLines(logBuf.String(), 20))
 		}
@@ -778,6 +803,8 @@ func (p *Process) waitReadyWatch(w *startWatch) error {
 				return fmt.Errorf("server process exited during startup: %v", err)
 			}
 			return fmt.Errorf("server process exited during startup")
+		case <-p.startCanceled:
+			return ErrStartCanceled
 		default:
 		}
 		for _, url := range urls {
@@ -840,6 +867,9 @@ func (p *Process) waitReadyWatch(w *startWatch) error {
 				return fmt.Errorf("server process exited during startup: %v", err)
 			}
 			return fmt.Errorf("server process exited during startup")
+		case <-p.startCanceled:
+			timer.Stop()
+			return ErrStartCanceled
 		case <-timer.C:
 		}
 	}
@@ -996,6 +1026,29 @@ func (p *Process) waitResult() error {
 	p.waitMu.RLock()
 	defer p.waitMu.RUnlock()
 	return p.waitErr
+}
+
+// ExitCode is the ended backend's status as a shell reports it: its exit code,
+// or 128+n when signal n ended it. The memory-scope wrapper reports a
+// signalled backend the same way, so both launch forms read alike. ok is false
+// while the process has not been reaped.
+func (p *Process) ExitCode() (code int, ok bool) {
+	if p == nil || p.Cmd == nil {
+		return 0, false
+	}
+	select {
+	case <-p.done:
+	default:
+		return 0, false
+	}
+	state := p.Cmd.ProcessState
+	if state == nil {
+		return 0, false
+	}
+	if status, isWait := state.Sys().(syscall.WaitStatus); isWait && status.Signaled() {
+		return 128 + int(status.Signal()), true
+	}
+	return state.ExitCode(), true
 }
 
 // IsRunning returns true if the process is still alive.

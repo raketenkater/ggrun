@@ -9431,20 +9431,27 @@ func queryHostNonReclaimableMB(pid int) int {
 
 // QueryVRAMUsed returns current nvidia-smi memory.used for a given GPU index.
 func QueryVRAMUsed(gpuIndex int) int {
+	used, _ := ReadVRAMUsed(gpuIndex)
+	return used
+}
+
+// ReadVRAMUsed is QueryVRAMUsed for a caller that must not take a failed reading
+// for an empty card.
+func ReadVRAMUsed(gpuIndex int) (usedMB int, ok bool) {
 	out, err := boundexec.Output(boundexec.ProbeTimeout, "nvidia-smi",
 		"--query-gpu=memory.used", "--format=csv,noheader,nounits",
 		"-i", fmt.Sprintf("%d", gpuIndex),
 	)
 	if err != nil {
 		boundexec.Report(err, "VRAM use not sampled")
-		return 0
+		return 0, false
 	}
 	s := strings.TrimSpace(string(out))
 	v, err := strconv.Atoi(s)
 	if err != nil {
-		return 0
+		return 0, false
 	}
-	return v
+	return v, true
 }
 
 // QueryVRAMUsedByPIDOnGPU returns the VRAM one process holds on one device.

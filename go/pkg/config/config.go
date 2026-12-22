@@ -108,6 +108,11 @@ type Config struct {
 	NgramStaging  string `json:"ngram_staging,omitempty"`
 	NgramStageDir string `json:"ngram_stage_dir,omitempty"`
 
+	// ServeHangTimeout is how long a backend may process a request without any
+	// slot counter moving before ggrun restarts it: auto (default, from the
+	// batch size), a number of seconds, or 0 to turn hang detection off.
+	ServeHangTimeout string `json:"serve_hang_timeout,omitempty"`
+
 	// sources is populated by Load and intentionally not serialized. Keeping
 	// provenance next to the merged value lets `config show` report the source
 	// of each individual setting rather than guessing from file/env existence.
@@ -127,7 +132,7 @@ var DefaultKeys = []string{
 	"AMD_JUNCTION_STOP_C", "AMD_JUNCTION_CRIT_MARGIN_C", "AMD_MEM_STOP_C", "AMD_POWER_CAP_W", "AMD_FAN_SERVICE",
 	"MIXED_VENDOR_VULKAN", "MIXED_CARDS", "MIXED_REQUIRE_RAM_OFFLINE",
 	"MIXED_RAM_OFFLINE_FIX", "MIXED_RAM_WAIVER_FILE", "MIXED_QUEUE_HOLD_FILE",
-	"NGRAM_STAGING", "NGRAM_STAGE_DIR",
+	"NGRAM_STAGING", "NGRAM_STAGE_DIR", "SERVE_HANG_TIMEOUT",
 }
 
 // Defaults returns the built-in defaults.
@@ -171,6 +176,7 @@ func Defaults() *Config {
 		ClaudePenalties:      DefaultClaudePenalties,
 		SearchBackend:        websearch.BackendAuto,
 		NgramStaging:         NgramStagingOff,
+		ServeHangTimeout:     ServeHangTimeoutAuto,
 		sources:              defaultSources(),
 	}
 }
@@ -344,7 +350,7 @@ var EnvKeys = []string{
 	"LLM_AMD_JUNCTION_STOP_C", "LLM_AMD_JUNCTION_CRIT_MARGIN_C", "LLM_AMD_MEM_STOP_C", "LLM_AMD_POWER_CAP_W", "LLM_AMD_FAN_SERVICE",
 	"LLM_MIXED_VENDOR_VULKAN", "LLM_MIXED_CARDS", "LLM_MIXED_REQUIRE_RAM_OFFLINE",
 	"LLM_MIXED_RAM_OFFLINE_FIX", "LLM_MIXED_RAM_WAIVER_FILE", "LLM_MIXED_QUEUE_HOLD_FILE",
-	"LLM_NGRAM_STAGING", "LLM_NGRAM_STAGE_DIR",
+	"LLM_NGRAM_STAGING", "LLM_NGRAM_STAGE_DIR", "LLM_SERVE_HANG_TIMEOUT",
 }
 
 // GGRUNAlias is the GGRUN_ spelling of an EnvKeys name.
@@ -616,6 +622,11 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 		cfg.NgramStaging = mode
 	case "NGRAM_STAGE_DIR":
 		cfg.NgramStageDir = val
+	case "SERVE_HANG_TIMEOUT":
+		if _, _, err := ParseServeHangTimeout(val); err != nil {
+			return err
+		}
+		cfg.ServeHangTimeout = strings.ToLower(strings.TrimSpace(val))
 	default:
 		return nil
 	}
@@ -701,6 +712,23 @@ func NormalizeSupportExpert(value string) (string, error) {
 	default:
 		return "", fmt.Errorf("must be off, auto, or on")
 	}
+}
+
+// ServeHangTimeoutAuto derives the hang timeout from the batch size.
+const ServeHangTimeoutAuto = "auto"
+
+// ParseServeHangTimeout reads SERVE_HANG_TIMEOUT: auto (or empty), else
+// seconds, where 0 turns hang detection off.
+func ParseServeHangTimeout(value string) (seconds int, auto bool, err error) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" || value == ServeHangTimeoutAuto {
+		return 0, true, nil
+	}
+	seconds, err = parseNonNegativeInt(value)
+	if err != nil {
+		return 0, false, fmt.Errorf("must be %q or a number of seconds (0 turns it off)", ServeHangTimeoutAuto)
+	}
+	return seconds, false, nil
 }
 
 // Lookup-table staging modes (NGRAM_STAGING).
@@ -856,6 +884,7 @@ func (c *Config) Save() error {
 		{"LLM_AMD_MEM_STOP_C", c.AMDMemStopC > 0, strconv.Itoa(c.AMDMemStopC)},
 		{"LLM_NGRAM_STAGING", c.NgramStaging != "" && c.NgramStaging != NgramStagingOff, strconv.Quote(c.NgramStaging)},
 		{"LLM_NGRAM_STAGE_DIR", c.NgramStageDir != "", strconv.Quote(c.NgramStageDir)},
+		{"LLM_SERVE_HANG_TIMEOUT", c.ServeHangTimeout != "" && c.ServeHangTimeout != ServeHangTimeoutAuto, c.ServeHangTimeout},
 	} {
 		if kv.set {
 			fmt.Fprintf(&b, "%s=%s\n", kv.key, kv.val)
@@ -999,6 +1028,8 @@ func (c *Config) Show() string {
 			val = c.NgramStaging
 		case "NGRAM_STAGE_DIR":
 			val = c.NgramStageDir
+		case "SERVE_HANG_TIMEOUT":
+			val = c.ServeHangTimeout
 		}
 		if val == "" {
 			val = "(empty)"

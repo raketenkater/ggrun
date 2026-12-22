@@ -151,6 +151,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 | `LLM_MIXED_QUEUE_HOLD_FILE` | `GGRUN_MIXED_QUEUE_HOLD_FILE` |
 | `LLM_NGRAM_STAGING` | `GGRUN_NGRAM_STAGING` |
 | `LLM_NGRAM_STAGE_DIR` | `GGRUN_NGRAM_STAGE_DIR` |
+| `LLM_SERVE_HANG_TIMEOUT` | `GGRUN_SERVE_HANG_TIMEOUT` |
 
 The `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental). Their older names still work, in the environment and in the config file; the present name wins:
 
@@ -233,6 +234,7 @@ The `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental
 - `GGRUN_SCOPE_MODE`
 - `GGRUN_SEARCH_BACKEND`
 - `GGRUN_SEARCH_SEARXNG_URL`
+- `GGRUN_SERVE_HANG_TIMEOUT`
 - `GGRUN_SPEC`
 - `GGRUN_SUPPORT_EXPERT`
 - `GGRUN_SUPPORT_MODEL`
@@ -301,6 +303,7 @@ The `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental
 - `LLM_SERVER_SKIP_MMPROJ_CHECK`
 - `LLM_SERVER_UPDATE_CHECKED`
 - `LLM_SERVER_VERSION`
+- `LLM_SERVE_HANG_TIMEOUT`
 - `LLM_SPEC`
 - `LLM_SUPPORT_EXPERT`
 - `LLM_SUPPORT_MODEL`
