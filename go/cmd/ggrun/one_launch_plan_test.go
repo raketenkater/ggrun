@@ -18,6 +18,7 @@ import (
 	"github.com/raketenkater/ggrun/pkg/backends"
 	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
+	"github.com/raketenkater/ggrun/pkg/gguf"
 	"github.com/raketenkater/ggrun/pkg/placement"
 	"github.com/raketenkater/ggrun/pkg/server"
 	"github.com/raketenkater/ggrun/pkg/tui"
@@ -409,6 +410,71 @@ func TestDryRunExplainsItsSecondPlan(t *testing.T) {
 			if !slices.Equal(said, []string{"after 1 plans"}) || strings.Contains(strings.Join(lines, ""), "planning once more") {
 				t.Errorf("%s: the second plan was announced %q, lines %q", c.name, said, lines)
 			}
+		}
+	})
+}
+
+// A staged model is what the server opens: a launch passes the path it staged,
+// a dry run the path of the copy a launch would use.
+func TestOneLaunchPlanPassesTheStagedModel(t *testing.T) {
+	launchOrderTestEnv(t)
+	launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "gpu24/staged"}}, func(t *testing.T) {
+		// A table on the stage directory's own device is never copied.
+		root, err := os.MkdirTemp("/dev/shm", "ggrun-stage-test-")
+		if err != nil {
+			t.Skipf("no second file system to stage on: %v", err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(root) })
+		src := t.TempDir()
+		srcDev, srcErr := fileDevice(src)
+		rootDev, rootErr := fileDevice(root)
+		if srcErr != nil || rootErr != nil || srcDev == rootDev {
+			t.Skipf("no second file system to stage on: devices %d %d, %v %v", srcDev, rootDev, srcErr, rootErr)
+		}
+		entry, table := filepath.Join(src, "M-00001-of-00002.gguf"), filepath.Join(src, "M-00002-of-00002.gguf")
+		writeEngramGGUF(t, entry)
+		writeEngramGGUF(t, table)
+		ranges, err := gguf.ReadTensorRanges(table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("LLM_NGRAM_STAGING", config.NgramStagingAlways)
+		t.Setenv("LLM_NGRAM_STAGE_DIR", root)
+
+		plan := func(launch bool) (argv []string, staged string) {
+			req, model := planLaunchFixture(t, "gpu24", "dense-small")
+			req.ModelPath = entry
+			for _, r := range ranges { // the second shard holds only tables
+				model.SparseLookupRanges = append(model.SparseLookupRanges, placement.SparseLookupRange{Shard: filepath.Base(table), Offset: r.Offset, Bytes: r.Bytes})
+			}
+			in := goldenPlanInputs(t, "staged", model, goldenPlanBackend(t, ""), nil)
+			in.Inventory = planLaunchSilentInventory
+			if launch {
+				cfg, err := config.Load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				env := defaultNgramStageEnv(nil)
+				env.FreeBytes = func(string) (int64, error) { return 1 << 40, nil }
+				if staged, err = stageLookupTables(cfg, entry, model, false, env, func(string) {}); err != nil {
+					t.Fatal(err)
+				}
+				var envPrefix string
+				in = launchOrderInputs(t, "staged", in, req, cfg, &envPrefix)
+				in.Staged = staged
+			}
+			p, planErr := planLaunch(req, in)
+			if planErr != nil || p.Refusal != nil {
+				t.Fatalf("launch=%v: %+v %+v", launch, planErr, p)
+			}
+			return p.ServerArgv, staged
+		}
+		launched, staged := plan(true)
+		if !strings.HasPrefix(staged, root) || modelArg(launched) != staged {
+			t.Errorf("launch: -m %q, staged %q", modelArg(launched), staged)
+		}
+		if dry, _ := plan(false); modelArg(dry) != staged {
+			t.Errorf("dry run: -m %q, a launch staged %q", modelArg(dry), staged)
 		}
 	})
 }
