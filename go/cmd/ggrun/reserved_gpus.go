@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -78,6 +79,68 @@ func freeGPUs(cfg *config.Config, gpus string, cpuOnly bool, caps *detect.Capabi
 		return detect.FreeGPUs{}, nil
 	}
 	return detect.ReserveGPUs(cfg.ReservedGPUs, caps, read)
+}
+
+// ownCards is caps with only the cards the launch runs on, under the host's
+// indexes: what a wait or check after a stop compares. Another program may load
+// and unload on the other cards meanwhile. Without a selection it is every
+// card. Before planLaunch has settled --gpus, use launchGPUs.
+func ownCards(req *launchRequest, caps *detect.Capabilities) *detect.Capabilities {
+	if req == nil || caps == nil || req.MixedVendorVulkan {
+		return caps
+	}
+	own := *caps
+	own.GPUs = selectedGPUs(req.GPUsFlag, req.CPUMode, caps.GPUs)
+	return &own
+}
+
+// launchGPUs are the detected GPUs that a launch will run on, by its command
+// line and RESERVED_GPUS, before it is planned. AMD cards are not among them:
+// nvidia-smi, which these GPUs are compared with, does not know them. A value
+// planLaunch will refuse restricts nothing.
+func launchGPUs(req *launchRequest, cfg *config.Config, detected []detect.GPU, read detect.CardReaders) []detect.GPU {
+	if req.MixedVendorVulkan {
+		return detected
+	}
+	free, err := freeGPUs(cfg, req.GPUsFlag, req.CPUMode, &detect.Capabilities{GPUs: detected}, read)
+	switch {
+	case err != nil || !free.Changes():
+		return selectedGPUs(req.GPUsFlag, req.CPUMode, detected)
+	case len(free.NVIDIA) > 0:
+		return selectedGPUs(joinInts(free.NVIDIA), false, detected)
+	}
+	return nil
+}
+
+func selectedGPUs(gpus string, cpuOnly bool, detected []detect.GPU) []detect.GPU {
+	if cpuOnly {
+		return nil
+	}
+	if strings.TrimSpace(gpus) == "" {
+		return detected
+	}
+	selectors, err := parseGPUSelectors(gpus)
+	if err != nil {
+		return detected
+	}
+	var own []detect.GPU
+	for _, g := range detected {
+		address, _ := detect.CanonicalPCIAddress(g.PCIBusID)
+		if slices.ContainsFunc(selectors, func(s gpuSelector) bool {
+			return s.Index == g.Index || (s.PCI != "" && s.PCI == address)
+		}) {
+			own = append(own, g)
+		}
+	}
+	return own
+}
+
+// detectForLaunch is detect.Detect that waits for steady memory only on the
+// launch's cards.
+func detectForLaunch(req *launchRequest, cfg *config.Config) (*detect.Capabilities, error) {
+	return detect.DetectFor(func(detected []detect.GPU) []detect.GPU {
+		return launchGPUs(req, cfg, detected, detect.HostCards)
+	})
 }
 
 func joinInts(values []int) string {

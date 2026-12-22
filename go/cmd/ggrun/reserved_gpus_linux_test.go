@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -12,7 +14,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/raketenkater/ggrun/pkg/advisor"
 	"github.com/raketenkater/ggrun/pkg/backends"
 	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
@@ -522,12 +526,10 @@ func TestReservedGPUsDefaultNeedsTheTemperatureStop(t *testing.T) {
 // listed here with the reason why it need not.
 func TestEveryDetectingCommandKnowsReservedGPUs(t *testing.T) {
 	exempt := map[string]string{
-		"dryRunPlanInputs":       "planLaunch selects the default cards",
-		"cmdLaunch":              "waits for the memory of its predecessor on any card; planLaunch selects",
-		"cmdDaemon":              "computeServerArgs refuses before anything starts",
-		"cmdBackendVerify":       "loads no layer on a GPU and hides the devices",
-		"currentSupportStatus":   "its helper runs on the CPU",
-		"analyzeSupportIncident": "its helper runs on the CPU",
+		"dryRunPlanInputs":     "planLaunch selects the default cards",
+		"cmdDaemon":            "computeServerArgs refuses before anything starts",
+		"cmdBackendVerify":     "loads no layer on a GPU and hides the devices",
+		"currentSupportStatus": "its helper runs on the CPU",
 	}
 	files, err := parser.ParseDir(token.NewFileSet(), ".", func(f os.FileInfo) bool { return !strings.HasSuffix(f.Name(), "_test.go") }, 0)
 	if err != nil {
@@ -548,7 +550,7 @@ func TestEveryDetectingCommandKnowsReservedGPUs(t *testing.T) {
 						detects = true
 					}
 				case *ast.Ident:
-					asks = asks || n.Name == "reservedGPUsUnsupported" || n.Name == "freeGPUsView"
+					asks = asks || n.Name == "reservedGPUsUnsupported" || n.Name == "freeGPUsView" || n.Name == "launchGPUs"
 				}
 				return true
 			})
@@ -636,5 +638,200 @@ func TestReservedGPUsClaudeReviewer(t *testing.T) {
 		if err != nil || c.req.ClaudeReviewerDisabled != c.disabled || strings.Contains(strings.Join(notes, "\n"), "reviewer off") != c.note {
 			t.Errorf("%s: disabled %v, notes %q, %v", c.name, c.req.ClaudeReviewerDisabled, notes, err)
 		}
+	}
+}
+
+// otherCardSMI writes an nvidia-smi that reports the memory use of each card
+// from the returned folder, and puts it first on PATH.
+func otherCardSMI(t *testing.T) (use func(card, usedMB int)) {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\nfor a; do card=$a; done\ncat '" + dir + "'/used.$card\n"
+	if err := os.WriteFile(filepath.Join(dir, "nvidia-smi"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func(card, usedMB int) {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("used.%d", card)), []byte(fmt.Sprintln(usedMB)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Another server loads and unloads on card 0 while the launch, which does not
+// use that card, stops and starts: no wait compares its memory. A launch on
+// every card, and the launch's own card, are compared as before.
+func TestOtherCardsMemoryNeitherDelaysNorFailsALaunch(t *testing.T) {
+	use := otherCardSMI(t)
+	caps := synthTwoNVIDIA()
+	inventory := []detect.PCIDisplay{
+		{Address: synthNV0, Vendor: "nvidia", Driver: "nvidia"}, {Address: synthNV1, Vendor: "nvidia", Driver: "nvidia"},
+		{Address: mi50Address(0), Vendor: "amd", Driver: "amdgpu", VRAMTotalMB: 32752},
+	}
+	key := func(uuid string) string { return strings.ReplaceAll(strings.TrimPrefix(uuid, "GPU-"), "-", "") }
+	read := detect.CardReaders{
+		Inventory: func() []detect.PCIDisplay { return inventory },
+		UUIDs: func() (map[string]string, error) { // as detect.NVIDIAUUIDs
+			return map[string]string{key(reservedUUID): synthNV0, key(otherUUID): synthNV1}, nil
+		},
+	}
+	for _, c := range []struct {
+		name     string
+		planned  launchRequest // after planLaunch
+		typed    launchRequest // before it
+		reserved string
+		every    bool // the launch uses card 0 too
+		own      bool // the launch uses card 1
+	}{
+		{"nothing selected", launchRequest{}, launchRequest{}, "", true, true},
+		{"--gpus 1", launchRequest{GPUsFlag: "1"}, launchRequest{GPUsFlag: "1"}, "", false, true},
+		{"--gpus pci: of the NVIDIA card", launchRequest{GPUsFlag: "1"}, launchRequest{GPUsFlag: "pci:" + synthNV1}, "", false, true},
+		{"--gpus of an AMD card", launchRequest{GPUsFlag: "2"}, launchRequest{GPUsFlag: "amd:0"}, "", false, false},
+		{"card 0 reserved", launchRequest{GPUsFlag: "1"}, launchRequest{}, reservedUUID, false, true},
+		{"both reserved: the AMD cards", launchRequest{GPUsFlag: "2"}, launchRequest{}, reservedUUID + "," + otherUUID, false, false},
+		{"--gpus 0,1 beside a reservation", launchRequest{GPUsFlag: "0,1"}, launchRequest{GPUsFlag: "0,1"}, reservedUUID, true, true},
+		{"--cpu", launchRequest{CPUMode: true}, launchRequest{CPUMode: true}, "", false, false},
+	} {
+		cfg := &config.Config{ReservedGPUs: c.reserved}
+		planned := *caps
+		planned.GPUs = append(slices.Clone(caps.GPUs), detect.GPU{Index: 2, Name: "AMD", PCIBusID: mi50Address(0)})
+		// back reports whether each wait after a stop ends at once.
+		back := func(before, after [2]int) (all, none bool) {
+			use(0, before[0])
+			use(1, before[1])
+			use(2, 0)
+			baseline := captureLaunchResourceBaseline(&c.planned, &planned)
+			baseline.RAM.FreeMB = 0 // this host's
+			use(0, after[0])
+			use(1, after[1])
+			results := []bool{
+				launchResourcesAtBaseline(baseline),
+				stopFailedLaunchBeforeAdvisor(nil, baseline, time.Millisecond) == nil,
+				stopCalibrationProcessAndWait(nil, "test", baseline, time.Millisecond),
+				stopCompanionsAndWaitForShutdownRelease(nil, baseline, 0, launchResourcesAtBaseline, func(time.Duration) {}),
+			}
+			return !slices.Contains(results, false), !slices.Contains(results, true)
+		}
+		for _, change := range [][2]int{{2000, 9000}, {9000, 2000}} {
+			all, none := back([2]int{change[0], 300}, [2]int{change[1], 300})
+			if grows := change[1] > change[0]; c.every && grows {
+				if !none {
+					t.Errorf("%s: card 0 grew from %d to %d MiB and a wait ended", c.name, change[0], change[1])
+				}
+			} else if !all {
+				t.Errorf("%s: card 0 went from %d to %d MiB and a wait went on", c.name, change[0], change[1])
+			}
+		}
+		if all, none := back([2]int{2000, 300}, [2]int{2000, 8000}); all == c.own || none != c.own {
+			t.Errorf("%s: memory still held on card 1: all waits ended %v, none ended %v", c.name, all, none)
+		}
+
+		// The next launch waits for steady memory, on its own cards.
+		dir := t.TempDir()
+		markReleasePending(dir)
+		own := launchGPUs(&c.typed, cfg, caps.GPUs, read)
+		has := func(index int) bool {
+			return slices.ContainsFunc(own, func(g detect.GPU) bool { return g.Index == index })
+		}
+		if has(0) != c.every || has(1) != c.own {
+			t.Errorf("%s: before planning the launch's cards are %+v", c.name, own)
+		}
+		readings := currentReleaseReadings(own)
+		polls := 0
+		waitForPendingRelease(dir, 90*time.Second, func() (int, int) {
+			_, vram := readings()
+			return 0, vram // without this host's RAM
+		}, func(time.Duration) {
+			polls++
+			use(0, 2000+7000*(polls%2))
+		})
+		if want := map[bool]int{true: 45, false: 3}[c.every]; polls != want {
+			t.Errorf("%s: the pending release took %d polls, want %d", c.name, polls, want)
+		}
+	}
+}
+
+// The same through the recovery loop: the first start runs out of memory, card
+// 0 changes by several GiB while it is stopped, and the launch goes on.
+func TestRecoveryIgnoresTheMemoryOfOtherCards(t *testing.T) {
+	for name, used := range map[string][2]int{"loads": {2000, 9000}, "unloads": {9000, 2000}} {
+		t.Run(name, func(t *testing.T) {
+			req, model, strategy, be, caps, args, loads := warmupFixture(t, fmt.Sprint(oneLaunchFreePort(t)), "512")
+			own := caps.GPUs[0]
+			own.Index = 1
+			caps.GPUs = []detect.GPU{{Index: 0, Name: "NVIDIA other card", VRAMTotalMB: 24576, VRAMUsedMB: used[0], BandwidthMBps: 15760}, own}
+			req.GPUsFlag = "1"
+			bin := t.TempDir()
+			// The card's use changes once the first backend has started.
+			script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\n*'-i 0') if [ -s '%s' ]; then echo %d; else echo %d; fi ;;\n*) echo 300 ;;\nesac\n", loads, used[1], used[0])
+			if err := os.WriteFile(filepath.Join(bin, "nvidia-smi"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			recovery := newLaunchMemoryRecovery()
+			recovery.plannerDisproved = true
+			started := time.Now()
+			p, served, _, err := startLaunchWithCUDAOOMRecoveryState(req, &config.Config{CacheDir: t.TempDir()}, model, strategy, be, caps, args, 30*time.Second, recovery)
+			if err != nil {
+				t.Fatalf("the launch failed: %v", err)
+			}
+			defer p.Stop()
+			if got := loadedArgvs(t, loads); len(got) != 2 || served.UBatchSize != 64 {
+				t.Fatalf("loads %q, ubatch %d: want one recovery", got, served.UBatchSize)
+			}
+			if took := time.Since(started); took > failedStartReleaseWait/2 {
+				t.Errorf("the recovery took %s", took)
+			}
+		})
+	}
+}
+
+// The support helper's release is checked on the launch's cards, and cmdLaunch
+// hands no wait every detected card.
+func TestLaunchWaitsGetTheLaunchsCards(t *testing.T) {
+	t.Setenv("GGRUN_ADVISOR_CONSENT", "on")
+	cfg := config.Defaults()
+	cfg.CacheDir, cfg.SupportExpert = t.TempDir(), "on"
+	original := runSupportIncidentFn
+	defer func() { runSupportIncidentFn = original }()
+	var cards []int
+	runSupportIncidentFn = func(_ context.Context, _ *config.Config, caps *detect.Capabilities, _ string, _ advisor.Incident, _ bool) (advisor.Decision, advisor.RunReport, error) {
+		for _, g := range caps.GPUs {
+			cards = append(cards, g.Index)
+		}
+		return advisor.Decision{}, advisor.RunReport{}, errors.New("no answer")
+	}
+	req := &launchRequest{CtxFlag: "131072", KVPlacement: "gpu", KVQuality: "q8_0", Parallel: 1, GPUsFlag: "1"}
+	_, _, _, _, _ = retryStartWithAdvisor(req, cfg, &placement.ModelProfile{ModelArch: "deepseek4"}, &backendInfo{Tag: "llama", Identity: "build"},
+		synthTwoNVIDIA(), &placement.Strategy{UBatchSize: 512}, errors.New("some novel launch failure"), time.Minute, nil)
+	if !slices.Equal(cards, []int{1}) {
+		t.Errorf("the helper's release is checked on cards %v, want 1", cards)
+	}
+
+	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cardsArg := map[string]int{"stopFailedLaunchBeforeAdvisor": 1, "currentReleaseReadings": 0}
+	seen := map[string]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if fn, ok := call.Fun.(*ast.Ident); ok {
+			if arg, waits := cardsArg[fn.Name]; waits {
+				seen[fn.Name] = true
+				if id, ok := call.Args[arg].(*ast.Ident); ok && !strings.HasSuffix(strings.ToLower(id.Name), "baseline") {
+					t.Errorf("%s gets %s, not the launch's own cards", fn.Name, id.Name)
+				} else if _, ok := call.Args[arg].(*ast.SelectorExpr); ok {
+					t.Errorf("%s gets every detected card", fn.Name)
+				}
+			}
+		}
+		return true
+	})
+	if len(seen) != len(cardsArg) {
+		t.Errorf("calls found: %v", seen)
 	}
 }

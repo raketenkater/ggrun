@@ -309,6 +309,9 @@ func analyzeSupportIncident(path string, forceOptimizer, online bool) {
 	}
 	cfg := loadConfigOrExit()
 	caps, _ := detect.Detect()
+	if caps != nil {
+		caps.GPUs = launchGPUs(&launchRequest{}, cfg, caps.GPUs, detect.HostCards)
+	}
 	decision, report, runErr := runSupportIncidentFn(context.Background(), cfg, caps, "", incident, online || cfg.SupportOnline)
 	var decisionPtr *advisor.Decision
 	if runErr == nil {
@@ -327,6 +330,8 @@ func analyzeSupportIncident(path string, forceOptimizer, online bool) {
 	fmt.Printf("[support] helper stopped; release verified=%t; analysis=%s\n", report.ReleaseVerified, history)
 }
 
+// runSupportIncident runs the helper on the CPU; caps are the cards whose memory
+// must be back when it has stopped.
 func runSupportIncident(ctx context.Context, cfg *config.Config, caps *detect.Capabilities, preferredBackend string, incident advisor.Incident, online bool) (advisor.Decision, advisor.RunReport, error) {
 	if cfg == nil {
 		return advisor.Decision{}, advisor.RunReport{}, errors.New("support expert has no configuration")
@@ -338,6 +343,12 @@ func runSupportIncident(ctx context.Context, cfg *config.Config, caps *detect.Ca
 	runner := advisor.Runner{
 		BackendPath: backendPath, ModelPath: advisorModelPath(cfg), Artifact: advisor.DefaultArtifact,
 		CacheDir: cfg.CacheDir, Online: online, MemoryMaxMB: 8192,
+	}
+	if caps != nil && caps.GPUStateUnknown == "" {
+		runner.GPUs = make([]int, len(caps.GPUs))
+		for i, g := range caps.GPUs {
+			runner.GPUs[i] = g.Index
+		}
 	}
 	return runner.Analyze(ctx, incident)
 }
@@ -894,7 +905,7 @@ func maybeAnalyzeLaunchFailure(req *launchRequest, cfg *config.Config, model *pl
 	if be != nil {
 		preferred = be.Path
 	}
-	decision, report, runErr := runSupportIncidentFn(context.Background(), cfg, caps, preferred, incident, online)
+	decision, report, runErr := runSupportIncidentFn(context.Background(), cfg, ownCards(req, caps), preferred, incident, online)
 	var decisionPtr *advisor.Decision
 	if runErr == nil {
 		decisionPtr = &decision
@@ -959,7 +970,7 @@ func adviseUnclassifiedLaunchFailure(req *launchRequest, cfg *config.Config, mod
 	if be != nil {
 		preferred = be.Path
 	}
-	decision, report, runErr := runSupportIncidentFn(context.Background(), cfg, caps, preferred, incident, online)
+	decision, report, runErr := runSupportIncidentFn(context.Background(), cfg, ownCards(req, caps), preferred, incident, online)
 	var decisionPtr *advisor.Decision
 	if runErr == nil {
 		decisionPtr = &decision

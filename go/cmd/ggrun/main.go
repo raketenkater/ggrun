@@ -4953,8 +4953,9 @@ func launchResourcesAtBaseline(baseline *detect.Capabilities) bool {
 // against this point, not the earlier hardware discovery snapshot; otherwise a
 // legitimate worker looked like leaked VRAM, while a just-stopped main process
 // could still be occupying memory when the next preflight sampled the cards.
-func captureLaunchResourceBaseline(caps *detect.Capabilities) *detect.Capabilities {
-	if caps == nil {
+// It holds the launch's own cards only (ownCards).
+func captureLaunchResourceBaseline(req *launchRequest, caps *detect.Capabilities) *detect.Capabilities {
+	if caps = ownCards(req, caps); caps == nil {
 		return nil
 	}
 	baseline := *caps
@@ -5918,7 +5919,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 			fmt.Printf("[launch] %s\n", displayCommand(serverArgs))
 			shownArgs = current
 		}
-		resourceBaseline := captureLaunchResourceBaseline(caps)
+		resourceBaseline := captureLaunchResourceBaseline(req, caps)
 		loadStarted := time.Now()
 		limit := work.loadLimit(processTimeout)
 		p, err := startLaunchProcess(req, cfg, model, be, caps, serverArgs, limit)
@@ -7572,8 +7573,8 @@ func cmdLaunch(args []string) {
 		fmt.Fprintf(os.Stderr, "[launch] port %d is still occupied after 75s; continuing, but placement may see its VRAM as used and the bind may fail\n", launchPort)
 	}
 	if releaseIsPending(cfg.CacheDir) {
-		if pre, perr := detect.Detect(); perr == nil {
-			waitForPendingRelease(cfg.CacheDir, 90*time.Second, currentReleaseReadings(pre.GPUs), time.Sleep)
+		if pre, perr := detectForLaunch(req, cfg); perr == nil {
+			waitForPendingRelease(cfg.CacheDir, 90*time.Second, currentReleaseReadings(launchGPUs(req, cfg, pre.GPUs, detect.HostCards)), time.Sleep)
 		}
 	}
 
@@ -7648,7 +7649,7 @@ func cmdLaunch(args []string) {
 	// Companions are now resident. This is the resource floor every later
 	// promotion/calibration transition must return to before another main-model
 	// process may start.
-	resourceBaseline := captureLaunchResourceBaseline(caps)
+	resourceBaseline := captureLaunchResourceBaseline(req, caps)
 	launchRecovery := newLaunchMemoryRecovery()
 	// The first start gets room for a probe, a corrected probe and a slow
 	// production load; every nested step shares that one window.
@@ -7657,7 +7658,7 @@ func cmdLaunch(args []string) {
 	if err != nil {
 		exitOnAMDStop(p, idleCards(strategy, runtimeCaps), claudeAuto.stop)
 		claudeAuto.stop()
-		if releaseErr := stopFailedLaunchBeforeAdvisor(p, caps, 30*time.Second); releaseErr != nil {
+		if releaseErr := stopFailedLaunchBeforeAdvisor(p, ownCards(req, caps), 30*time.Second); releaseErr != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", releaseErr)
 			os.Exit(1)
 		}

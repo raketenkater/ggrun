@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +54,33 @@ func TestWaitForResourceReleaseRejectsLiveProcess(t *testing.T) {
 
 	if waitForResourceRelease(process, captureResources(), 20*time.Millisecond) {
 		t.Fatal("live helper process must block resource-release verification")
+	}
+}
+
+// Another program loads on card 0 while the helper runs: that is a leak only
+// for a launch that uses the card.
+func TestReleaseBaselineHoldsOnlyTheRunnersGPUs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake")
+	}
+	bin := t.TempDir()
+	smi := func(card0 int) {
+		if err := os.WriteFile(filepath.Join(bin, "nvidia-smi"), []byte(fmt.Sprintf("#!/bin/sh\necho '0, %d'\necho '1, 300'\n", card0)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, c := range []struct {
+		gpus     []int
+		released bool
+	}{{nil, false}, {[]int{0, 1}, false}, {[]int{1}, true}, {[]int{}, true}} {
+		smi(2000)
+		baseline := Runner{GPUs: c.gpus}.releaseBaseline()
+		baseline.AvailableRAMMB = 0 // this host's
+		smi(9000)
+		if got := waitForResourceRelease(nil, baseline, time.Millisecond); got != c.released {
+			t.Errorf("GPUs %v: released %v, want %v", c.gpus, got, c.released)
+		}
 	}
 }
 

@@ -106,6 +106,9 @@ an AMD card; list its `pci:` address to leave it out.
 `ggrun daemon`, `spec-test`, `memory-probe`, `kv-probe`, `probe-reset` and
 `detect --bandwidth` do not support the reservation and say what to do instead.
 
+Another program may load and unload on a card the launch does not use: ggrun neither
+waits for that card's memory nor refuses a start or restart because of it.
+
 While `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` driver, or
 is installed at all when `RESERVED_GPUS` is set, a numeric `--gpus` is refused: the
 numbers are `nvidia-smi`'s, and could name an AMD card then.

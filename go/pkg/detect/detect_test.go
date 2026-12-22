@@ -1,6 +1,11 @@
 package detect
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -319,6 +324,53 @@ func TestApplySettleRoundDetectsInstability(t *testing.T) {
 	}
 	if gpus[0].VRAMUsedMB != 500 {
 		t.Fatalf("expected the GPU reading to still be updated to the latest sample, got %d", gpus[0].VRAMUsedMB)
+	}
+}
+
+// A card that own leaves out may load and unload all the time: its changing
+// memory is not waited for, and an own card's still is.
+func TestSettleWaitsOnlyForTheLaunchsCards(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake")
+	}
+	bin := t.TempDir()
+	reads := filepath.Join(bin, "reads")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const moves = "$((2000 + 7000 * (n % 2)))"
+	card := func(index int) func([]GPU) []GPU {
+		return func(gpus []GPU) []GPU { return gpus[index : index+1] }
+	}
+	for _, c := range []struct {
+		name  string
+		card0 string // used MiB of card 0, by the number of the read
+		card1 string
+		first int // used MiB of card 1 at detection
+		own   func([]GPU) []GPU
+		reads int
+	}{
+		{"every card, one moves", moves, "300", 300, nil, 4},
+		{"the other card moves", moves, "300", 300, card(1), 1},
+		{"the other card moves, own idle", moves, "0", 0, card(1), 0},
+		{"no own card", moves, "300", 300, func([]GPU) []GPU { return nil }, 0},
+		{"the own card moves", "300", moves, 2000, card(1), 4},
+	} {
+		script := fmt.Sprintf("#!/bin/sh\necho x >> '%s'\nn=$(wc -l < '%s')\necho \"0000:01:00.0, %s, 100\"\necho \"0000:02:00.0, %s, 100\"\n", reads, reads, c.card0, c.card1)
+		if err := os.WriteFile(filepath.Join(bin, "nvidia-smi"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(reads)
+		gpus := []GPU{
+			{Index: 0, PCIBusID: "0000:01:00.0", VRAMTotalMB: 24576, VRAMUsedMB: 2000},
+			{Index: 1, PCIBusID: "0000:02:00.0", VRAMTotalMB: 24576, VRAMUsedMB: c.first},
+		}
+		settleGPUFreeVRAM(gpus, c.own)
+		data, _ := os.ReadFile(reads)
+		if got := strings.Count(string(data), "x"); got != c.reads {
+			t.Errorf("%s: %d reads, want %d", c.name, got, c.reads)
+		}
+		if c.own != nil && gpus[0].VRAMUsedMB != 2000 {
+			t.Errorf("%s: the other card's reading became %d", c.name, gpus[0].VRAMUsedMB)
+		}
 	}
 }
 

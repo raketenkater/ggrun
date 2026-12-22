@@ -802,6 +802,7 @@ func launchPlanInputs(req *launchRequest, cfg *config.Config, model *placement.M
 	in := dryRunPlanInputs(printPlanNote)
 	in.Policy = planPolicy{Launch: true}
 	in.Answers = planAnswers{In: os.Stdin, Terminal: stdinIsTerminal()}
+	in.Detect = func() (*detect.Capabilities, error) { return detectForLaunch(req, cfg) }
 	in.Config = func() (*config.Config, error) { return cfg, nil }
 	in.Model = func(string) (*placement.ModelProfile, error) { return model, nil }
 	in.Staged = staged

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -95,7 +97,12 @@ type Backend struct {
 }
 
 // Detect probes the system and returns capabilities.
-func Detect() (*Capabilities, error) {
+func Detect() (*Capabilities, error) { return DetectFor(nil) }
+
+// DetectFor is Detect for a launch that runs only on the GPUs own picks from
+// the detected ones: a reading that still changes on another card is not waited
+// for. A nil own is every card.
+func DetectFor(own func([]GPU) []GPU) (*Capabilities, error) {
 	gpus, nvidiaErr := detectNVIDIA()
 	unknown := ""
 	if boundexec.IsTimeout(nvidiaErr) {
@@ -112,7 +119,7 @@ func Detect() (*Capabilities, error) {
 		gpus = detectAppleSilicon()
 	}
 	if unknown == "" {
-		settleGPUFreeVRAM(gpus)
+		settleGPUFreeVRAM(gpus, own)
 	}
 
 	ram := detectRAM()
@@ -234,9 +241,20 @@ func detectNVIDIA() ([]GPU, error) {
 // (already near zero) skip the check entirely — the race only matters when
 // there's real reported usage that might actually be stale. Bounded to a few
 // hundred ms in the common (already-stable) case, up to ~1.6s worst case.
-func settleGPUFreeVRAM(gpus []GPU) {
+// Cards that own leaves out keep their first reading.
+func settleGPUFreeVRAM(gpus []GPU, own func([]GPU) []GPU) {
 	if !anyMeaningfulUsage(gpus) {
 		return
+	}
+	others := map[string]bool{}
+	if own != nil {
+		mine := own(gpus)
+		if !anyMeaningfulUsage(mine) {
+			return
+		}
+		for _, g := range gpus {
+			others[g.PCIBusID] = !slices.ContainsFunc(mine, func(m GPU) bool { return m.Index == g.Index })
+		}
 	}
 	const maxAttempts = 4
 	const settleDelay = 400 * time.Millisecond
@@ -247,6 +265,7 @@ func settleGPUFreeVRAM(gpus []GPU) {
 		if cur == nil {
 			return // nvidia-smi unavailable this round; keep the original reading
 		}
+		maps.DeleteFunc(cur, func(bus string, _ nvidiaMemorySample) bool { return others[bus] })
 		if applySettleRound(gpus, prev, cur, settleStableThresholdMB) {
 			return
 		}

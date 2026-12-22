@@ -1971,7 +1971,7 @@ func maybeOptimizeCalibration(ctx context.Context, req *launchRequest, cfg *conf
 	if be != nil {
 		preferred = be.Path
 	}
-	decision, report, runErr := runSupportIncidentFn(ctx, cfg, caps, preferred, incident, online)
+	decision, report, runErr := runSupportIncidentFn(ctx, cfg, ownCards(req, caps), preferred, incident, online)
 	var decisionPtr *advisor.Decision
 	if runErr == nil {
 		decisionPtr = &decision
