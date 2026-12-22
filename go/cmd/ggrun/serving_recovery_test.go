@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -710,6 +711,27 @@ func TestReleaseRefusesBesideALivingBackend(t *testing.T) {
 	}
 }
 
+// A card that turns hot while the old backend goes away ends the wait at once,
+// also when the check would pass a moment later.
+func TestReleaseEndsOnARefusedStartCheck(t *testing.T) {
+	root := t.TempDir()
+	busCard(t, root, cardA, 10, true)
+	busCard(t, root, cardB, 10, true)
+	w := fakeRelease(root)
+	checks := 0
+	w.startCheck = func() error {
+		if checks++; checks == 1 {
+			return errors.New("junction 111 C >= stop 110 C")
+		}
+		return nil
+	}
+	err := w.run(make(chan struct{}))
+	var refused *server.StartRefused
+	if !errors.As(err, &refused) || checks != 1 || recoveryExitStatus(err) != exitNoRestart {
+		t.Fatalf("after %d checks: %v", checks, err)
+	}
+}
+
 func TestReleaseWaitsForHostMemory(t *testing.T) {
 	root := t.TempDir()
 	busCard(t, root, cardA, 10, true)
@@ -815,5 +837,132 @@ func TestServingCardsAreTheCardsOfThePlan(t *testing.T) {
 	}
 	if got := servingCards(&placement.Strategy{Type: placement.CPUOnly}, caps, physical, baseline); len(got) != 0 {
 		t.Fatalf("a CPU plan watches %+v", got)
+	}
+}
+
+// A server on several AMD cards that dies is restarted with its own command. One
+// that dies out of memory is planned again, by the planner that made its plan.
+func TestServingOnAMDCardsRecovers(t *testing.T) {
+	noDelays(t)
+	for _, subset := range []bool{true, false} {
+		for _, c := range []struct {
+			name  string
+			lines []string
+			sized bool
+		}{
+			{"sized allocation", []string{"ggml_backend_cuda_buffer_type_alloc_buffer: allocating 1500.00 MiB on device 4: cudaMalloc failed: out of memory"}, true},
+			{"abort", []string{"ROCm error: out of memory", "  current device: 4, in function ggml_cuda_op_mul_mat at ggml-cuda.cu:2200", "ggml-cuda.cu:114: ROCm error"}, false},
+		} {
+			t.Run(fmt.Sprintf("%s, card subset %v", c.name, subset), func(t *testing.T) {
+				l := newSubsetLaunch(t, "", "0", "False", c.lines...)
+				if !subset {
+					l.req.cardSubset = nil
+				}
+				strategy, args := l.plan(t)
+				recovery := newLaunchMemoryRecovery()
+				p, strategy, args, err := startLaunchWithCUDAOOMRecoveryState(l.req, l.cfg, l.model, strategy, l.be, l.caps, args, 30*time.Second, recovery)
+				defer func() { _ = p.Stop() }()
+				if err != nil || usesCardSubset(strategy) != subset || slices.Contains(args, "--device") != subset {
+					t.Fatalf("devices %v, %v: %q", strategy.Devices, err, args)
+				}
+				ended := func() (code int, logData string) {
+					t.Helper()
+					if !waitForShutdownCrashOrWedge(processWatch{p}, make(chan struct{}), backendBaseURL(l.req)+"/health", fastServingWatch) {
+						t.Fatal("the end was not seen")
+					}
+					code, _ = awaitExitCode(p)
+					return code, p.LogBuf.String()
+				}
+
+				if server, err := os.FindProcess(serverProcessPID(p)); err != nil || server.Kill() != nil {
+					t.Fatal("no server to kill")
+				}
+				if _, logData := ended(); unrecognizedCrashMessage(logData) == "" {
+					t.Fatal("no cause")
+				} else if _, _, _, _, oom := runtimeLogCUDAOOM(logData, l.caps, l.model, nil, nil); oom {
+					t.Fatal("a killed server counts as out of memory")
+				}
+				r := backendRecovery{budget: &restartBudget{}, release: func(<-chan struct{}) error { return p.Stop() }, say: func(string) {}, start: func() error {
+					p, err = startServingAgain(l.req, l.cfg, l.model, l.be, l.caps, args)
+					return err
+				}}
+				if err := r.run(make(chan struct{}), "killed"); err != nil {
+					t.Fatal(err)
+				}
+				if loads := loadedArgvs(t, l.loads); len(loads) != 2 || loads[0] != loads[1] {
+					t.Fatalf("restarted with another command: %q", loads)
+				}
+
+				if resp, err := http.Get(backendBaseURL(l.req) + "/crash"); err == nil {
+					resp.Body.Close()
+				}
+				code, logData := ended()
+				device, allocMB, estimated, _, oom := runtimeLogCUDAOOM(logData, l.caps, l.model, nil, nil)
+				if !oom || device != 4 || allocMB <= 0 || estimated == c.sized || backendStoppedOnPurpose(code) {
+					t.Fatalf("exit %d, out of memory %v on card %d, %d MiB, estimated %v", code, oom, device, allocMB, estimated)
+				}
+				_ = p.Stop()
+				tag := scopedProbeBackendTagForStrategy(l.req, l.model, l.be, strategy)
+				record := func(prior map[int]int) error {
+					return recordAbortGrowth(l.cfg.CacheDir, l.model, strategy, tag, l.caps.GPUs, device, allocMB, estimated, prior)
+				}
+				if err := record(nil); err != nil {
+					t.Fatal(err)
+				}
+				next, nextArgs, err := escalateSizelessRuntimeOOM(estimated, func() (*placement.Strategy, []string, error) {
+					return replanServingOOM(l.req, l.cfg, l.model, l.be, l.caps, strategy, args, device, allocMB, recovery)
+				}, func() error {
+					prior := placement.RuntimeGraphGrowthByGPU(l.cfg.CacheDir, l.model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, tag, l.caps.GPUs, strategy.Parallel)
+					allocMB = sizelessCUDAOOMReserveMB(l.caps, l.model, device, prior)
+					return record(prior)
+				})
+				if !subset {
+					// All experts are on the cards, and the default planner has no
+					// other split for that: the launch ends (TestServingOOMReplan).
+					if !errors.Is(err, errRuntimeOOMReplanIdentical) {
+						t.Fatal(err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if refused := l.req.cardSubset.refused; len(refused) != 1 || refused[0].Device != 4 {
+					t.Fatalf("the card-subset planner did not learn of the failure: %+v", refused)
+				}
+				if !usesCardSubset(next) || formatCommand(nextArgs) == formatCommand(args) ||
+					next.TensorSplit[4] >= strategy.TensorSplit[4] && next.ContextSize >= strategy.ContextSize {
+					t.Fatalf("after %v %v at %d: %v %v at %d", strategy.Devices, strategy.TensorSplit, strategy.ContextSize, next.Devices, next.TensorSplit, next.ContextSize)
+				}
+				var served []string
+				if p, _, served, err = startLaunchWithCUDAOOMRecoveryState(l.req, l.cfg, l.model, next, l.be, l.caps, nextArgs, 30*time.Second, recovery); err != nil {
+					t.Fatal(err)
+				}
+				if loads := loadedArgvs(t, l.loads); len(loads) != 3 || !slices.Contains(served, "--device") {
+					t.Fatalf("loads %q", loads)
+				}
+			})
+		}
+	}
+}
+
+// The default planner answers with fewer experts on the card that ran out.
+func TestServingOOMReplan(t *testing.T) {
+	l := newSubsetLaunch(t, "", "0", "False")
+	l.req.cardSubset = nil
+	for i := range l.caps.GPUs {
+		l.caps.GPUs[i].VRAMTotalMB = amdPlanCardMB / 2
+	}
+	strategy, args := l.plan(t)
+	tag := scopedProbeBackendTagForStrategy(l.req, l.model, l.be, strategy)
+	if err := recordAbortGrowth(l.cfg.CacheDir, l.model, strategy, tag, l.caps.GPUs, 4, 1500, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	next, nextArgs, err := replanServingOOM(l.req, l.cfg, l.model, l.be, l.caps, strategy, args, 4, 1500, newLaunchMemoryRecovery())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usesCardSubset(next) || slices.Contains(nextArgs, "--device") || next.TensorSplit[4] >= strategy.TensorSplit[4] {
+		t.Fatalf("after %v: devices %v, split %v", strategy.TensorSplit, next.Devices, next.TensorSplit)
 	}
 }

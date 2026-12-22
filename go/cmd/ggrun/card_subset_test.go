@@ -215,7 +215,8 @@ type subsetLaunch struct {
 // newSubsetLaunch builds the fixture. overMB is a Python expression over n (the
 // number of cards, 0 without --device) and ctx: what the last card of an argv
 // is short of. crash is one that makes the load run out of memory there.
-// It then prints crashLog, or without one the sized failure on the last card.
+// It then prints crashLog, or without one the sized failure on the last card;
+// a server that came up does so, and dies, when /crash is asked for.
 func newSubsetLaunch(t *testing.T, ctxFlag, overMB, crash string, crashLog ...string) *subsetLaunch {
 	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
@@ -271,7 +272,7 @@ for c in cards:
 print("Host", 600, 0, 100)
 `)
 	write(filepath.Join(dir, "llama-server"), common+`
-import http.server
+import http.server, os
 if val("--list-devices") or "--list-devices" in a:
     sys.exit(0)
 open("`+l.loads+`", "a").write(" ".join(a[1:]) + "\n")
@@ -289,13 +290,18 @@ if `+crash+`:
     sys.exit(1)
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/crash":
+            print(`+crashText+`, file=sys.stderr, flush=True)
+            os._exit(134)
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(b'{"status":"ok"}')
     def log_message(self, *a):
         pass
-http.server.HTTPServer(("127.0.0.1", int(val("--port"))), H).serve_forever()
+s = http.server.HTTPServer(("127.0.0.1", int(val("--port"))), H)
+print("main: model loaded", file=sys.stderr, flush=True)
+s.serve_forever()
 `)
 	// The n-gram model without its table: an ordinary MoE.
 	l.model = amdPlanMoENgram()

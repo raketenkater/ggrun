@@ -566,8 +566,8 @@ func amdKVProbeRefusal(caps *detect.Capabilities) error {
 const amdStopExitCode = 4
 
 // exitOnAMDStop ends ggrun when the temperature stop, not a crash, ended the
-// server; otherwise it returns. p may be nil.
-func exitOnAMDStop(p *server.Process, stopCompanions func()) {
+// server; otherwise it returns. p may be nil; idle are the plan's idleCards.
+func exitOnAMDStop(p *server.Process, idle []string, stopCompanions func()) {
 	why := amdStopReason()
 	if why == "" {
 		return
@@ -576,7 +576,7 @@ func exitOnAMDStop(p *server.Process, stopCompanions func()) {
 		_ = p.Stop()
 	}
 	stopCompanions()
-	fmt.Fprintf(os.Stderr, "[launch] the AMD temperature stop ended the server, this is not a crash: %s. Check cooling and the card, then launch again.\n", why)
+	fmt.Fprintf(os.Stderr, "[launch] the AMD temperature stop ended the server, this is not a crash: %s. Check cooling and the card, then launch again.%s\n", why, idleCardHint(why, idle))
 	os.Exit(amdStopExitCode)
 }
 

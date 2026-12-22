@@ -7637,7 +7637,7 @@ func cmdLaunch(args []string) {
 	printInheritedServerEnv("launch", req, be, serverArgs)
 	p, strategy, serverArgs, err := startLaunchWithCUDAOOMRecoveryState(req, cfg, model, strategy, be, caps, serverArgs, startupAdmissionWindow(model), launchRecovery)
 	if err != nil {
-		exitOnAMDStop(p, claudeAuto.stop)
+		exitOnAMDStop(p, idleCards(strategy, runtimeCaps), claudeAuto.stop)
 		claudeAuto.stop()
 		if releaseErr := stopFailedLaunchBeforeAdvisor(p, caps, 30*time.Second); releaseErr != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", releaseErr)
@@ -7673,7 +7673,7 @@ func cmdLaunch(args []string) {
 		}
 		p, strategy, serverArgs, claudeAuto, err = retryStartWithAdvisor(req, cfg, model, be, caps, strategy, err, relaunchAdmissionWindow(model), launchRecovery)
 		if err != nil {
-			exitOnAMDStop(p, claudeAuto.stop)
+			exitOnAMDStop(p, idleCards(strategy, runtimeCaps), claudeAuto.stop)
 			fmt.Fprintf(os.Stderr, "Error starting server: %v\n", err)
 			os.Exit(1)
 		}
@@ -7703,7 +7703,7 @@ func cmdLaunch(args []string) {
 	if len(plannedCandidates) >= 2 {
 		p, strategy, serverArgs, pendingCalibration = runCalibration(req, cfg, model, be, caps, strategy, serverArgs, timeout, p, launchRecovery, resourceBaseline, plannedCandidates)
 		if p == nil {
-			exitOnAMDStop(nil, claudeAuto.stop)
+			exitOnAMDStop(nil, idleCards(strategy, runtimeCaps), claudeAuto.stop)
 			claudeAuto.stop()
 			fmt.Fprintf(os.Stderr, "Error: calibration left no running server\n")
 			os.Exit(1)
@@ -7747,7 +7747,7 @@ func cmdLaunch(args []string) {
 	if err := runWatchingBackend(processWatch{p}, backendBaseURL(req)+"/health", verifyWatch, func() error {
 		return verifyAndActivateLaunch(req, cfg, model, be, runtimeCaps, strategy, serverArgs, claudeRouterURL, processWatch{p})
 	}); err != nil {
-		exitOnAMDStop(p, claudeAuto.stop)
+		exitOnAMDStop(p, idleCards(strategy, runtimeCaps), claudeAuto.stop)
 		_ = p.Stop()
 		claudeAuto.stop()
 		fmt.Fprintf(os.Stderr, "Error verifying server profile: %v\n", err)
@@ -7869,7 +7869,7 @@ func cmdLaunch(args []string) {
 		} else {
 			benchmarkErr = runOneShotBenchmark(req.Host, req.Port, filepath.Base(req.ModelPath))
 		}
-		exitOnAMDStop(p, claudeAuto.stop)
+		exitOnAMDStop(p, idleCards(strategy, runtimeCaps), claudeAuto.stop)
 		stopErr := p.Stop()
 		if stopErr != nil {
 			fmt.Fprintf(os.Stderr, "[launch] stop after benchmark: %v\n", stopErr)
@@ -7893,7 +7893,8 @@ func cmdLaunch(args []string) {
 	}
 	say := func(line string) { fmt.Fprintf(os.Stderr, "[launch] %s\n", line) }
 	cards := measureHeld(servingCards(strategy, runtimeCaps, visibleToPhysical, resourceBaseline), servingCardUsedMB)
-	monitor := newServingMonitor(cfg, backendBaseURL(req), serverArgs, servingCardWatch("/", cards, cardLostAfter), say)
+	idle := idleCards(strategy, runtimeCaps)
+	monitor := newServingMonitor(cfg, backendBaseURL(req), serverArgs, servingCardWatch("/", cards, idle, cardLostAfter), say)
 	family := familyOf(p)
 	progressLog := &swapLog{}
 	progressLog.set(p)
@@ -7947,7 +7948,7 @@ func cmdLaunch(args []string) {
 			if errors.Is(err, errServingStopped) {
 				return 0, false
 			}
-			say(err.Error() + ".")
+			say(err.Error() + "." + idleCardHint(err.Error(), idle))
 			return recoveryExitStatus(err), false
 		}
 
@@ -7967,7 +7968,7 @@ func cmdLaunch(args []string) {
 		// adopt makes a ready backend the serving one.
 		adopt := func(newP *server.Process, newStrategy *placement.Strategy, newArgs []string) (status int, serving bool) {
 			p, strategy, serverArgs = newP, newStrategy, newArgs
-			monitor.cards = servingCardWatch("/", cards, cardLostAfter)
+			monitor.cards = servingCardWatch("/", cards, idle, cardLostAfter)
 			monitor.retime(cfg, serverArgs)
 			family = familyOf(p)
 			progressLog.set(p)
@@ -8042,6 +8043,7 @@ func cmdLaunch(args []string) {
 				}
 				fmt.Printf("[launch] %s\n", displayCommand(nextArgs))
 				newP, newStrategy, newArgs, err := startLaunchWithCUDAOOMRecoveryState(req, cfg, model, nextStrategy, be, caps, nextArgs, relaunchAdmissionWindow(model), launchRecovery)
+				idle = idleCards(newStrategy, runtimeCaps)
 				if stopRequested(stop) {
 					if newP != nil {
 						p = newP
@@ -8199,10 +8201,7 @@ func cmdLaunch(args []string) {
 			}
 
 			nextStrategy, nextArgs, err := escalateSizelessRuntimeOOM(estimated, func() (*placement.Strategy, []string, error) {
-				if usesCardSubset(strategy) {
-					return replanCardSubset(req, cfg, model, be, caps, strategy, serverArgs, device, allocMB, launchRecovery)
-				}
-				return replanAfterRuntimeOOM(req, cfg, model, be, caps, serverArgs, strategy, launchRecovery)
+				return replanServingOOM(req, cfg, model, be, caps, strategy, serverArgs, device, allocMB, launchRecovery)
 			}, func() error {
 				prior := placement.RuntimeGraphGrowthByGPU(cfg.CacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, cacheBackendTag, growthCaps.GPUs, strategy.Parallel)
 				allocMB = sizelessCUDAOOMReserveMB(growthCaps, model, device, prior)
@@ -8210,7 +8209,7 @@ func cmdLaunch(args []string) {
 				return recordAbortGrowth(cfg.CacheDir, model, strategy, cacheBackendTag, growthCaps.GPUs, device, allocMB, true, prior)
 			})
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "[launch] re-plan after runtime OOM failed: %v\n", err)
+				fmt.Fprintf(os.Stderr, "[launch] re-plan after runtime OOM failed: %v%s\n", err, cardSubsetAdvice(strategy))
 				return 1
 			}
 			if status, serving := relaunch(nextStrategy, nextArgs); !serving {
@@ -8306,7 +8305,7 @@ func cmdLaunch(args []string) {
 			if msg := claudeClientExitMessage(code); msg != "" {
 				fmt.Fprintln(os.Stderr, msg)
 			}
-			exitOnAMDStop(p, claudeAuto.stop)
+			exitOnAMDStop(p, idleCards(strategy, runtimeCaps), claudeAuto.stop)
 			if err := p.Stop(); err != nil {
 				fmt.Fprintf(os.Stderr, "[launch] stop after claude: %v\n", err)
 			}
@@ -8495,6 +8494,17 @@ func invalidateRuntimeOOMLaunch(req *launchRequest, cfg *config.Config, model *p
 		}
 	}
 	return nil
+}
+
+// replanServingOOM is the plan after an out-of-memory while serving, from the
+// planner that made the failed one.
+func replanServingOOM(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities,
+	failed *placement.Strategy, failedArgs []string, device, allocMB int, launchRecovery *launchMemoryRecovery,
+) (*placement.Strategy, []string, error) {
+	if usesCardSubset(failed) {
+		return replanCardSubset(req, cfg, model, be, caps, failed, failedArgs, device, allocMB, launchRecovery)
+	}
+	return replanAfterRuntimeOOM(req, cfg, model, be, caps, failedArgs, failed, launchRecovery)
 }
 
 // replanAfterRuntimeOOM derives a fresh placement after a post-health CUDA

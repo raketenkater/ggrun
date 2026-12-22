@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -260,7 +261,10 @@ func servingCards(strategy *placement.Strategy, runtimeCaps *detect.Capabilities
 	}
 	var cards []servingCard
 	for i, g := range runtimeCaps.GPUs {
-		// A card the split leaves out may belong to another program.
+		// A card the plan leaves out may belong to another program.
+		if usesCardSubset(strategy) && !slices.Contains(strategy.Devices, i) {
+			continue
+		}
 		if strategy.OTString == "" && len(strategy.TensorSplit) == len(runtimeCaps.GPUs) && strategy.TensorSplit[i] == 0 {
 			continue
 		}
@@ -273,12 +277,39 @@ func servingCards(strategy *placement.Strategy, runtimeCaps *detect.Capabilities
 	return cards
 }
 
+// idleCards are the addresses of the selected cards that a card-subset plan does
+// not use.
+func idleCards(strategy *placement.Strategy, runtimeCaps *detect.Capabilities) []string {
+	if !usesCardSubset(strategy) || runtimeCaps == nil {
+		return nil
+	}
+	var idle []string
+	for i, g := range runtimeCaps.GPUs {
+		if address, ok := detect.CanonicalPCIAddress(g.PCIBusID); ok && !slices.Contains(strategy.Devices, i) {
+			idle = append(idle, address)
+		}
+	}
+	return idle
+}
+
+// idleCardHint is the way out when why, a temperature stop, names an idle card:
+// the stop watches every selected card.
+func idleCardHint(why string, idle []string) string {
+	for _, address := range idle {
+		if strings.Contains(why, address) {
+			return " " + address + " is selected but not used by this plan; leave it out with --gpus."
+		}
+	}
+	return ""
+}
+
 // servingCardWatch watches the plan's cards and every card the temperature stop
-// watches: one that leaves the bus is lost, not only unreadable.
-func servingCardWatch(root string, cards []servingCard, lostAfter time.Duration) *cardWatch {
+// watches, except the idle ones: one that leaves the bus is lost, not only
+// unreadable.
+func servingCardWatch(root string, cards []servingCard, idle []string, lostAfter time.Duration) *cardWatch {
 	cards = slices.Clone(cards)
 	for _, pci := range amdWatchedCards() {
-		if !slices.ContainsFunc(cards, func(c servingCard) bool { return c.Address == pci }) {
+		if !slices.Contains(idle, pci) && !slices.ContainsFunc(cards, func(c servingCard) bool { return c.Address == pci }) {
 			cards = append(cards, servingCard{Name: "AMD", Address: pci})
 		}
 	}

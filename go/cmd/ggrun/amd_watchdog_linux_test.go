@@ -781,6 +781,30 @@ func TestAMDGuardProcess(t *testing.T) {
 		if !waitGone(target.Process.Pid) {
 			t.Fatal("the watchdog that could not arm must still stop the backend")
 		}
+		if why, unreadable := g.stopReason(); why == "" || unreadable || g.lift() == nil {
+			t.Fatalf("not final: %q, unreadable %v", why, unreadable)
+		}
+	})
+
+	t.Run("does not end", func(t *testing.T) {
+		var stopped []int
+		g := newGuard(t.TempDir(), &stopped)
+		g.exe = filepath.Join(t.TempDir(), "watchdog")
+		if err := os.WriteFile(g.exe, []byte("#!/bin/sh\necho armed\nkill -9 \"$3\"\nexec sleep 60\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		target := startTarget(t, false)
+		if err := g.start(&server.Process{Cmd: target}); err != nil {
+			t.Fatal(err)
+		}
+		defer syscall.Kill(g.watchdogPID, syscall.SIGKILL)
+		if !waitGone(target.Process.Pid) {
+			t.Fatal("backend not stopped")
+		}
+		g.armWait = 100 * time.Millisecond
+		if why, unreadable := g.stopReason(); !strings.Contains(why, "did not end within") || unreadable || g.lift() == nil {
+			t.Fatalf("not final: %q, unreadable %v", why, unreadable)
+		}
 	})
 }
 
@@ -1224,7 +1248,7 @@ func TestExitOnAMDStop(t *testing.T) {
 	const env = "GGRUN_TEST_EXIT_ON_AMD_STOP"
 	if why, child := os.LookupEnv(env); child {
 		launchAMDGuard = &amdGuard{stopped: why, tripFile: filepath.Join(t.TempDir(), "none")}
-		exitOnAMDStop(nil, func() { fmt.Fprintln(os.Stderr, "companions stopped") })
+		exitOnAMDStop(nil, []string{wdCardB}, func() { fmt.Fprintln(os.Stderr, "companions stopped") })
 		os.Exit(0)
 	}
 	for why, want := range map[string]int{"card junction 111 C >= stop 110 C": amdStopExitCode, "": 0} {
@@ -1233,6 +1257,15 @@ func TestExitOnAMDStop(t *testing.T) {
 		out, _ := cmd.CombinedOutput()
 		if got := cmd.ProcessState.ExitCode(); got != want || strings.Contains(string(out), "not a crash: "+why) != (want != 0) || strings.Contains(string(out), "companions stopped") != (want != 0) {
 			t.Errorf("reason %q: exit %d, want %d\n%s", why, got, want, out)
+		}
+	}
+	// A card the plan leaves out is watched too; the message then has a way out.
+	for card, want := range map[string]bool{wdCardA: false, wdCardB: true} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestExitOnAMDStop$")
+		cmd.Env = append(os.Environ(), env+"="+card+" temp2_input unreadable")
+		out, _ := cmd.CombinedOutput()
+		if got := strings.Contains(string(out), "launch again. "+wdCardB+" is selected but not used by this plan; leave it out with --gpus."); got != want {
+			t.Errorf("%s: way out %v, want %v\n%s", card, got, want, out)
 		}
 	}
 	unit, err := os.ReadFile(filepath.Join("..", "..", "..", "examples", "systemd", "ggrun.service"))

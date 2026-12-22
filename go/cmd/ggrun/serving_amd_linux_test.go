@@ -9,11 +9,14 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/raketenkater/ggrun/pkg/detect"
+	"github.com/raketenkater/ggrun/pkg/placement"
 	"github.com/raketenkater/ggrun/pkg/server"
 )
 
@@ -121,7 +124,7 @@ func newAMDServing(t *testing.T) *amdServing {
 	}
 	t.Cleanup(func() { _ = s.p.Stop() })
 	// The plan does not use the card: the temperature stop alone names it.
-	s.watch = servingCardWatch(root, nil, 50*time.Millisecond)
+	s.watch = servingCardWatch(root, nil, nil, 50*time.Millisecond)
 	return s
 }
 
@@ -350,5 +353,56 @@ func TestRestartRefusedByASensorIsTriedAgain(t *testing.T) {
 	starts = -10
 	if err := r.run(make(chan struct{}), "x"); err == nil || recoveryExitStatus(err) != exitNoRestart || starts != -10 {
 		t.Fatalf("over the budget: starts=%d err=%v", starts, err)
+	}
+}
+
+// A card-subset plan leaves cards to other programs: the bus watch and the wait
+// for free memory take the plan's cards only, the temperature stop all of them.
+func TestCardsOutsideACardSubset(t *testing.T) {
+	resetStartHooks(t)
+	root := t.TempDir()
+	caps := &detect.Capabilities{}
+	for i, pci := range []string{wdCardA, wdCardB} {
+		newFakeCard(t, root, pci, 110)
+		busCard(t, root, pci, 10, true)
+		caps.GPUs = append(caps.GPUs, detect.GPU{Index: i, Name: "AMD Test Card", PCIBusID: pci, VRAMTotalMB: 32000})
+	}
+	if err := installAMDGuard(amdRequest(false, wdCardA, wdCardB), nil, nil, amdHostChecks{Root: root, BusyMiB: amdBusyMiB}, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		strategy *placement.Strategy
+		used     []string
+		idle     []string
+	}{
+		"subset":     {&placement.Strategy{Devices: []int{1}, TensorSplit: []float64{0, 1}}, []string{wdCardB}, []string{wdCardA}},
+		"subset -ot": {&placement.Strategy{Devices: []int{1}, TensorSplit: []float64{0, 1}, OTString: "x=CPU"}, []string{wdCardB}, []string{wdCardA}},
+		"every card": {&placement.Strategy{TensorSplit: []float64{1, 1}}, []string{wdCardA, wdCardB}, nil},
+		// Without --device the backend opens a card with no layers as well.
+		"split": {&placement.Strategy{TensorSplit: []float64{0, 1}}, []string{wdCardB}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cards, idle := servingCards(tc.strategy, caps, nil, nil), idleCards(tc.strategy, caps)
+			var used []string
+			for _, c := range cards {
+				used = append(used, c.Address)
+			}
+			if !slices.Equal(used, tc.used) || !slices.Equal(idle, tc.idle) {
+				t.Fatalf("used %v, idle %v", used, idle)
+			}
+			for _, pci := range []string{wdCardA, wdCardB} {
+				watch := servingCardWatch(root, cards, idle, 0)
+				busCard(t, root, pci, 10, false)
+				watch.lost()
+				lost := watch.lost()
+				busCard(t, root, pci, 10, true)
+				if want := !slices.Contains(tc.idle, pci); (lost != nil) != want || lost != nil && lost.Address != pci {
+					t.Errorf("%s left the bus: lost %v", pci, lost)
+				}
+			}
+		})
+	}
+	if got := amdWatchedCards(); !slices.Equal(got, []string{wdCardA, wdCardB}) {
+		t.Fatalf("the temperature stop covers %v", got)
 	}
 }
