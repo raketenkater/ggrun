@@ -7486,25 +7486,6 @@ func cmdLaunch(args []string) {
 		os.Exit(planErr.Code)
 	}
 	be, caps, strategy, serverArgs := plan.Backend, plan.Caps, plan.Strategy, plan.ServerArgv
-	if req.ClaudeCode {
-		// Recovery must use the exact final launch identity: the argv above is
-		// where the previous scoped log is looked for; rebuild it after a
-		// recovered OOM may have changed the placement.
-		planned := strategy
-		strategy, err = recoverPreviousClaudeRuntimeOOM(req, cfg, model, strategy, be, caps, serverArgs)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
-		if strategy != planned {
-			serverArgs = buildLaunchServerArgs(req, cfg, be, caps, model, strategy)
-		}
-	}
-	strategy, serverArgs, err = validateAndRepairBackendArgs(req, cfg, model, be, caps, strategy, serverArgs)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	}
 	if warning := longModelLoadWarningLimit(model, startLoadWindow(model), configHealthTimeout(cfg)); warning != "" {
 		fmt.Fprintln(os.Stderr, warning)
 	}
@@ -8746,12 +8727,14 @@ func cmdDryRun(args []string) {
 		printPlanNote(planErr.note())
 		os.Exit(planErr.Code)
 	}
+	defer plan.discardScratch()
 	strategy, be, serverArgs, envPrefix := plan.Strategy, plan.Backend, plan.ServerArgv, plan.EnvPrefix
 	if plan.Refusal != nil {
 		if !req.EmitServerArgvJSON {
 			printOptimizationSummaryFor("dry-run", strategy, true, planDeviceLabeler(plan.Req, be))
 		}
 		printPlanNote(plan.Refusal.note())
+		plan.discardScratch()
 		os.Exit(plan.Refusal.Code)
 	}
 
@@ -8764,6 +8747,7 @@ func cmdDryRun(args []string) {
 		}
 		if preflightRefusal != "" {
 			fmt.Fprintln(os.Stderr, preflightRefusal)
+			plan.discardScratch()
 			os.Exit(1)
 		}
 		planJSON := struct {
@@ -8805,6 +8789,7 @@ func cmdDryRun(args []string) {
 		}
 		if err := json.NewEncoder(os.Stdout).Encode(planJSON); err != nil {
 			fmt.Fprintf(os.Stderr, "Error writing launch plan: %v\n", err)
+			plan.discardScratch()
 			os.Exit(1)
 		}
 		return
@@ -8844,6 +8829,7 @@ func cmdDryRun(args []string) {
 	}
 	if preflightRefusal != "" {
 		fmt.Fprintln(os.Stderr, preflightRefusal)
+		plan.discardScratch()
 		os.Exit(1)
 	}
 }

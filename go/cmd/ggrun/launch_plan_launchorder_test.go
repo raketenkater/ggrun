@@ -69,9 +69,8 @@ import (
 //
 // Excluded, because they are lifecycle or need a process, a port or the
 // network: prepareRemoteClaude, ensureClaudeBeforeLaunch, the port and
-// pending-release waits, and everything from planLaunch's return on
-// (recoverPreviousClaudeRuntimeOOM, validateAndRepairBackendArgs, process
-// start). rememberClaudeSelfClassify runs; it writes only after an
+// pending-release waits, validateAndRepairBackendArgs, and everything from
+// planLaunch's return on (process start). rememberClaudeSelfClassify runs; it writes only after an
 // interactive approval, which never happens here.
 
 var updateLaunchOrderGolden = flag.Bool("update-launch-order", false, "rewrite testdata/launch_plans_launchorder_golden.json and testdata/launch_plans_golden_ext.json")
@@ -287,6 +286,7 @@ func launchOrderInputs(t *testing.T, name string, dry planInputs, req *launchReq
 	in.Detect = func() (*detect.Capabilities, error) { return dry.Inventory(req.InventoryPath) }
 	in.Model, in.ResolveBackend, in.ListVulkan, in.Note = dry.Model, dry.ResolveBackend, dry.ListVulkan, dry.Note
 	in.ContainHost = validateHostMemoryContainment
+	in.RepairArgv = nil // it runs the backend
 	in.Prepare = func(model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) error {
 		*envPrefix = applyGPUVisibility(req, backendDialect(be))
 		if vkEnv, vkErr := vulkanDeviceOrderEnv(req, be, caps, dry.ListVulkan); vkErr != nil {

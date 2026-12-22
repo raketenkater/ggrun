@@ -261,6 +261,7 @@ func TestInventoryPlanDerivesLiveReadingsFromTheInventory(t *testing.T) {
 					req.InventoryPath = ""
 				}
 				p, planErr := planLaunch(req, host.inputs(t, "reviewer", model, goldenPlanBackend(t, "")))
+				t.Cleanup(p.discardScratch)
 				if planErr != nil || p == nil {
 					t.Fatalf("plan %+v, error %+v; want a plan", p, planErr)
 				}
@@ -302,6 +303,7 @@ func TestInventoryPlanDerivesLiveReadingsFromTheInventory(t *testing.T) {
 					req.InventoryPath = ""
 				}
 				p, planErr := planLaunch(req, host.inputs(t, "nano", model, goldenPlanBackend(t, "")))
+				t.Cleanup(p.discardScratch)
 				if planErr != nil || p == nil || p.Req.ReviewerReservation == nil {
 					t.Fatalf("plan %+v, error %+v; want a plan with a reviewer seat", p, planErr)
 				}

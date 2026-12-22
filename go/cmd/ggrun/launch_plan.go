@@ -309,6 +309,9 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", mixErr), Err: mixErr}
 	}
 	if in.Policy.Launch {
+		if err := settleLaunchArgv(plan, cfg, in.RepairArgv); err != nil {
+			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
+		}
 		return plan, nil
 	}
 	// The launch's gated admission refuses some argvs before its memory
@@ -371,24 +374,94 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 			plan.EnvPrefix = key + "=" + value
 		}
 	}
-	plan.Environment, plan.MemoryHighMB, plan.MemoryMaxMB = planBackendProcess(req, caps, be, plan.ServerArgv, plan.EnvPrefix)
+	// The log and the parser are this host's; an inventory plan is about
+	// another machine's cards.
+	if !fromInventory && (req.ClaudeCode || in.RepairArgv != nil) {
+		if err := plan.settleDryRunArgv(in.RepairArgv); err != nil {
+			plan.discardScratch()
+			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
+		}
+	}
+	plan.describeProcess()
+	return plan, nil
+}
+
+// settleLaunchArgv is what a launch does with its first argv before it starts
+// anything: it looks for a runtime OOM in the previous log of this exact launch
+// and re-plans around it, and it has the backend's own parser check the flags
+// ggrun generated. A ggrun-generated dialect mismatch must be a cheap, explicit
+// pre-launch error, never a reviewer load followed by a giant backend help dump
+// from the contained memory probe. What it learns is filed in records' cache.
+func settleLaunchArgv(plan *launchPlan, records *config.Config, repair argvRepair) error {
+	req, model, be, caps := plan.Req, plan.Model, plan.Backend, plan.Caps
+	if req.ClaudeCode {
+		// Recovery must use the exact final launch identity: the first argv
+		// names the previous scoped log; rebuild it only when a recovered OOM
+		// changed the placement.
+		strategy, err := recoverPreviousClaudeRuntimeOOM(req, records, model, plan.Strategy, be, caps, plan.ServerArgv)
+		if err != nil {
+			return err
+		}
+		if strategy != plan.Strategy {
+			plan.Strategy, plan.ServerArgv = strategy, buildLaunchServerArgs(req, records, be, caps, model, strategy)
+		}
+	}
+	if repair == nil {
+		return nil
+	}
+	strategy, args, err := repair(req, records, model, be, caps, plan.Strategy, plan.ServerArgv)
+	if err != nil {
+		return err
+	}
+	plan.Strategy, plan.ServerArgv = strategy, args
+	return nil
+}
+
+// settleDryRunArgv is settleLaunchArgv on the private copy of the evidence and
+// under the launch's device variables.
+func (p *launchPlan) settleDryRunArgv(repair argvRepair) error {
+	records, err := p.scratchRecords()
+	if err != nil {
+		return fmt.Errorf("copy the saved measurements for the dry run: %w", err)
+	}
+	defer setPlanEnvironment(p.EnvPrefix, p.EnvUnset)()
+	planned := p.Strategy
+	if err := settleLaunchArgv(p, records, repair); err != nil {
+		return err
+	}
+	p.adopt(planned, p.Strategy, p.ServerArgv)
+	return nil
+}
+
+// adopt makes a re-planned strategy and argv the dry run's plan: explained like
+// the first one when the strategy changed, with a launch's paths.
+func (p *launchPlan) adopt(planned, strategy *placement.Strategy, args []string) {
+	if strategy != planned {
+		strategy = explainServingOptimization(p.Req, p.scratch, p.Model, p.Backend, p.Caps, strategy, true)
+	}
+	p.Strategy, p.ServerArgv = strategy, p.savedPaths(args)
+}
+
+// describeProcess fills in what the dry run shows beside the argv.
+func (p *launchPlan) describeProcess() {
+	req, be := p.Req, p.Backend
+	p.Environment, p.MemoryHighMB, p.MemoryMaxMB = planBackendProcess(req, p.Caps, be, p.ServerArgv, p.EnvPrefix)
 	if req.MixedVendorVulkan {
 		// The mode shows what of this environment steers the server and the
 		// fit tool; without it the dry run is today's.
 		own := launchOwnEnvKeys(req, be)
-		if key, _, ok := strings.Cut(plan.EnvPrefix, "="); ok {
+		if key, _, ok := strings.Cut(p.EnvPrefix, "="); ok {
 			own[key] = true
 		}
-		for key := range plan.Environment {
+		for key := range p.Environment {
 			own[key] = true
 		}
-		plan.InheritedEnv = inheritedServerEnv(os.Environ(), plan.ServerArgv, own)
+		p.InheritedEnv = inheritedServerEnv(os.Environ(), p.ServerArgv, own)
 	}
 	// The name a crash log would be filed under. Exposed because it is a
 	// hash: when recovery silently fails to find a previous OOM, the only
 	// way to see why is to compare this between two runs.
-	plan.LaunchScope = claudeLaunchLogScope(req, model, be, plan.ServerArgv)
-	return plan, nil
+	p.LaunchScope = claudeLaunchLogScope(req, p.Model, be, p.ServerArgv)
 }
 
 // planAfterPlacementFailure is the ladder below a first plan that failed:
@@ -478,6 +551,9 @@ type launchPlan struct {
 	// server that the plan counts as free (planAroundOwnMixedServer); nil
 	// when it counted none.
 	OwnServerHeldMB map[string]int
+	// scratch is the dry run's private copy of the saved evidence, in scratchDir.
+	scratch    *config.Config
+	scratchDir string
 }
 
 // planBackendProcess is the environment and memory scope a launch starts the
@@ -620,6 +696,9 @@ type planInputs struct {
 	// ContainHost is the host-memory containment gate. A launch waits for
 	// memory that is still being released; nil checks once.
 	ContainHost func(req *launchRequest, caps *detect.Capabilities, strategy *placement.Strategy) error
+	// RepairArgv is the backend's parser check (validateAndRepairBackendArgs);
+	// nil skips it.
+	RepairArgv argvRepair
 	// Escalate is the support-advisor step after a placement failure
 	// (escalatePlacementFailure); nil in a dry run.
 	Escalate   func(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, firstCode string, replanErr error, compute func(*launchRequest) (*placement.Strategy, error)) (*placement.Strategy, error)
@@ -661,6 +740,9 @@ type planInputs struct {
 	Note func(planNote)
 }
 
+// argvRepair is validateAndRepairBackendArgs.
+type argvRepair func(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, strategy *placement.Strategy, args []string) (*placement.Strategy, []string, error)
+
 func dryRunPlanInputs(note func(planNote)) planInputs {
 	return planInputs{
 		Policy:          dryRunPlanPolicy,
@@ -668,6 +750,7 @@ func dryRunPlanInputs(note func(planNote)) planInputs {
 		Inventory:       loadInventory,
 		Model:           parseModel,
 		ResolveBackend:  resolveLaunchBackend,
+		RepairArgv:      validateAndRepairBackendArgs,
 		ListVulkan:      listVulkanDevices,
 		HostDisplays:    detect.HostPCIDisplays,
 		FitTool:         findFitParamsBin,
