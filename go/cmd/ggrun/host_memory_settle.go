@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -57,6 +58,22 @@ func validateHostMemoryContainmentSettled(req *launchRequest, caps *detect.Capab
 		}
 	}
 	return err
+}
+
+// hostMemoryCeilingError is the containment refusal that free memory decides.
+type hostMemoryCeilingError struct{ message string }
+
+func (e *hostMemoryCeilingError) Error() string { return e.message }
+
+// dryRunMemoryWaitNote ends a dry run's refusal for lack of host memory: right
+// after a server stopped, a launch may still start where the dry run, which
+// checks once, refuses. "" for any other error.
+func dryRunMemoryWaitNote(err error) string {
+	var ceiling *hostMemoryCeilingError
+	if !errors.As(err, &ceiling) {
+		return ""
+	}
+	return fmt.Sprintf(". A launch waits up to %d s for memory a stopped server is still returning; a dry run checks once", int(defaultHostMemorySettle.limit.Seconds()))
 }
 
 func validateHostMemoryContainmentWaiting(req *launchRequest, caps *detect.Capabilities, strategy *placement.Strategy) error {

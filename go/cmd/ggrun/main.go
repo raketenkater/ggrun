@@ -4041,10 +4041,10 @@ func validateHostMemoryContainment(req *launchRequest, caps *detect.Capabilities
 			plannedReserve = strategy.CRAM
 		}
 		if strategy.PlannedHostFootprintMB+plannedReserve > ceiling {
-			return fmt.Errorf(
+			return &hostMemoryCeilingError{fmt.Sprintf(
 				"planned host footprint %d MiB + required reserve %d MiB (cgroup headroom %d MiB, CRAM %d MiB) exceeds the %d MiB whole-host ceiling; refusing to launch a server that cannot be contained (re-plan with fewer CPU expert layers)",
 				strategy.PlannedHostFootprintMB, plannedReserve, req.CgroupHeadroomMB, strategy.CRAM, ceiling,
-			)
+			)}
 		}
 	}
 	return nil

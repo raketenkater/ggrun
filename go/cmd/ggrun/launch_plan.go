@@ -298,6 +298,9 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	plan := &launchPlan{Req: req, Config: cfg, Caps: caps, Model: model, Backend: be, Strategy: strategy, OwnServerHeldMB: ownServerHeldMB}
 	if refused != nil {
 		plan.Refusal = &planError{Code: 1, Message: fmt.Sprintf("Error: %v", refused), Err: refused}
+		if !in.Policy.Launch && !fromInventory {
+			plan.Refusal.Message += dryRunMemoryWaitNote(refused)
+		}
 		return plan, nil
 	}
 	// On this host the memory oracle prices the argv and decides, as in a launch

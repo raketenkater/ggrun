@@ -203,7 +203,7 @@ func dryRunPreflight(plan *launchPlan, replanned bool) (lines []string, refusal 
 		if out := recovery.dryRun.Last; out.DoesNotFit {
 			refused += fmt.Sprintf(" (last argv checked: %s)", out.Summary)
 		}
-		return nil, &planError{Code: 1, Message: refused, Err: err}, false
+		return nil, &planError{Code: 1, Message: refused + dryRunMemoryWaitNote(err), Err: err}, false
 	}
 	plan.adopt(planned, strategy, args)
 	if formatCommand(plan.ServerArgv) != before {

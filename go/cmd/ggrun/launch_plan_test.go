@@ -746,3 +746,51 @@ func TestLaunchWarnsBeforeItWaits(t *testing.T) {
 		}
 	}
 }
+
+// A launch waits for host memory a stopped server is still returning, the dry
+// run does not: only its refusal over that memory says so.
+func TestDryRunSaysThatALaunchWaitsForMemory(t *testing.T) {
+	launchOrderTestEnv(t)
+	launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "mixed3/moe/memory-wait"}}, func(t *testing.T) {
+		const note = "A launch waits up to 90 s for memory a stopped server is still returning; a dry run checks once"
+		full := &hostMemoryCeilingError{"exceeds the ceiling"}
+		for _, c := range []struct {
+			name              string
+			launch, inventory bool
+			err               error
+			want              string
+		}{
+			{"dry run", false, false, full, "Error: exceeds the ceiling. " + note},
+			{"launch", true, false, full, "Error: exceeds the ceiling"},
+			{"inventory", false, true, full, "Error: exceeds the ceiling"},
+			{"another refusal", false, false, errors.New("no RAM limit"), "Error: no RAM limit"},
+		} {
+			req, model := planLaunchFixture(t, "mixed3", "moe", "--no-mmap")
+			in := goldenPlanInputs(t, c.name, model, goldenPlanBackend(t, ""), nil)
+			in.Policy.Launch = c.launch
+			if !c.inventory {
+				path := req.InventoryPath
+				req.InventoryPath = ""
+				in.Detect = func() (*detect.Capabilities, error) { return planLaunchSilentInventory(path) }
+			}
+			in.ContainHost = func(*launchRequest, *detect.Capabilities, *placement.Strategy) error { return c.err }
+			plan, planErr := planLaunch(req, in)
+			if planErr != nil || plan.Refusal == nil {
+				t.Fatalf("%s: %+v %+v", c.name, plan, planErr)
+			}
+			if got := plan.Refusal.Message; !strings.HasPrefix(got, c.want) || strings.Contains(got, note) != strings.Contains(c.want, note) {
+				t.Errorf("%s: %q, want %q", c.name, got, c.want)
+			}
+		}
+
+		// The memory admission's own containment check, on a CPU plan: nothing to
+		// re-plan.
+		plan, _ := dryRunPreflightPlan(t, gatedOracleRows, 10, 0)
+		plan.Req.RamBudgetMB, plan.Req.CgroupHeadroomMB = 1000, 500
+		plan.Strategy.Type, plan.Strategy.PlannedHostFootprintMB = placement.CPUOnly, 5000
+		plan.Caps.GPUs, plan.Caps.RAM = nil, detect.RAMInfo{TotalMB: 16384, FreeMB: 16384}
+		if _, refusal := dryRunPreflightOnce(plan); !strings.Contains(refusal, "whole-host ceiling") || !strings.HasSuffix(refusal, note) {
+			t.Errorf("admission refusal %q", refusal)
+		}
+	})
+}
