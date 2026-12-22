@@ -3484,7 +3484,7 @@ func buildMoEOffload(s *Strategy, caps *detect.Capabilities, model *ModelProfile
 				runtimeGrowthMB = related[g.Index]
 			}
 		} else if pc != nil {
-			if newer := newerAbortEstimates(opts.CacheDir, model, caps.GPUs, s.Parallel, pc.ModTime)[g.Index]; newer > runtimeGrowthMB {
+			if newer := newerAbortEstimates(opts.CacheDir, model, caps.GPUs, s.Parallel, opts.BackendTag, pc.ModTime)[g.Index]; newer > runtimeGrowthMB {
 				runtimeGrowthMB = newer
 			}
 		}
@@ -8224,7 +8224,7 @@ func RuntimeGraphGrowthByGPU(cacheDir string, model *ModelProfile, ctxSize, ubat
 // This does NOT relax the compute-buffer cache either -- slot count really does
 // change that measurement.
 func RelatedModelRuntimeGraphGrowth(cacheDir string, model *ModelProfile, gpus []detect.GPU, parallel int, backendTag string) map[int]int {
-	measured, newestMeasured, estimates := relatedGrowthEvidence(cacheDir, model, gpus, parallel)
+	measured, newestMeasured, estimates := relatedGrowthEvidence(cacheDir, model, gpus, parallel, backendTag)
 	byDevice := map[int]int{}
 	for dev, v := range measured {
 		byDevice[dev] = v
@@ -8244,8 +8244,8 @@ func RelatedModelRuntimeGraphGrowth(cacheDir string, model *ModelProfile, gpus [
 
 // RelatedMeasuredRuntimeGraphGrowth is the measured-only view of the related
 // keys: per device, the largest growth that was observed rather than guessed.
-func RelatedMeasuredRuntimeGraphGrowth(cacheDir string, model *ModelProfile, gpus []detect.GPU, parallel int) map[int]int {
-	measured, _, _ := relatedGrowthEvidence(cacheDir, model, gpus, parallel)
+func RelatedMeasuredRuntimeGraphGrowth(cacheDir string, model *ModelProfile, gpus []detect.GPU, parallel int, backendTag string) map[int]int {
+	measured, _, _ := relatedGrowthEvidence(cacheDir, model, gpus, parallel, backendTag)
 	if len(measured) == 0 {
 		return nil
 	}
@@ -8263,8 +8263,8 @@ type carriedEstimate struct {
 // any related key after since. An exact key's own measurement is evidence only
 // up to the next abort: MiniMax-M3 planned on a key holding a 22 MiB measurement
 // while a newer abort on another key had filed 3,204 MiB.
-func newerAbortEstimates(cacheDir string, model *ModelProfile, gpus []detect.GPU, parallel int, since time.Time) map[int]int {
-	_, _, estimates := relatedGrowthEvidence(cacheDir, model, gpus, parallel)
+func newerAbortEstimates(cacheDir string, model *ModelProfile, gpus []detect.GPU, parallel int, backendTag string, since time.Time) map[int]int {
+	_, _, estimates := relatedGrowthEvidence(cacheDir, model, gpus, parallel, backendTag)
 	out := map[int]int{}
 	for dev, list := range estimates {
 		for _, e := range list {
@@ -8276,7 +8276,10 @@ func newerAbortEstimates(cacheDir string, model *ModelProfile, gpus []detect.GPU
 	return out
 }
 
-func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.GPU, parallel int) (measured map[int]int, newestMeasured map[int]time.Time, estimates map[int][]carriedEstimate) {
+// relatedGrowthEvidence reads every probe file of the model on these GPUs. Of
+// the backend tag only the card-subset scope counts: growth under one planner's
+// plans says nothing about the other's.
+func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.GPU, parallel int, backendTag string) (measured map[int]int, newestMeasured map[int]time.Time, estimates map[int][]carriedEstimate) {
 	if model == nil || cacheDir == "" {
 		return nil, nil, nil
 	}
@@ -8285,6 +8288,7 @@ func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.G
 	// across re-measurements of the link, so only the STABLE identity must match.
 	wantSig := gpuIdentityHash(gpus)
 	wantParallel := probeParallelKey(parallel)
+	wantSubset := strings.Contains(backendTag, cardSubsetTag)
 	exactByDevice := map[int]int{}
 	// An abort's estimate is carried only while it is the newest evidence for
 	// its device. Automatic context lands on a different key from launch to
@@ -8314,7 +8318,7 @@ func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.G
 		var headerKV, sig string
 		var par int
 		fileSchema := 1
-		matched := false
+		matched, subset := false, false
 		hasEstimate := map[int]bool{}
 		growth := map[int]int{}
 		for _, line := range lines {
@@ -8333,6 +8337,7 @@ func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.G
 			}
 			// Key line: "# ctx=.. ubatch=.. kv_quality=.. kv_placement=.. backend=.. gpu_sig=.. parallel=.."
 			if strings.HasPrefix(line, "# ctx=") {
+				subset = strings.Contains(line, cardSubsetTag)
 				for _, kv := range strings.Fields(line) {
 					switch {
 					case strings.HasPrefix(kv, "gpu_sig="):
@@ -8365,7 +8370,7 @@ func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.G
 				}
 			}
 		}
-		if !matched {
+		if !matched || subset != wantSubset {
 			continue
 		}
 		// Same reasoning as loadProbeCache: an ungated growth figure carried

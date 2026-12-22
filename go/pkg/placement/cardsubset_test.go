@@ -415,6 +415,94 @@ func TestCardSubsetEvidenceHasItsOwnScope(t *testing.T) {
 	}
 }
 
+// Runtime growth is carried between contexts, but never between the planners:
+// neither an abort's estimate nor a measurement, also when it is newer than the
+// reader's own record.
+func TestCardSubsetGrowthHasItsOwnScope(t *testing.T) {
+	plain := ScopedBackendCacheTag("rocm", "")
+	subset := CardSubsetScopedTag(plain, true)
+	for _, c := range []struct {
+		name                 string
+		on                   bool
+		own, other           string
+		expertMB, used, grow int
+		widths               []int
+	}{
+		{"the default planner's growth and a card-subset plan", true, subset, plain, 1200, 0, 6000, []int{8, 8, 4, 4, 16}},
+		{"a card-subset plan's growth and the default planner", false, plain, subset, 1500, 12000, 2048, []int{8, 8, 4}},
+	} {
+		for _, estimated := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, estimated %v", c.name, estimated), func(t *testing.T) {
+				model, caps, opts := subsetTestModel(48, int64(c.expertMB)), subsetTestCaps(c.widths...), subsetTestOptions(t)
+				for i := range caps.GPUs {
+					caps.GPUs[i].VRAMUsedMB = c.used
+				}
+				if !c.on {
+					opts.CardSubset = nil
+				}
+				record := func(s *Strategy, tag string, ctx, mb int, estimated bool) {
+					t.Helper()
+					var err error
+					if estimated {
+						err = RecordRuntimeGraphGrowthAfterAbort(opts.CacheDir, model, ctx, s.UBatchSize, s.KVQuality, s.KVPlacement, tag, caps.GPUs, s.Parallel, 0, mb, 0)
+					} else {
+						err = RecordRuntimeGraphGrowth(opts.CacheDir, model, ctx, s.UBatchSize, s.KVQuality, s.KVPlacement, tag, caps.GPUs, s.Parallel, map[int]int{0: mb})
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				argv := func() string {
+					t.Helper()
+					return strings.Join(mustCompute(t, caps, model, opts).Args("m.gguf", 8081), " ")
+				}
+				s := mustCompute(t, caps, model, opts)
+				cold := argv()
+				record(s, c.other, 4096, c.grow, estimated)
+				if got := argv(); got != cold {
+					t.Fatalf("another planner's growth changed a cold plan:\n%s\n%s", cold, got)
+				}
+				// With a measurement of its own the plan still listens to newer aborts.
+				record(s, c.own, s.ContextSize, 1, false)
+				own := argv()
+				record(s, c.other, 8192, c.grow, estimated)
+				if got := argv(); got != own {
+					t.Fatalf("another planner's growth changed a measured plan:\n%s\n%s", own, got)
+				}
+				record(s, c.own, 4096, c.grow, estimated)
+				if got := RelatedModelRuntimeGraphGrowth(opts.CacheDir, model, caps.GPUs, s.Parallel, c.own)[0]; got != c.grow {
+					t.Fatalf("own growth %d MiB, want %d", got, c.grow)
+				}
+				if got := RelatedMeasuredRuntimeGraphGrowth(opts.CacheDir, model, caps.GPUs, s.Parallel, c.own)[0]; (got == c.grow) == estimated {
+					t.Fatalf("own measured growth %d MiB, estimated %v", got, estimated)
+				}
+			})
+		}
+	}
+}
+
+// The graph coefficient is read once per profile, so a request that falls back
+// to the default planner must not keep the card-subset plans' one.
+func TestCardSubsetFallbackReadsItsOwnCoefficient(t *testing.T) {
+	model, caps, opts := subsetTestModel(48, 2600), subsetTestCaps(8, 8, 4), subsetTestOptions(t)
+	off := opts
+	off.CardSubset = nil
+	want := mustCompute(t, caps, model, off)
+	for _, ctx := range []int{32768, 65536, 131072} {
+		if err := RecordMeasuredComputeBuffers(opts.CacheDir, model, ctx, 512, "q8_0", "gpu", CardSubsetScopedTag(ScopedBackendCacheTag("rocm", ""), true),
+			caps.GPUs, 1, map[int]int{0: 9000, 1: 9000, 2: 9000}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := mustCompute(t, caps, model, opts)
+	if len(got.Devices) != 0 || !strings.Contains(got.LayoutNote, "default planner") {
+		t.Fatalf("not a fallback: devices %v, %s", got.Devices, got.LayoutNote)
+	}
+	if model.MeasuredComputeCoefficient != 0 || !slices.Equal(got.Args("m.gguf", 8081), want.Args("m.gguf", 8081)) {
+		t.Fatalf("coefficient %.0f, argv\n%v\nwant\n%v", model.MeasuredComputeCoefficient, got.Args("m.gguf", 8081), want.Args("m.gguf", 8081))
+	}
+}
+
 func TestCardSubsetIsNotCalibrated(t *testing.T) {
 	model, caps, opts := subsetTestModel(48, 1200), subsetTestCaps(8, 8, 4, 4, 16), subsetTestOptions(t)
 	s := mustCompute(t, caps, model, opts)

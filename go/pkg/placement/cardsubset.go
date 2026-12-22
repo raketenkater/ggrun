@@ -120,11 +120,15 @@ const (
 // computeCardSubset plans the request with this planner when it is one of its
 // class, otherwise with the default one.
 func computeCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Strategy, error) {
+	// The graph coefficient stays on the profile once read. Each planner reads
+	// the one of its own scope.
+	model.MeasuredComputeCoefficient = 0
 	s, note := planCardSubset(caps, model, opts)
 	if s != nil {
 		s.LayoutNote = note
 		return s, nil
 	}
+	model.MeasuredComputeCoefficient = 0
 	opts.CardSubset = nil
 	s, err := Compute(caps, model, opts)
 	if note == "" {
@@ -590,9 +594,10 @@ func cardSubsetBudgets(s *Strategy, caps *detect.Capabilities, model *ModelProfi
 	pc := opts.loadProbeCacheForStrategy(model, s, caps.GPUs)
 	var related, newer map[int]int
 	if !opts.SkipCachedConfig {
-		related = RelatedModelRuntimeGraphGrowth(opts.CacheDir, model, caps.GPUs, s.Parallel, opts.BackendTag)
+		tag := CardSubsetScopedTag(opts.BackendTag, true)
+		related = RelatedModelRuntimeGraphGrowth(opts.CacheDir, model, caps.GPUs, s.Parallel, tag)
 		if pc != nil {
-			newer = newerAbortEstimates(opts.CacheDir, model, caps.GPUs, s.Parallel, pc.ModTime)
+			newer = newerAbortEstimates(opts.CacheDir, model, caps.GPUs, s.Parallel, tag, pc.ModTime)
 		}
 	}
 	order := orderGPUsByBandwidth(caps.GPUs)
