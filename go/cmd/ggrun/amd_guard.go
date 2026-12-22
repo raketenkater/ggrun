@@ -14,6 +14,7 @@ import (
 	"github.com/raketenkater/ggrun/pkg/boundexec"
 	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
+	"github.com/raketenkater/ggrun/pkg/server"
 )
 
 // The temperature stop of AMD cards. Compute cards with passive heatsinks
@@ -69,6 +70,89 @@ func (e *amdUnreadableError) Error() string {
 	}
 	return fmt.Sprintf("%s %s unreadable (%s: %v)", e.PCI, filepath.Base(e.Path), e.Path, why)
 }
+
+func (e *amdUnreadableError) Unwrap() error { return e.Err }
+
+const (
+	// amdReadTimeout bounds one sensor read: a hung driver must end in a
+	// stop, not in a watchdog that waits with it.
+	amdReadTimeout = 3 * time.Second
+	amdRetryAfter  = 100 * time.Millisecond
+)
+
+var errAMDNoAnswer = fmt.Errorf("no answer within %s", amdReadTimeout)
+
+// amdAnswer runs one sysfs or device call and gives up on it after
+// amdReadTimeout. The call itself cannot be ended; its goroutine stays.
+func amdAnswer[T any](call func() (T, error)) (T, error) {
+	type answer struct {
+		v   T
+		err error
+	}
+	ch := make(chan answer, 1)
+	go func() { v, err := call(); ch <- answer{v, err} }()
+	timeout := time.NewTimer(amdReadTimeout)
+	defer timeout.Stop()
+	select {
+	case a := <-ch:
+		return a.v, a.err
+	case <-timeout.C:
+		var none T
+		return none, errAMDNoAnswer
+	}
+}
+
+// amdPersist runs read and decides whether a failure is final. A card that is
+// changing its power state is given amdReadTimeout, any other one a second
+// read; a hung read is not repeated. asleep means the driver has the card
+// suspended (powered down), where recent kernels refuse sensor reads: err is
+// that refusal, and the card is not a fault. A hot reading is no failure and
+// is never read again.
+func amdPersist(root, pci string, read func() error) (asleep bool, err error) {
+	final := func(err error) bool {
+		var unreadable *amdUnreadableError
+		return !errors.As(err, &unreadable) || errors.Is(err, errAMDNoAnswer)
+	}
+	deadline := time.Now().Add(amdReadTimeout)
+	for retried := false; ; time.Sleep(amdRetryAfter) {
+		if err = read(); final(err) {
+			return false, err
+		}
+		status, _ := readSysfs(filepath.Join(root, "sys", "bus", "pci", "devices", pci, "power", "runtime_status"))
+		switch status {
+		case "suspended":
+			// The status is newer than the failure, so read once more.
+			if again := read(); final(again) {
+				return false, again
+			}
+			return true, err
+		case "suspending", "resuming":
+			if time.Now().After(deadline) {
+				return false, err
+			}
+		default:
+			if retried {
+				return false, err
+			}
+			retried = true
+		}
+	}
+}
+
+// amdWake resumes a suspended card by opening its render node. The card stays
+// awake while the file is open.
+func amdWake(root, pci string) (*os.File, error) {
+	nodes, _ := filepath.Glob(filepath.Join(root, "sys", "bus", "pci", "devices", pci, "drm", "renderD*"))
+	if len(nodes) == 0 {
+		return nil, errors.New("it has no render node")
+	}
+	return amdAnswer(func() (*os.File, error) {
+		return openRenderNode(filepath.Join(root, "dev", "dri", filepath.Base(nodes[0])))
+	})
+}
+
+// openRenderNode is replaced in tests, where opening a file wakes no card.
+var openRenderNode = func(path string) (*os.File, error) { return os.OpenFile(path, os.O_RDWR, 0) }
 
 // value reads one hwmon file. A value at or below zero counts as unreadable.
 func (c amdCard) value(name string) (int, error) {
@@ -179,17 +263,35 @@ func describeAMDCards(cards []amdCard) string {
 	return strings.Join(parts, "; ")
 }
 
-// amdReadCards derives every card's stop values and reads it once. Its error
-// means a card cannot be watched.
+// amdReadCard derives the card's stop values and reads it, waking it first if
+// it is suspended.
+func amdReadCard(root, pci string, l amdLimits) (c amdCard, r amdReading, err error) {
+	read := func() (err error) {
+		if c, err = amdCardLimits(root, pci, l); err == nil {
+			r, err = c.read()
+		}
+		return err
+	}
+	asleep, err := amdPersist(root, pci, read)
+	if !asleep {
+		return c, r, err
+	}
+	node, wakeErr := amdWake(root, pci)
+	if wakeErr != nil {
+		return c, r, fmt.Errorf("%w; the card is suspended and could not be woken: %v", err, wakeErr)
+	}
+	defer node.Close()
+	_, err = amdPersist(root, pci, read)
+	return c, r, err
+}
+
+// amdReadCards derives every card's stop values and reads it. Its error means
+// a card cannot be watched.
 func amdReadCards(root string, pcis []string, l amdLimits) ([]amdCard, []amdReading, error) {
 	cards := make([]amdCard, 0, len(pcis))
 	readings := make([]amdReading, 0, len(pcis))
 	for _, pci := range pcis {
-		c, err := amdCardLimits(root, pci, l)
-		if err != nil {
-			return nil, nil, err
-		}
-		r, err := c.read()
+		c, r, err := amdReadCard(root, pci, l)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -276,7 +378,7 @@ func explainUnreadable(err error) error {
 	if !errors.As(err, &unreadable) {
 		return err
 	}
-	return fmt.Errorf("%w, so no temperature stop can protect the card; check that it is present (lspci -s %s), driven by amdgpu and not suspended (power/runtime_status)", err, unreadable.PCI)
+	return fmt.Errorf("%w, so no temperature stop can protect the card; check that it is present (lspci -s %s), driven by amdgpu and not stuck suspended (power/runtime_status)", err, unreadable.PCI)
 }
 
 // busyCheck runs once, before the launch: no selected card is in use. Cards
@@ -309,17 +411,60 @@ type amdWatch struct {
 	Note     string   // why AMD cards of the launch run without a stop
 }
 
+func amdGPUName(name string) bool {
+	name = strings.ToLower(name)
+	return strings.Contains(name, "amd") || strings.Contains(name, "radeon")
+}
+
+// amdKVProbeRefusal refuses kv-probe on AMD GPUs: it starts the backend
+// outside pkg/server, so no temperature stop would run, and it reads memory
+// use from nvidia-smi, so it could not measure them anyway.
+func amdKVProbeRefusal(caps *detect.Capabilities) error {
+	for _, g := range caps.GPUs {
+		if amdGPUName(g.Name) {
+			return fmt.Errorf("kv-probe measures NVIDIA GPUs only (through nvidia-smi) and runs without the AMD temperature stop; GPU %d is %s", g.Index, g.Name)
+		}
+	}
+	return nil
+}
+
+// amdStopExitCode is ggrun's exit status after the temperature stop ended its
+// server. A service manager must not start it again by itself
+// (RestartPreventExitStatus=4, examples/systemd/ggrun.service): the card would
+// heat up again.
+const amdStopExitCode = 4
+
+// exitOnAMDStop ends ggrun when the temperature stop, not a crash, ended the
+// server; otherwise it returns. p may be nil.
+func exitOnAMDStop(p *server.Process, stopCompanions func()) {
+	why := amdStopReason()
+	if why == "" {
+		return
+	}
+	if p != nil {
+		_ = p.Stop()
+	}
+	stopCompanions()
+	fmt.Fprintf(os.Stderr, "[launch] the AMD temperature stop ended the server, this is not a crash: %s. Check cooling and the card, then launch again.\n", why)
+	os.Exit(amdStopExitCode)
+}
+
 // watch finds the launch's AMD cards. A launch without one gets the zero
 // value. Cards detection found by name (vulkaninfo, no PCI address) are
 // watched when the launch uses all of them and the PCI inventory has as many
 // amdgpu cards, so no index has to be matched to an address; those that
 // cannot be read (an APU, a card without critical values) and every other
-// such launch run as before, with a note.
-func (c amdHostChecks) watch(req *launchRequest, caps *detect.Capabilities) amdWatch {
+// such launch run as before, with a note. be is the launch's backend: a CPU
+// launch counts too unless the devices are hidden from it, since a Vulkan
+// build may still compute on a GPU it sees.
+func (c amdHostChecks) watch(req *launchRequest, caps *detect.Capabilities, be *backendInfo) amdWatch {
 	if cards := amdSelectedCards(req); len(cards) > 0 {
 		return amdWatch{Cards: cards, Selected: true}
 	}
-	if req == nil || req.vendorSelection != nil || req.CPUMode || caps == nil {
+	if req == nil || req.vendorSelection != nil || caps == nil {
+		return amdWatch{}
+	}
+	if _, visible := gpuVisibilityEnv(req, backendDialect(be)); visible == "-1" {
 		return amdWatch{}
 	}
 	indices, _ := parseGPUIndices(req.GPUsFlag)
@@ -329,8 +474,7 @@ func (c amdHostChecks) watch(req *launchRequest, caps *detect.Capabilities) amdW
 	}
 	detected, used := 0, 0
 	for _, g := range caps.GPUs {
-		name := strings.ToLower(g.Name)
-		if g.PCIBusID != "" || !(strings.Contains(name, "amd") || strings.Contains(name, "radeon")) {
+		if g.PCIBusID != "" || !amdGPUName(g.Name) {
 			continue
 		}
 		detected++
@@ -374,8 +518,8 @@ func (c amdHostChecks) watch(req *launchRequest, caps *detect.Capabilities) amdW
 // cannot be watched is the launch's refusal; a refusal over the present state
 // (a hot or busy card, stopped fans, a raised cap) is only reported, so a
 // plan can be made while the cards are in use.
-func (c amdHostChecks) dryRun(req *launchRequest, caps *detect.Capabilities) ([]string, error) {
-	w := c.watch(req, caps)
+func (c amdHostChecks) dryRun(req *launchRequest, caps *detect.Capabilities, be *backendInfo) ([]string, error) {
+	w := c.watch(req, caps, be)
 	var lines []string
 	if w.Note != "" {
 		lines = append(lines, w.Note)
@@ -412,12 +556,19 @@ func amdSelectedCards(req *launchRequest) []string {
 	return out
 }
 
+// readSysfs is one sysfs file's trimmed text, or an error after
+// amdReadTimeout.
+func readSysfs(path string) (string, error) {
+	data, err := amdAnswer(func() ([]byte, error) { return os.ReadFile(path) })
+	return strings.TrimSpace(string(data)), err
+}
+
 func readSysfsInt(path string) (int64, error) {
-	data, err := os.ReadFile(path)
+	text, err := readSysfs(path)
 	if err != nil {
 		return 0, err
 	}
-	return strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+	return strconv.ParseInt(text, 10, 64)
 }
 
 // watts prints a power value in microwatts.

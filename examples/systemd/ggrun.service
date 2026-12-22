@@ -24,6 +24,9 @@ EnvironmentFile=%h/.config/ggrun/service.env
 ExecStart=%h/.local/bin/ggrun ${GGRUN_MODEL} $GGRUN_ARGS
 Restart=on-failure
 RestartSec=10
+# Exit status 4: ggrun's temperature stop ended the server. Starting it again
+# would heat the same card up again.
+RestartPreventExitStatus=4
 # A first launch of a large model can measure for a long time; stopping
 # waits for the backend to release GPU memory.
 TimeoutStopSec=60

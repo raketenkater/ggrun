@@ -14,8 +14,10 @@ import (
 
 func runAMDWatchdog([]string) {}
 
-func installAMDGuard(req *launchRequest, caps *detect.Capabilities, host amdHostChecks, _ string) error {
-	if w := host.watch(req, caps); w.Note != "" {
+func amdStopReason() string { return "" }
+
+func installAMDGuard(req *launchRequest, caps *detect.Capabilities, be *backendInfo, host amdHostChecks, _ string) error {
+	if w := host.watch(req, caps, be); w.Note != "" {
 		fmt.Fprintf(os.Stderr, "[launch] %s\n", w.Note)
 	}
 	return nil

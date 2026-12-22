@@ -169,7 +169,7 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		planAMDComputeProfile(req, be, in.AMDProfileRoot, cfg.CacheDir, io.Discard)
 	}
 	if in.AMDHost != nil && !fromInventory {
-		lines, amdErr := in.AMDHost(cfg).dryRun(req, caps)
+		lines, amdErr := in.AMDHost(cfg).dryRun(req, caps, be)
 		for _, line := range lines {
 			note(planNote{Stream: planStderr, Text: "[dry-run] " + line + "\n"})
 		}
@@ -487,7 +487,8 @@ type planInputs struct {
 	// refineVulkanDialect; nil skips that step.
 	ListDevices func(path string) (string, error)
 	// AMDHost builds the checks of the launch's AMD cards from the config; nil
-	// skips them.
+	// skips them. Only cmdDryRun sets it: a launch runs them in
+	// installAMDGuard, so dryRunPlanInputs leaves it nil.
 	AMDHost func(*config.Config) amdHostChecks
 	// MixedHost builds the mixed-vendor host checks from the config; the dry
 	// run shows their result. nil skips them.
@@ -517,7 +518,6 @@ func dryRunPlanInputs(note func(planNote)) planInputs {
 		ListUnderEnv:    listDevicesUnderEnv,
 		Mixed:           launchMixedListers(),
 		ListDevices:     listBackendDevices,
-		AMDHost:         amdHostChecksFromConfig,
 		MixedHost:       mixedHostChecksFromConfig,
 		ProcStartTime:   procStartTime,
 		AMDProfileRoot:  amdPCIDevicesRoot,

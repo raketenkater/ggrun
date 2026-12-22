@@ -652,3 +652,15 @@ func TestNgramStagingKeysDefaultOffAndValidate(t *testing.T) {
 		}
 	}
 }
+
+// A line without a key does not hide the lines after it.
+func TestLoadFileLineWithoutKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(path, []byte("=junk\nAMD_MEM_STOP_C=70\nMIXED_JUNCTION_STOP_C=80\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Defaults()
+	if err := loadFile(path, cfg); err != nil || cfg.AMDMemStopC != 70 || cfg.AMDJunctionStopC != 80 {
+		t.Fatalf("%v: mem %d junction %d", err, cfg.AMDMemStopC, cfg.AMDJunctionStopC)
+	}
+}

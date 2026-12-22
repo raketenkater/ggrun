@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/memprobe"
@@ -83,6 +84,10 @@ func cmdMemoryProbe(args []string) {
 	be := resolveLaunchBackend(req, model, caps)
 	if be == nil {
 		fmt.Fprintf(os.Stderr, "Error: %s\n", backendUnavailableMessage(req))
+		os.Exit(1)
+	}
+	if err := installAMDGuard(req, caps, be, amdHostChecksFromConfig(cfg), filepath.Join(cfg.CacheDir, "amd-watchdog")); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
 	strategy, err := placement.Compute(caps, model, placementOptionsFromRequest(req, model, be, cfg.CacheDir))

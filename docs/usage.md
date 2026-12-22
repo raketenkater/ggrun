@@ -81,12 +81,15 @@ mode) always runs with one. Each card stops at its own critical junction and mem
 temperature as amdgpu reports them (`temp2_crit` and `temp3_crit` in the card's hwmon
 directory). ggrun reads the cards before every backend start, and a second ggrun process
 (`ggrun __amd-watchdog`) reads them once a second while the backend runs. When a card
-reaches its stop, or can no longer be read, that process stops this launch's server and
-nothing else, and the launch starts no further one. A card whose temperature or critical
-value cannot be read is refused, and so is a card with more than 512 MiB in use by
-something else, a display included. The dry run prints the stop values and refuses an
-unreadable card too; a hot or busy card it only reports. These config keys tighten the
-checks:
+reaches its stop, or can no longer be read (a read that hangs for 3 seconds counts),
+that process stops this launch's server and nothing else, killing it after 4 seconds if
+it does not end by itself. The launch starts no further one and exits with status 4,
+which [`ggrun.service`](../examples/systemd/ggrun.service) does not restart. A card the
+driver has suspended while the server is idle is off, not a fault; the start check wakes
+it. A card whose temperature or critical value cannot be read is refused, and so is a
+card with more than 512 MiB in use by something else, a display included. The dry run
+prints the stop values and refuses an unreadable card too; a hot or busy card it only
+reports. These config keys tighten the checks:
 
 | Key | Effect |
 |---|---|
@@ -97,10 +100,12 @@ checks:
 | `AMD_FAN_SERVICE` | refuse to start a backend unless this systemd unit is active |
 
 The lowest stop wins; a value above a card's critical temperature changes nothing. On a
-host where detection knows the AMD GPUs only by name (no `amd:` or `pci:` selection), the
-same stop runs when the launch uses all of them and they can be read; otherwise the
+host where detection knows the AMD GPUs only by name (no `amd:` or `pci:` selection),
+the same stop runs when the launch uses all of them and they can be read; otherwise the
 launch starts as before and one line says that no temperature stop runs. There is none
-outside Linux.
+outside Linux. `ggrun daemon`, `spec-test` and `memory-probe` run the same stop; after a
+trip the daemon refuses `/start` and `/reload` until it is started anew. `kv-probe`
+refuses AMD GPUs.
 
 **Power profile on Vulkan.** Under ROCm the amdgpu driver switches a card to its
 COMPUTE power profile while a compute process runs. Under Vulkan nothing does, and a

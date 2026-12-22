@@ -413,7 +413,7 @@ func loadFile(path string, cfg *Config) error {
 		}
 		key := strings.TrimSpace(parts[0])
 		name := strings.TrimPrefix(key, "LLM_")
-		if set[RenamedKeys[name]] {
+		if now, renamed := RenamedKeys[name]; renamed && set[now] {
 			continue // the present name is set and wins
 		}
 		set[name] = true

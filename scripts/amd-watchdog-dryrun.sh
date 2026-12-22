@@ -50,6 +50,11 @@ scenario hot        'echo 85000 > $R/sys/bus/pci/devices/$B/hwmon/hwmon3/temp2_i
 scenario memory     'echo 81000 > $R/sys/bus/pci/devices/$A/hwmon/hwmon3/temp3_input' 6 "$A memory 81 C >= stop 80 C"
 scenario missing    'rm -rf $R/sys/bus/pci/devices/$A' 8 "sensors unreadable: $A"
 scenario unreadable 'echo garbage > $R/sys/bus/pci/devices/$A/hwmon/hwmon3/temp3_input' 8 "$A temp3_input unreadable"
+scenario hung       'rm $R/sys/bus/pci/devices/$B/hwmon/hwmon3/temp2_input; mkfifo $R/sys/bus/pci/devices/$B/hwmon/hwmon3/temp2_input' 8 "no answer within 3s"
+# A suspended card refuses its sensor reads and is no trip; once awake the same failure is one.
+scenario suspended  'mkdir $R/sys/bus/pci/devices/$A/power; echo suspended > $R/sys/bus/pci/devices/$A/power/runtime_status
+  rm $R/sys/bus/pci/devices/$A/hwmon/hwmon3/temp2_input; sleep 1; ok "suspended: backend kept" "kill -0 $T && grep -q -F \"$A suspended: true\" $R.log"
+  echo active > $R/sys/bus/pci/devices/$A/power/runtime_status' 8 "$A temp2_input unreadable"
 scenario cap        'echo 180000000 > $R/sys/bus/pci/devices/$A/hwmon/hwmon3/power1_cap' 9 "power cap 180 W > 100 W"
 # No configured limit: each card's own critical values are the stops.
 R=$W/defaults

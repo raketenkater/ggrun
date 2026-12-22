@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/raketenkater/ggrun/pkg/config"
+	"github.com/raketenkater/ggrun/pkg/daemon"
 	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/server"
 )
@@ -366,9 +368,9 @@ func TestWatchdogRefusesToArmAndStopsTheBackend(t *testing.T) {
 // resetStartHooks clears the server's start hooks for one test.
 func resetStartHooks(t *testing.T) {
 	t.Helper()
-	oldPre, oldGuard := server.PreStartCheck, server.StartGuard
-	t.Cleanup(func() { server.PreStartCheck, server.StartGuard = oldPre, oldGuard })
-	server.PreStartCheck, server.StartGuard = nil, nil
+	oldPre, oldGuard, oldLaunch := server.PreStartCheck, server.StartGuard, launchAMDGuard
+	t.Cleanup(func() { server.PreStartCheck, server.StartGuard, launchAMDGuard = oldPre, oldGuard, oldLaunch })
+	server.PreStartCheck, server.StartGuard, launchAMDGuard = nil, nil, nil
 }
 
 func captureStderr(t *testing.T, f func()) string {
@@ -396,22 +398,23 @@ func TestAMDGuardLeavesOtherLaunchesAlone(t *testing.T) {
 	for name, c := range map[string]struct {
 		req  *launchRequest
 		caps *detect.Capabilities
+		be   *backendInfo
 	}{
-		"NVIDIA, every card":         {&launchRequest{}, nvidia},
-		"NVIDIA, numeric":            {&launchRequest{GPUsFlag: "0"}, nvidia},
-		"mixed mode, NVIDIA only":    {&launchRequest{MixedVendorVulkan: true, vendorSelection: &vendorSelection{Mixed: true, Devices: []vendorDevice{{Display: devDisplay(wdCardA, "nvidia")}}}}, nvidia},
-		"no GPU":                     {&launchRequest{}, &detect.Capabilities{}},
-		"AMD GPUs detected, CPU run": {&launchRequest{CPUMode: true}, vulkaninfoMI50Caps(2)},
+		"NVIDIA, every card":      {&launchRequest{}, nvidia, nil},
+		"NVIDIA, numeric":         {&launchRequest{GPUsFlag: "0"}, nvidia, nil},
+		"mixed mode, NVIDIA only": {&launchRequest{MixedVendorVulkan: true, vendorSelection: &vendorSelection{Mixed: true, Devices: []vendorDevice{{Display: devDisplay(wdCardA, "nvidia")}}}}, nvidia, nil},
+		"no GPU":                  {&launchRequest{}, &detect.Capabilities{}, nil},
+		"CPU run, GPUs hidden":    {&launchRequest{CPUMode: true}, vulkaninfoMI50Caps(2), &backendInfo{Tag: "llama"}},
 	} {
 		var err error
-		out := captureStderr(t, func() { err = installAMDGuard(c.req, c.caps, host, t.TempDir()) })
+		out := captureStderr(t, func() { err = installAMDGuard(c.req, c.caps, c.be, host, t.TempDir()) })
 		if err != nil || out != "" {
 			t.Errorf("%s: %v, printed %q", name, err, out)
 		}
 		if server.PreStartCheck != nil || server.StartGuard != nil {
 			t.Fatalf("%s: start hooks set", name)
 		}
-		if lines, err := host.dryRun(c.req, c.caps); err != nil || len(lines) != 0 {
+		if lines, err := host.dryRun(c.req, c.caps, c.be); err != nil || len(lines) != 0 {
 			t.Errorf("%s, dry run: %q %v", name, lines, err)
 		}
 	}
@@ -435,7 +438,7 @@ func TestAMDGuardIsOnByDefault(t *testing.T) {
 				t.Helper()
 				server.PreStartCheck, server.StartGuard = nil, nil
 				var err error
-				out := captureStderr(t, func() { err = installAMDGuard(req, nil, host, t.TempDir()) })
+				out := captureStderr(t, func() { err = installAMDGuard(req, nil, nil, host, t.TempDir()) })
 				if hooked := server.PreStartCheck != nil && server.StartGuard != nil; hooked != (err == nil) {
 					t.Fatalf("hooks %v with error %v", hooked, err)
 				}
@@ -445,7 +448,7 @@ func TestAMDGuardIsOnByDefault(t *testing.T) {
 			if err != nil || !strings.Contains(out, wdCardA+": stop at junction 110 C") || !strings.Contains(out, wdCardB+": stop at junction 100 C") {
 				t.Fatalf("%v\n%s", err, out)
 			}
-			lines, err := host.dryRun(req, nil)
+			lines, err := host.dryRun(req, nil, nil)
 			if err != nil || len(lines) != 1 || !strings.Contains(lines[0], wdCardB+": stop at junction 100 C (critical 100 C), memory 95 C (critical 95 C)") {
 				t.Fatalf("dry run: %q %v", lines, err)
 			}
@@ -463,7 +466,7 @@ func TestAMDGuardIsOnByDefault(t *testing.T) {
 				if _, err := install(); err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Errorf("launch: %v, want %q", err, tc.want)
 				}
-				lines, err := host.dryRun(req, nil)
+				lines, err := host.dryRun(req, nil, nil)
 				if err != nil || len(lines) != 2 || !strings.Contains(lines[1], "a launch now would be refused") || !strings.Contains(lines[1], tc.want) {
 					t.Errorf("dry run: %q %v, want %q", lines, err, tc.want)
 				}
@@ -476,7 +479,7 @@ func TestAMDGuardIsOnByDefault(t *testing.T) {
 			if _, err := install(); err == nil || !strings.Contains(err.Error(), "temp2_crit unreadable") {
 				t.Errorf("launch without temp2_crit: %v", err)
 			}
-			if _, err := host.dryRun(req, nil); err == nil || !strings.Contains(err.Error(), "temp2_crit unreadable") {
+			if _, err := host.dryRun(req, nil, nil); err == nil || !strings.Contains(err.Error(), "temp2_crit unreadable") {
 				t.Errorf("dry run without temp2_crit: %v", err)
 			}
 		})
@@ -517,19 +520,19 @@ func TestAMDGuardWithoutSelection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			resetStartHooks(t)
 			req, caps := &launchRequest{GPUsFlag: tc.gpus}, vulkaninfoMI50Caps(tc.n)
-			w := tc.host.watch(req, caps)
+			w := tc.host.watch(req, caps, nil)
 			if strings.Join(w.Cards, ",") != strings.Join(tc.cards, ",") || w.Selected || (w.Note == "") != (tc.note == "") || !strings.Contains(w.Note, tc.note) {
 				t.Fatalf("%+v", w)
 			}
 			var err error
-			out := captureStderr(t, func() { err = installAMDGuard(req, caps, tc.host, t.TempDir()) })
+			out := captureStderr(t, func() { err = installAMDGuard(req, caps, nil, tc.host, t.TempDir()) })
 			if err != nil || !strings.Contains(out, tc.note) || strings.Contains(out, "stop at junction 100 C") != (len(tc.cards) > 0) {
 				t.Fatalf("%v\n%s", err, out)
 			}
 			if (server.PreStartCheck != nil) != (len(tc.cards) > 0) {
 				t.Fatal("start hooks do not match the watched cards")
 			}
-			lines, err := tc.host.dryRun(req, caps)
+			lines, err := tc.host.dryRun(req, caps, nil)
 			if err != nil || !strings.Contains(strings.Join(lines, "\n"), tc.note) {
 				t.Fatalf("dry run: %q %v", lines, err)
 			}
@@ -543,7 +546,7 @@ func TestAMDTripStopsTheServerAndNoRestartFollows(t *testing.T) {
 	resetStartHooks(t)
 	root := t.TempDir()
 	card := newFakeCard(t, root, wdCardA, 110)
-	if err := installAMDGuard(amdRequest(false, wdCardA), nil, amdHostChecks{Root: root, BusyMiB: amdBusyMiB}, t.TempDir()); err != nil {
+	if err := installAMDGuard(amdRequest(false, wdCardA), nil, nil, amdHostChecks{Root: root, BusyMiB: amdBusyMiB}, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	exe, err := os.Executable()
@@ -636,7 +639,7 @@ func TestAMDRestartIsRefusedWhenACardBecomesUnreadable(t *testing.T) {
 	card := newFakeCard(t, root, wdCardA, 110)
 	fans := true
 	host := amdHostChecks{Root: root, BusyMiB: amdBusyMiB, FanService: "case-fans", FanActive: func(string) (bool, error) { return fans, nil }}
-	if err := installAMDGuard(amdRequest(false, wdCardA), nil, host, t.TempDir()); err != nil {
+	if err := installAMDGuard(amdRequest(false, wdCardA), nil, nil, host, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.PreStartCheck(); err != nil {
@@ -919,4 +922,273 @@ func TestWatchdogFindsTheServerUnderTheRealScopeScript(t *testing.T) {
 
 func devDisplay(address, vendor string) detect.PCIDisplay {
 	return detect.PCIDisplay{Address: address, Vendor: vendor}
+}
+
+// hang replaces a sensor by a FIFO nobody writes to: a read never returns.
+func (c fakeCard) hang(t *testing.T, name string) {
+	t.Helper()
+	path := filepath.Join(c.hwmon(), name)
+	tmp := filepath.Join(c.root, ".fifo-"+name)
+	if err := syscall.Mkfifo(tmp, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { // lets the blocked readers go
+		if f, err := os.OpenFile(path, os.O_RDWR, 0); err == nil {
+			time.Sleep(20 * time.Millisecond)
+			_ = f.Close()
+		}
+	})
+}
+
+func (c fakeCard) setPower(t *testing.T, status string) {
+	t.Helper()
+	writeSysfs(t, filepath.Join(c.root, "sys", "bus", "pci", "devices", c.pci, "power"), "runtime_status", status)
+}
+
+// A driver that hangs in a sensor read ends in a stop and a refused start.
+func TestAMDHungSensorRead(t *testing.T) {
+	root := t.TempDir()
+	c := newFakeCard(t, root, wdCardA, 110)
+	target := startTarget(t, false)
+	code, log := runWatchdogAsync(t, root, target.Process.Pid, []string{wdCardA}, filepath.Join(t.TempDir(), "trip"))
+	c.hang(t, "temp2_input")
+	if got := waitCode(t, code); got != wdExitUnreadable || alive(target.Process.Pid) || !strings.Contains(log.String(), "no answer within 3s") {
+		t.Fatalf("exit %d, alive %v\n%s", got, alive(target.Process.Pid), log.String())
+	}
+	if err := (amdHostChecks{Root: root}).startCheck([]string{wdCardA}); err == nil || !strings.Contains(err.Error(), "no answer within 3s") {
+		t.Fatalf("start check: %v", err)
+	}
+}
+
+// Recent kernels refuse sensor reads of a runtime-suspended card. That is no
+// trip while the server idles; the same failure on an awake card is one.
+func TestWatchdogKeepsTheServerOfASuspendedCard(t *testing.T) {
+	root := t.TempDir()
+	c := newFakeCard(t, root, wdCardA, 110)
+	c.setPower(t, "active")
+	target := startTarget(t, false)
+	code, log := runWatchdogAsync(t, root, target.Process.Pid, []string{wdCardA}, filepath.Join(t.TempDir(), "trip"))
+	still := func(when string) {
+		t.Helper()
+		select {
+		case got := <-code:
+			t.Fatalf("%s: stopped, exit %d\n%s", when, got, log.String())
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	input := filepath.Join(c.hwmon(), "temp2_input")
+	c.setPower(t, "suspended")
+	if err := os.Remove(input); err != nil {
+		t.Fatal(err)
+	}
+	still("suspended")
+	c.setPower(t, "resuming")
+	still("resuming")
+	c.set(t, "temp2_input", 50000)
+	c.setPower(t, "active")
+	still("awake again")
+	if !strings.Contains(log.String(), "suspended: true") || !strings.Contains(log.String(), "suspended: false") {
+		t.Fatalf("log: %s", log.String())
+	}
+	if err := os.Remove(input); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitCode(t, code); got != wdExitUnreadable {
+		t.Fatalf("exit %d", got)
+	}
+}
+
+// The start check wakes a suspended card and refuses one that stays asleep.
+func TestAMDStartCheckWakesASuspendedCard(t *testing.T) {
+	open := openRenderNode
+	t.Cleanup(func() { openRenderNode = open })
+	root := t.TempDir()
+	c := newFakeCard(t, root, wdCardA, 110)
+	c.setPower(t, "suspended")
+	check := func() error { return amdHostChecks{Root: root}.startCheck([]string{wdCardA}) }
+	opened := 0
+	openRenderNode = func(path string) (*os.File, error) {
+		opened++
+		if path != filepath.Join(root, "dev", "dri", "renderD128") {
+			t.Errorf("opened %s", path)
+		}
+		return os.Open(os.DevNull)
+	}
+	if err := check(); err != nil || opened != 0 {
+		t.Fatalf("a readable card is not woken: %v, opened %d", err, opened)
+	}
+	if err := os.Remove(filepath.Join(c.hwmon(), "temp2_input")); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(); err == nil || !strings.Contains(err.Error(), "no render node") {
+		t.Fatalf("without a render node: %v", err)
+	}
+	writeSysfs(t, filepath.Join(root, "sys", "bus", "pci", "devices", wdCardA, "drm", "renderD128"), "dev", "226:128")
+	if err := check(); err == nil || opened != 1 || !strings.Contains(err.Error(), "temp2_input unreadable") {
+		t.Fatalf("still asleep: %v, opened %d", err, opened)
+	}
+	openRenderNode = func(string) (*os.File, error) {
+		c.set(t, "temp2_input", 45000)
+		c.setPower(t, "active")
+		return os.Open(os.DevNull)
+	}
+	if err := check(); err != nil {
+		t.Fatalf("woken: %v", err)
+	}
+}
+
+// A hot card's server that ignores SIGINT and SIGTERM is killed 4 s after the
+// reading, whatever grace the other stops use.
+func TestWatchdogStopsAHotCardFaster(t *testing.T) {
+	root := t.TempDir()
+	c := newFakeCard(t, root, wdCardA, 110)
+	target := startTarget(t, true)
+	armed := make(chan struct{})
+	code := make(chan int, 1)
+	go func() {
+		code <- runWatchdog(watchdogConfig{PID: target.Process.Pid, Cards: []string{wdCardA}, Root: root, Limits: wdLimits,
+			Interval: 20 * time.Millisecond, Grace: amdStopGrace, Log: io.Discard, Armed: func() { close(armed) }})
+	}()
+	<-armed
+	c.set(t, "temp2_input", 95000)
+	hot := time.Now()
+	got := waitCode(t, code)
+	if took := time.Since(hot); got != wdExitTemp || alive(target.Process.Pid) || took < 3*time.Second || took > 6*time.Second {
+		t.Fatalf("exit %d after %s, alive %v", got, took, alive(target.Process.Pid))
+	}
+}
+
+// A trip whose file cannot be written still refuses the next start, also one
+// that follows the backend's end at once.
+func TestAMDTripWithoutATripFile(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	c := newFakeCard(t, root, wdCardA, 110)
+	dir := t.TempDir()
+	g := &amdGuard{cards: []string{wdCardA}, host: amdHostChecks{Root: root}, exe: exe, logDir: dir, armWait: 10 * time.Second,
+		tripFile: filepath.Join(dir, "missing", "trip")}
+	target := startTarget(t, false)
+	if err := g.start(&server.Process{Cmd: target}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.preStart(); err != nil {
+		t.Fatalf("a running backend blocks no start: %v", err)
+	}
+	c.set(t, "temp2_input", 111000)
+	for i := 0; i < 500 && alive(target.Process.Pid); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	c.set(t, "temp2_input", 45000)
+	if err := g.preStart(); err == nil || !strings.Contains(err.Error(), "exited 6") {
+		t.Fatalf("a start after the trip: %v", err)
+	}
+}
+
+// ggrun exits with the status the systemd example does not restart on, and
+// says it was the temperature stop; after a normal end it goes on.
+func TestExitOnAMDStop(t *testing.T) {
+	const env = "GGRUN_TEST_EXIT_ON_AMD_STOP"
+	if why, child := os.LookupEnv(env); child {
+		launchAMDGuard = &amdGuard{stopped: why, tripFile: filepath.Join(t.TempDir(), "none")}
+		exitOnAMDStop(nil, func() { fmt.Fprintln(os.Stderr, "companions stopped") })
+		os.Exit(0)
+	}
+	for why, want := range map[string]int{"card junction 111 C >= stop 110 C": amdStopExitCode, "": 0} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestExitOnAMDStop$")
+		cmd.Env = append(os.Environ(), env+"="+why)
+		out, _ := cmd.CombinedOutput()
+		if got := cmd.ProcessState.ExitCode(); got != want || strings.Contains(string(out), "not a crash: "+why) != (want != 0) || strings.Contains(string(out), "companions stopped") != (want != 0) {
+			t.Errorf("reason %q: exit %d, want %d\n%s", why, got, want, out)
+		}
+	}
+	unit, err := os.ReadFile(filepath.Join("..", "..", "..", "examples", "systemd", "ggrun.service"))
+	if err != nil || !strings.Contains(string(unit), fmt.Sprintf("\nRestartPreventExitStatus=%d\n", amdStopExitCode)) {
+		t.Errorf("examples/systemd/ggrun.service: %v", err)
+	}
+}
+
+// A CPU launch on a Vulkan build still sees the GPUs, so it is watched like
+// any other launch without a selection.
+func TestAMDGuardOnACPULaunchOfAVulkanBuild(t *testing.T) {
+	root := fakeMI50Sysfs(t, 1, false)
+	newFakeCard(t, root, mi50Address(0), 100)
+	host := amdHostChecks{Root: root}
+	req, caps := &launchRequest{CPUMode: true}, vulkaninfoMI50Caps(1)
+	if w := host.watch(req, caps, &backendInfo{Tag: "vulkan"}); len(w.Cards) != 1 || w.Selected {
+		t.Errorf("Vulkan: %+v", w)
+	}
+	if w := host.watch(req, caps, &backendInfo{Tag: "llama"}); len(w.Cards) != 0 || w.Note != "" {
+		t.Errorf("GPUs hidden: %+v", w)
+	}
+}
+
+// The daemon starts its backend from its control API; after a trip /start and
+// /reload stay refused.
+func TestAMDTripKeepsTheDaemonFromStarting(t *testing.T) {
+	resetStartHooks(t)
+	root := fakeMI50Sysfs(t, 1, false)
+	card := newFakeCard(t, root, mi50Address(0), 100)
+	if err := installAMDGuard(&launchRequest{}, vulkaninfoMI50Caps(1), nil, amdHostChecks{Root: root}, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	freePort := func() int {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		return l.Addr().(*net.TCPAddr).Port
+	}
+	port, control := freePort(), freePort()
+	d := daemon.New(daemon.Config{ServerArgs: []string{exe, testHealthServerArg, "--port", strconv.Itoa(port)}, Port: port, ControlPort: control,
+		ControlToken: "test", TokenFile: filepath.Join(t.TempDir(), "token"), StartupTimeoutSecs: 30})
+	go func() { _ = d.Start() }()
+	t.Cleanup(func() { _ = d.Close() })
+	call := func(method, route string) (int, string) {
+		t.Helper()
+		for i := 0; ; i++ {
+			req, _ := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d%s", control, route), strings.NewReader("{}"))
+			req.Header.Set("Authorization", "Bearer test")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				if i > 50 {
+					t.Fatal(err)
+				}
+				time.Sleep(50 * time.Millisecond)
+				continue
+			}
+			defer resp.Body.Close()
+			body, _ := io.ReadAll(resp.Body)
+			return resp.StatusCode, string(body)
+		}
+	}
+	if status, body := call("POST", "/start"); status != http.StatusOK {
+		t.Fatalf("start: %d %s", status, body)
+	}
+	card.set(t, "temp2_input", 101000)
+	for i := 0; ; i++ {
+		if _, body := call("GET", "/status"); strings.Contains(body, `"running":false`) {
+			break
+		}
+		if i > 300 {
+			t.Fatal("the daemon's server still runs at 101 C")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	card.set(t, "temp2_input", 40000)
+	for _, route := range []string{"/start", "/reload"} {
+		if status, body := call("POST", route); status != http.StatusInternalServerError || !strings.Contains(body, "junction 101 C >= stop 100 C") {
+			t.Errorf("%s after a trip: %d %s", route, status, body)
+		}
+	}
 }

@@ -130,6 +130,9 @@ func runSpecTest(args []string) error {
 	if be == nil {
 		return fmt.Errorf("backend resolution: %s", backendUnavailableMessage(req))
 	}
+	if err := installAMDGuard(req, caps, be, amdHostChecksFromConfig(cfg), filepath.Join(cfg.CacheDir, "amd-watchdog")); err != nil {
+		return err
+	}
 	if env := applyGPUVisibility(req, backendDialect(be)); env != "" {
 		fmt.Printf("[spec-test] GPU restriction: %s\n", env)
 	}
