@@ -7893,7 +7893,7 @@ func cmdLaunch(args []string) {
 	}
 	say := func(line string) { fmt.Fprintf(os.Stderr, "[launch] %s\n", line) }
 	cards := measureHeld(servingCards(strategy, runtimeCaps, visibleToPhysical, resourceBaseline), servingCardUsedMB)
-	monitor := newServingMonitor(cfg, backendBaseURL(req), serverArgs, newCardWatch("/", cards, cardLostAfter), say)
+	monitor := newServingMonitor(cfg, backendBaseURL(req), serverArgs, servingCardWatch("/", cards, cardLostAfter), say)
 	family := familyOf(p)
 	progressLog := &swapLog{}
 	progressLog.set(p)
@@ -7935,7 +7935,7 @@ func cmdLaunch(args []string) {
 				defer close(stopped)
 				_ = old.Stop()
 			}()
-			wait := releaseWait{watch: monitor.cards, usedMB: servingCardUsedMB, poll: time.Second, limit: servingReleaseWait, flatFor: defaultHostMemorySettle.flatFor, say: say,
+			wait := releaseWait{watch: monitor.cards, usedMB: servingCardUsedMB, poll: time.Second, limit: servingReleaseWait, flatFor: defaultHostMemorySettle.flatFor, say: say, startCheck: restartCheck,
 				gone: func() bool { return stopRequested(stopped) && !old.IsRunning() && family.gone() }}
 			if memory {
 				wait.cards = cards
@@ -7951,13 +7951,14 @@ func cmdLaunch(args []string) {
 			return recoveryExitStatus(err), false
 		}
 
-		blocked := func() error {
-			return startBlocked(monitor.cards, func() error { return release(stop, false) })
+		blocked := func(refusal func() error) error {
+			return startBlocked(monitor.cards, func() error { return release(stop, false) }, refusal)
 		}
 		// relaunchFailed ends serving; what blocks the next start explains the
-		// failure better than the load's own error.
+		// failure better than the load's own error. The changed placement never
+		// served, so it is not tried again after an unreadable sensor either.
 		relaunchFailed := func(err error) (status int, serving bool) {
-			if why := blocked(); why != nil {
+			if why := blocked(startRefusal); why != nil {
 				return recoveryFailed(why)
 			}
 			return recoveryExitStatus(err), false
@@ -7966,7 +7967,7 @@ func cmdLaunch(args []string) {
 		// adopt makes a ready backend the serving one.
 		adopt := func(newP *server.Process, newStrategy *placement.Strategy, newArgs []string) (status int, serving bool) {
 			p, strategy, serverArgs = newP, newStrategy, newArgs
-			monitor.cards = newCardWatch("/", cards, cardLostAfter)
+			monitor.cards = servingCardWatch("/", cards, cardLostAfter)
 			monitor.retime(cfg, serverArgs)
 			family = familyOf(p)
 			progressLog.set(p)
@@ -8074,7 +8075,7 @@ func cmdLaunch(args []string) {
 							learned = recorded
 						}
 					}
-					if why := blocked(); why != nil {
+					if why := blocked(startRefusal); why != nil {
 						return recoveryFailed(why)
 					}
 					if !besideClaude { // a relaunch replaces this process, and Claude Code with it
@@ -8103,7 +8104,8 @@ func cmdLaunch(args []string) {
 			}
 			// Before the exit status is read: a watchdog that stopped the backend
 			// leaves a clean one.
-			if err := blocked(); err != nil {
+			sensorStop := ""
+			if err := blocked(func() (err error) { sensorStop, err = restartRefusal(); return err }); err != nil {
 				if p.LogBuf != nil { // an out-of-memory error still counts for the next launch
 					logData := p.LogBuf.String()
 					if _, hostOOM, _, _ := recordRuntimeHostCgroupOOM(req, cfg, model, strategy, be, runtimeCaps, serverArgs, p, logData, markerPath); !hostOOM {
@@ -8116,6 +8118,9 @@ func cmdLaunch(args []string) {
 			cause := fault.hang
 			if deviceLost != "" {
 				cause = deviceLostCause(deviceLost)
+			}
+			if sensorStop != "" {
+				cause = sensorStop
 			}
 			if cause != "" {
 				if status, serving := restart(cause); !serving {

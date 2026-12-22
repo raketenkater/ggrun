@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -103,6 +104,10 @@ func (e *restartsUsedUpError) Error() string {
 	return fmt.Sprintf("%s. ggrun already restarted the backend %d times within an hour and gives up", e.cause, maxServingRestarts)
 }
 
+func startRefused(err error) error {
+	return fmt.Errorf("the server is down and is not restarted: %w", &server.StartRefused{Err: err})
+}
+
 // startRefusal is why the launch's own safety check (a temperature watchdog that
 // stopped the backend, for example) allows no further start, or nil.
 func startRefusal() error {
@@ -110,21 +115,46 @@ func startRefusal() error {
 		return nil
 	}
 	if err := server.PreStartCheck(); err != nil {
-		return fmt.Errorf("the server is down and is not restarted: %w", &server.StartRefused{Err: err})
+		return startRefused(err)
 	}
 	return nil
 }
 
-// startBlocked is why no backend may start now: a card is gone, or the safety
-// check refuses. The card comes first, because a watchdog that lost its sensors
-// only knows that it stopped the backend. A card away for a moment is waited for.
-func startBlocked(cards *cardWatch, waitForCards func() error) error {
+// restartCheck is the safety check for a restart with the same command: a stop
+// for an unreadable sensor does not refuse it, the readings now decide.
+func restartCheck() error {
+	if amdSensorStop() != "" {
+		return amdSensorsBack()
+	}
+	if server.PreStartCheck == nil {
+		return nil
+	}
+	return server.PreStartCheck()
+}
+
+// restartRefusal is startRefusal for a restart with the same command. A sensor
+// that cannot be read now is no refusal, because a driver reset looks like that:
+// the release waits for it. sensorStop says that this ended the last backend.
+func restartRefusal() (sensorStop string, err error) {
+	if why := amdSensorStop(); why != "" {
+		sensorStop = "the AMD temperature stop ended the server: " + why
+	}
+	if err := restartCheck(); err != nil && !sensorUnreadable(err) {
+		return "", startRefused(err)
+	}
+	return sensorStop, nil
+}
+
+// startBlocked is why no backend may start now: a card is gone, or refusal says
+// so. The card comes first, because a watchdog that lost its sensors only knows
+// that it stopped the backend. A card away for a moment is waited for.
+func startBlocked(cards *cardWatch, waitForCards, refusal func() error) error {
 	if cards.lost(); cards.away() {
 		if err := waitForCards(); err != nil {
 			return err
 		}
 	}
-	return startRefusal()
+	return refusal()
 }
 
 func recoveryExitStatus(err error) int {
@@ -157,8 +187,12 @@ func (r *backendRecovery) run(stop <-chan struct{}, cause string) error {
 			return errServingStopped
 		}
 		// Also after a failed attempt: the check may have ended that load.
-		if err := startRefusal(); err != nil {
+		sensorStop, err := restartRefusal()
+		if err != nil {
 			return err
+		}
+		if sensorStop != "" {
+			cause = sensorStop
 		}
 		number, delay, ok := r.budget.take(time.Now())
 		if !ok || attempt > maxServingRestarts {
@@ -184,7 +218,12 @@ func (r *backendRecovery) run(stop <-chan struct{}, cause string) error {
 				return err
 			}
 		}
-		err := r.start()
+		// The release found every sensor readable; the start checks them again and
+		// gets a new watchdog.
+		if err := amdLiftSensorStop(); err != nil {
+			return startRefused(err)
+		}
+		err = r.start()
 		if stopRequested(stop) {
 			return errServingStopped // the caller stops whatever start left
 		}
@@ -192,7 +231,7 @@ func (r *backendRecovery) run(stop <-chan struct{}, cause string) error {
 			return nil
 		}
 		var failure *server.StartupFailure
-		if !errors.As(err, &failure) {
+		if !errors.As(err, &failure) && !sensorUnreadable(err) && amdSensorStop() == "" {
 			return fmt.Errorf("the backend could not be started again: %w", err)
 		}
 		cause = fmt.Sprintf("the restarted backend did not come up (%v)", err)
@@ -232,6 +271,18 @@ func servingCards(strategy *placement.Strategy, runtimeCaps *detect.Capabilities
 		_, cards[len(cards)-1].MemoryFile = cardMemoryFileMB("/", address)
 	}
 	return cards
+}
+
+// servingCardWatch watches the plan's cards and every card the temperature stop
+// watches: one that leaves the bus is lost, not only unreadable.
+func servingCardWatch(root string, cards []servingCard, lostAfter time.Duration) *cardWatch {
+	cards = slices.Clone(cards)
+	for _, pci := range amdWatchedCards() {
+		if !slices.ContainsFunc(cards, func(c servingCard) bool { return c.Address == pci }) {
+			cards = append(cards, servingCard{Name: "AMD", Address: pci})
+		}
+	}
+	return newCardWatch(root, cards, lostAfter)
 }
 
 // servingCardUsedMB is the card's used memory now.
@@ -323,6 +374,9 @@ type releaseWait struct {
 	usedMB func(servingCard) (mb int, ok bool)
 	// gone reports that the old process no longer exists.
 	gone func() bool
+	// startCheck is restartCheck; nil means nothing refuses. An unreadable sensor
+	// is waited for, any other refusal ends the wait.
+	startCheck func() error
 	// hostReady reports that the host memory is back; nil means it is.
 	hostReady func() bool
 	// flatFor is how long a card's reading must have stopped falling before the
@@ -343,14 +397,26 @@ func (w releaseWait) run(stop <-chan struct{}) error {
 		if card := w.watch.lost(); card != nil {
 			return &cardLostError{*card}
 		}
-		alive, holder := !w.gone(), ""
-		var held error // set while a card is what the restart waits for
+		alive, holder, pause := !w.gone(), "", w.poll
+		var held, unreadable error // set while a card's memory or sensor is what the restart waits for
 		switch {
 		case alive:
 			holder = "the old backend process is still ending"
 		case w.watch.away():
 			holder = "a card does not answer on the PCI bus"
 		default:
+			if w.startCheck != nil {
+				if unreadable = w.startCheck(); unreadable != nil {
+					if !sensorUnreadable(unreadable) {
+						return startRefused(unreadable)
+					}
+					holder = unreadable.Error()
+					if errors.Is(unreadable, errAMDNoAnswer) {
+						pause = 10 * w.poll // every hung read leaves a thread behind
+					}
+					break
+				}
+			}
 			for _, c := range w.cards {
 				if readings[c.Index] == nil {
 					readings[c.Index] = &steadyFree{}
@@ -372,6 +438,9 @@ func (w releaseWait) run(stop <-chan struct{}) error {
 			if alive {
 				return &backendAliveError{fmt.Sprintf("still there %s after it was killed", w.limit)}
 			}
+			if unreadable != nil {
+				return startRefused(fmt.Errorf("%w; still so after %s", unreadable, w.limit))
+			}
 			if held != nil {
 				return &cardFullError{fmt.Sprintf("%v after %s, so ggrun does not load the model again", held, w.limit)}
 			}
@@ -383,7 +452,7 @@ func (w releaseWait) run(stop <-chan struct{}) error {
 		}
 		select {
 		case <-stop:
-		case <-time.After(w.poll):
+		case <-time.After(pause):
 		}
 	}
 }

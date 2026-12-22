@@ -84,7 +84,12 @@ directory). ggrun reads the cards before every backend start, and a second ggrun
 reaches its stop, or can no longer be read (a read that hangs for 3 seconds counts),
 that process stops this launch's server and nothing else, killing it after 4 seconds if
 it does not end by itself. The launch starts no further one and exits with status 4,
-which [`ggrun.service`](../examples/systemd/ggrun.service) does not restart. A card the
+which [`ggrun.service`](../examples/systemd/ggrun.service) does not restart. One stop may
+end by itself: when a sensor of a serving server became unreadable, as in a driver reset,
+ggrun waits up to 5 minutes and restarts the server once the whole start check passes
+again, with a new watchdog (see [When the server dies or
+hangs](#when-the-server-dies-or-hangs)). If the card then reads too hot, its power cap or
+the fan service is wrong, or it stays unreadable, the stop is final. A card the
 driver has suspended while the server is idle is off, not a fault; the start check wakes
 it. A card whose temperature or critical value cannot be read is refused, and so is a
 card with more than 512 MiB in use by something else, a display included. The dry run
@@ -391,9 +396,11 @@ ggrun does not restart the backend when you stop ggrun (Ctrl+C, `kill`, leaving 
 Code) or stop the backend yourself with SIGINT or SIGTERM. When a GPU has dropped off the
 PCI bus, ggrun names it, stops the server and exits with status 4 instead of loading the
 model on fewer cards. It uses the same status when a card has no room for the same
-server, when the old backend cannot be killed, when a temperature watchdog stopped the
-server, and when the 3 restarts are used up. The example systemd unit does not start
-ggrun again after status 4.
+server, when the old backend cannot be killed, when the [temperature
+stop](#amd-cards-experimental) of an AMD card ended the server, and when the 3 restarts
+are used up. Only a temperature stop for an unreadable sensor is followed by a restart,
+which counts as one of the 3. The example systemd unit does not start ggrun again after
+status 4.
 
 ## Tuning
 

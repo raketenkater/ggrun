@@ -38,6 +38,34 @@ const (
 	wdExitCap        = 9
 )
 
+// amdTripKinds name a stop's kind in the first line of the trip file. Only an
+// unreadable sensor may end by itself (a driver reset looks like that), so only
+// that stop may be lifted, by the serving loop's restart (amdGuard.lift).
+var amdTripKinds = map[int]string{
+	wdExitRefused:    "refused",
+	wdExitTemp:       "temperature",
+	wdExitUnreadable: "unreadable",
+	wdExitCap:        "power cap",
+}
+
+const amdTripKindPrefix = "kind: "
+
+func amdTripText(code int, why string) string {
+	return amdTripKindPrefix + amdTripKinds[code] + "\n" + why + "\n"
+}
+
+// parseAMDTrip reads a trip file. code is 0 when the first line names no known
+// kind (a half-written file, say); such a stop is never lifted.
+func parseAMDTrip(data string) (code int, why string) {
+	first, rest, _ := strings.Cut(data, "\n")
+	for c, kind := range amdTripKinds {
+		if first == amdTripKindPrefix+kind && strings.HasSuffix(rest, "\n") {
+			return c, strings.TrimSpace(rest)
+		}
+	}
+	return 0, strings.TrimSpace(data)
+}
+
 // amdLimits are the configured limits; zero is unset. They only lower a
 // card's own critical values.
 type amdLimits struct {
@@ -72,6 +100,13 @@ func (e *amdUnreadableError) Error() string {
 }
 
 func (e *amdUnreadableError) Unwrap() error { return e.Err }
+
+// sensorUnreadable tells a check that could not read a card from one that read
+// a value it refuses.
+func sensorUnreadable(err error) bool {
+	var unreadable *amdUnreadableError
+	return errors.As(err, &unreadable)
+}
 
 const (
 	// amdReadTimeout bounds one sensor read: a hung driver must end in a

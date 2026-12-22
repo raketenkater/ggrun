@@ -33,7 +33,10 @@ import (
 // suspended is off and only read again. It stops only the process ggrun started
 // and the server behind it (by PID and start time, never by name): SIGINT,
 // then SIGTERM, then SIGKILL, a grace period apart. Before that it writes a
-// trip file, so ggrun starts no further backend in this launch.
+// trip file with the kind of the stop, so ggrun starts no further backend in
+// this launch. One exception: after a stop because a sensor became unreadable,
+// the serving loop may restart the server once the whole start check passes
+// again (serving_recovery.go), under a new watchdog.
 //
 // ggrun's side (amdGuard) refuses each start while a card is at or above a
 // stop or a trip happened, and stops the backend (its whole scope) when the
@@ -213,7 +216,7 @@ func runWatchdog(cfg watchdogConfig) int {
 	trip := func(code int, why string) int {
 		if cfg.TripFile != "" {
 			// Without the file ggrun still learns of the stop from the exit code.
-			if err := os.WriteFile(cfg.TripFile, []byte(why+"\n"), 0o644); err != nil {
+			if err := os.WriteFile(cfg.TripFile, []byte(amdTripText(code, why)), 0o644); err != nil {
 				logf("trip file: %v", err)
 			}
 		}
@@ -380,6 +383,9 @@ type amdGuard struct {
 	stopBackend func(*server.Process)
 	mu          sync.Mutex
 	stopped     string // why no further backend may start
+	// unreadable says stopped is a sensor that could not be read, and nothing
+	// else happened: the only stop that lift may end.
+	unreadable bool
 	// watchdogPID is the last watchdog started (for the log and the tests).
 	watchdogPID int
 	watched     []amdWatched
@@ -402,27 +408,45 @@ func amdStopReason() string {
 	if launchAMDGuard == nil {
 		return ""
 	}
-	return launchAMDGuard.stopReason()
+	why, _ := launchAMDGuard.stopReason()
+	return why
 }
 
-// stopReason reads the trip file and the watchdogs' exit codes. The watchdog
-// of an ended backend is given time to exit, because its code is the only
-// trace of a trip whose file could not be written.
-func (g *amdGuard) stopReason() string {
-	known := func() string {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		if g.stopped != "" {
-			return g.stopped
-		}
-		if data, err := os.ReadFile(g.tripFile); err == nil {
-			return "the watchdog stopped a backend of this launch: " + strings.TrimSpace(string(data))
-		}
+// amdSensorStop is amdStopReason when the reason is a sensor that became
+// unreadable and nothing else.
+func amdSensorStop() string {
+	if launchAMDGuard == nil {
 		return ""
 	}
-	if why := known(); why != "" {
+	if why, unreadable := launchAMDGuard.stopReason(); unreadable {
 		return why
 	}
+	return ""
+}
+
+// amdSensorsBack is the whole start check while an amdSensorStop stands.
+func amdSensorsBack() error { return launchAMDGuard.sensorsBack() }
+
+// amdLiftSensorStop ends an amdSensorStop; any other stop stays.
+func amdLiftSensorStop() error {
+	if amdSensorStop() == "" {
+		return nil
+	}
+	return launchAMDGuard.lift()
+}
+
+// amdWatchedCards are the PCI addresses the temperature stop watches.
+func amdWatchedCards() []string {
+	if launchAMDGuard == nil {
+		return nil
+	}
+	return launchAMDGuard.cards
+}
+
+// stopReason reads the watchdogs' exit codes and the trip file. The watchdog
+// of an ended backend is given time to exit: its code confirms the kind of the
+// stop, and is the only trace of a trip whose file could not be written.
+func (g *amdGuard) stopReason() (why string, unreadable bool) {
 	g.mu.Lock()
 	watched := append([]amdWatched(nil), g.watched...)
 	g.mu.Unlock()
@@ -433,25 +457,65 @@ func (g *amdGuard) stopReason() string {
 		}
 		select {
 		case <-b.reported:
+			continue
 		case <-timeout:
-			g.stop(fmt.Sprintf("the watchdog of backend pid %d did not end within %s of its backend", b.pid, g.armWait))
-			return known()
 		}
+		g.stop(fmt.Sprintf("the watchdog of backend pid %d did not end within %s of its backend", b.pid, g.armWait), false)
+		break
 	}
-	return known()
-}
-
-func (g *amdGuard) stop(why string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.stopped == "" {
-		g.stopped = why
+	if g.stopped != "" {
+		return g.stopped, g.unreadable
 	}
+	if data, err := os.ReadFile(g.tripFile); err == nil {
+		code, text := parseAMDTrip(string(data))
+		return "the watchdog stopped a backend of this launch: " + text, code == wdExitUnreadable
+	}
+	return "", false
+}
+
+// stop records the first reason. A stop that must stay replaces an unreadable
+// sensor, never the reverse.
+func (g *amdGuard) stop(why string, unreadable bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped == "" || g.unreadable && !unreadable {
+		g.stopped, g.unreadable = why, unreadable
+	}
+}
+
+// sensorsBack runs the whole start check. A card that can be read again but is
+// hot, or a wrong cap or fan service, makes the stop permanent.
+func (g *amdGuard) sensorsBack() error {
+	err := g.host.startCheck(g.cards)
+	if err == nil {
+		return nil
+	}
+	if !sensorUnreadable(err) {
+		g.stop("a sensor became unreadable, and once it could be read again: "+err.Error(), false)
+	}
+	return fmt.Errorf("AMD temperature stop: refusing to start: %w", err)
+}
+
+// lift ends a stop for an unreadable sensor right before the next start, which
+// preStart checks again and start gives a new watchdog.
+func (g *amdGuard) lift() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped != "" && !g.unreadable {
+		return fmt.Errorf("AMD temperature stop: no further backend starts after: %s", g.stopped)
+	}
+	if err := os.Remove(g.tripFile); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("AMD temperature stop: the old trip file stays: %w", err)
+	}
+	g.stopped, g.unreadable = "", false
+	return nil
 }
 
 // preStart is server.PreStartCheck.
 func (g *amdGuard) preStart() error {
-	if why := g.stopReason(); why != "" {
+	if why, _ := g.stopReason(); why != "" {
 		return fmt.Errorf("AMD temperature stop: no further backend starts after: %s", why)
 	}
 	if err := g.host.startCheck(g.cards); err != nil {
@@ -461,12 +525,13 @@ func (g *amdGuard) preStart() error {
 }
 
 // start is server.StartGuard: it arms a watchdog for p or fails, and
-// server.StartWithTimeoutToOptions then stops p.
+// server.StartWithTimeoutToOptions then stops p. Not arming is always final,
+// also when a sensor could not be read.
 func (g *amdGuard) start(p *server.Process) error {
 	pid := p.Cmd.Process.Pid
 	start := procStartTime(pid)
 	if err := g.startWatchdog(p, pid, start); err != nil {
-		g.stop("watchdog failed to arm: " + err.Error())
+		g.stop("watchdog failed to arm: "+err.Error(), false)
 		return fmt.Errorf("AMD temperature stop: the watchdog did not arm: %w", err)
 	}
 	return nil
@@ -530,18 +595,23 @@ func (g *amdGuard) startWatchdog(p *server.Process, pid int, start string) error
 		if exit, ok := err.(*exec.ExitError); ok {
 			code = exit.ExitCode()
 		}
+		unreadable := code == wdExitUnreadable
 		if code != wdExitServerGone {
 			why := fmt.Sprintf("the watchdog of backend pid %d exited %d (log %s)", pid, code, logPath)
 			if data, rerr := os.ReadFile(g.tripFile); rerr == nil {
-				why = fmt.Sprintf("the watchdog stopped backend pid %d: %s (log %s)", pid, strings.TrimSpace(string(data)), logPath)
+				kind, text := parseAMDTrip(string(data))
+				unreadable = unreadable && kind == code
+				why = fmt.Sprintf("the watchdog stopped backend pid %d: %s (log %s)", pid, text, logPath)
+			} else if !os.IsNotExist(rerr) {
+				unreadable = false
 			}
-			g.stop(why)
+			g.stop(why, unreadable)
 			fmt.Fprintf(os.Stderr, "[launch] AMD temperature stop: %s\n", why)
 		}
 		close(reported)
 		if start != "" && procStartTime(pid) == start {
 			why := fmt.Sprintf("the watchdog of backend pid %d ended (exit %d) while the backend runs", pid, code)
-			g.stop(why)
+			g.stop(why, unreadable)
 			fmt.Fprintf(os.Stderr, "[launch] AMD temperature stop: %s: stopping the backend\n", why)
 			if g.stopBackend != nil {
 				g.stopBackend(p)

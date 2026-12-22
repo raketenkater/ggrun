@@ -392,16 +392,16 @@ func TestStartBlockedNamesTheLostCardFirst(t *testing.T) {
 	busCard(t, root, cardB, 10, true)
 	w := fakeRelease(root)
 	wait := func() error { return w.run(make(chan struct{})) }
-	if err := startBlocked(w.watch, wait); err != nil {
+	if err := startBlocked(w.watch, wait, startRefusal); err != nil {
 		t.Fatalf("nothing is wrong: %v", err)
 	}
 	setPreStartCheck(t, func() error { return errors.New("sensors unreadable") })
-	if err := startBlocked(w.watch, wait); err == nil || !strings.Contains(err.Error(), "sensors unreadable") || recoveryExitStatus(err) != exitNoRestart {
+	if err := startBlocked(w.watch, wait, startRefusal); err == nil || !strings.Contains(err.Error(), "sensors unreadable") || recoveryExitStatus(err) != exitNoRestart {
 		t.Fatalf("refusal: %v", err)
 	}
 	busCard(t, root, cardB, 10, false)
 	var lost *cardLostError
-	if err := startBlocked(w.watch, wait); !errors.As(err, &lost) || lost.card.Address != cardB {
+	if err := startBlocked(w.watch, wait, startRefusal); !errors.As(err, &lost) || lost.card.Address != cardB {
 		t.Fatalf("lost card: %v", err)
 	}
 }
