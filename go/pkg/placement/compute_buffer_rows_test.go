@@ -127,3 +127,104 @@ func TestNonOwnerComputeGPUs(t *testing.T) {
 		}
 	}
 }
+
+// A VRAM margin changes what a plan may use, not which cards it runs on: probe
+// evidence is keyed by the cards' own totals, a probe filed under the older
+// margin-reduced key is still read, and saved plans keep the margin in their key.
+func TestVRAMMarginKeepsEvidenceKeys(t *testing.T) {
+	dir := t.TempDir()
+	model := &ModelProfile{Path: "/m/moe.gguf", Basename: "moe", NumLayers: 4, NumExperts: 8, EmbeddingLength: 1024}
+	raw := &detect.Capabilities{GPUs: []detect.GPU{
+		{Index: 0, Name: "gpu-a", VRAMTotalMB: 24576, PCIBusID: "0000:0a:00.0", BandwidthMBps: 15760},
+		{Index: 1, Name: "gpu-b", VRAMTotalMB: 32768, PCIBusID: "0000:0c:00.0", BandwidthMBps: 15760},
+	}}
+	margin := detect.ApplyVRAMHeadroom(raw, 4096)
+	legacy := append([]detect.GPU(nil), margin.GPUs...)
+	for i := range legacy {
+		legacy[i].VRAMHeldBackMB = 0
+	}
+	if legacy[0].VRAMTotalMB == raw.GPUs[0].VRAMTotalMB {
+		t.Fatal("premise: the margin did not reduce the totals")
+	}
+	probe := func(gpus []detect.GPU) string {
+		return probeCachePath(dir, model, 8192, 512, "q8_0", "gpu", "llama", gpus, 0)
+	}
+	place := func(gpus []detect.GPU) string {
+		return PlacementCachePathFor(dir, model, 8192, 512, "q8_0", "gpu", "llama", gpus, 1, "", false)
+	}
+	if probe(margin.GPUs) != probe(raw.GPUs) {
+		t.Fatal("a margin moved the probe key off the cards' own totals")
+	}
+	if probe(legacy) == probe(raw.GPUs) {
+		t.Fatal("premise: the margin-reduced key equals the card key")
+	}
+	if place(margin.GPUs) != place(legacy) || place(margin.GPUs) == place(raw.GPUs) {
+		t.Fatal("a saved plan's key no longer carries the margin it was made under")
+	}
+
+	if err := writeProbeCacheForModel(dir, model, 8192, 512, "q8_0", "gpu", "llama", legacy, 0, map[int]int{0: 700}, nil, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if pc := loadProbeCache(dir, model, 8192, 512, "q8_0", "gpu", "llama", margin.GPUs, 0); pc == nil || pc.ComputeBufByGPU[0] != 700 {
+		t.Fatalf("a probe under the margin-reduced key was lost: %+v", pc)
+	}
+	if pc := loadProbeCache(dir, model, 8192, 512, "q8_0", "gpu", "llama", raw.GPUs, 0); pc != nil {
+		t.Fatalf("a plan without the margin read the margin-keyed probe: %+v", pc)
+	}
+	if err := writeProbeCacheForModel(dir, model, 8192, 512, "q8_0", "gpu", "llama", raw.GPUs, 0, map[int]int{0: 900}, nil, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if pc := loadProbeCache(dir, model, 8192, 512, "q8_0", "gpu", "llama", margin.GPUs, 0); pc == nil || pc.ComputeBufByGPU[0] != 900 {
+		t.Fatalf("the card-keyed probe does not win over the margin-keyed one: %+v", pc)
+	}
+}
+
+// The ledger charges a card measured without layers the largest measured
+// graph once a plan gives it layers, and keeps that graph unmeasured; while
+// the card stays expert-only its own row stands.
+func TestLedgerChargesANonOwnerRowAsOwnerWhenGivenLayers(t *testing.T) {
+	dir := t.TempDir()
+	model := &ModelProfile{Path: "models/Ledger-Model.gguf", Basename: "Ledger-Model", NumLayers: 48, HiddenSize: 2560, IsMoE: true, TotalSizeMB: 30000}
+	gpus := []detect.GPU{{Index: 0, VRAMTotalMB: 32768}, {Index: 1, VRAMTotalMB: 32768}, {Index: 2, VRAMTotalMB: 32768}}
+	compute := map[int]int{0: 900, 1: 300, 2: 900}
+	if err := writeProbeCacheForModel(dir, model, 32768, 2048, "q5_1", "gpu", "llama", gpus, 1, compute, nil, nil, 0,
+		probeMeasurements{ComputeBufEvidence: "live-allocated", ComputeNonOwner: launchRoles(compute, map[int]bool{1: true})}); err != nil {
+		t.Fatal(err)
+	}
+	caps := &detect.Capabilities{GPUs: gpus, RAM: detect.RAMInfo{TotalMB: 131072, FreeMB: 131072}, CPU: detect.CPUInfo{Cores: 16}}
+	opts := Options{CacheDir: dir, BackendTag: "llama", BackendCacheTag: "llama", RequireMeasuredBuffers: true}
+	plan := func(split []float64, ledger []GPULedgerEntry) *Strategy {
+		return &Strategy{Type: MoEOffload, ContextSize: 32768, UBatchSize: 2048, KVQuality: "q5_1", KVPlacement: "gpu",
+			Parallel: 1, TensorSplit: split, VRAMLedger: ledger}
+	}
+	device := func(l ResourceLedger) DeviceResourceLedger {
+		for _, d := range l.Devices {
+			if d.GPU == 1 {
+				return d
+			}
+		}
+		t.Fatal("no ledger row for card 1")
+		return DeviceResourceLedger{}
+	}
+	missing := func(l ResourceLedger) bool {
+		for _, g := range l.MissingComputeGPUs {
+			if g == 1 {
+				return true
+			}
+		}
+		return false
+	}
+
+	owner := BuildResourceLedger(caps, model, plan([]float64{0.4, 0.3, 0.3}, nil), opts)
+	expert := BuildResourceLedger(caps, model, plan([]float64{0.5, 0, 0.5}, []GPULedgerEntry{{GPU: 1, ExpertLayers: 3, ExpertOnly: true}}), opts)
+	if !missing(owner) {
+		t.Errorf("card 1 given layers counts its expert-only row as measured")
+	}
+	if missing(expert) {
+		t.Errorf("card 1 kept expert-only lost its own measured row")
+	}
+	if device(owner).GraphMB-device(expert).GraphMB != 900-300 {
+		t.Errorf("card 1 graph: %d as owner, %d as expert-only; want the owner charged 900 and the expert card 300",
+			device(owner).GraphMB, device(expert).GraphMB)
+	}
+}
