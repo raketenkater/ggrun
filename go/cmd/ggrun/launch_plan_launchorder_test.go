@@ -332,8 +332,6 @@ func launchOrderReplay(t *testing.T, c launchOrderCase, launch bool, prepare lau
 				}
 			}
 		}
-		run.firstPlan = launchOrderFingerprint(strategy, req)
-		firstSteps := len(run.steps)
 		// step records name when next differs from the current strategy, or
 		// when the step rewrote the request.
 		step := func(name, before string, next *placement.Strategy) {
@@ -342,16 +340,13 @@ func launchOrderReplay(t *testing.T, c launchOrderCase, launch bool, prepare lau
 			}
 			strategy = next
 		}
-		before := launchOrderFingerprint(strategy, req)
-		step("reviewer-drop", before, proactivelyDropReviewerForVRAMModel(req, caps, model, strategy, computeStrategy, noInput(), io.Discard, false, cfg.CacheDir))
-		// The resume-context step is shared: planLaunch runs it on its first
-		// plan too, so it is not a launch-only step. When no launch-only step
-		// changed the plan before it, the plan it returns is the one the dry
-		// run's first plan is compared with.
+		// The reviewer drop and the resume-context step are shared: planLaunch
+		// runs them on its first plan too, so they are not launch-only steps and
+		// the plan they return is the one the dry run's plan is compared with.
+		strategy = proactivelyDropReviewerForVRAMModel(req, caps, model, strategy, computeStrategy, noInput(), io.Discard, false, cfg.CacheDir)
 		strategy = ensureResumeContext(req, cfg.CacheDir, model, strategy, computeStrategy)
-		if len(run.steps) == firstSteps {
-			run.firstPlan = launchOrderFingerprint(strategy, req)
-		}
+		run.firstPlan = launchOrderFingerprint(strategy, req)
+		var before string
 		// Non-interactive, confirmRequiredMMap either passes or refuses; the
 		// declined branch (errMMapDeclined) needs an interactive "no".
 		if err := confirmRequiredMMap(req, strategy, noInput(), io.Discard, false); err != nil {
@@ -413,8 +408,6 @@ func launchOrderReplay(t *testing.T, c launchOrderCase, launch bool, prepare lau
 // (caps-aware placement options, the dense-offload hook, calibration's slot
 // adjustment order).
 var launchOrderDivergence = []string{
-	"gpu24/dense-small/claude-code+self-review-on: reviewer-drop",
-	"gpu24/dense-small/claude-code+self-review-on: argv",
 	"gpu12-ram32/moe/auto: mmap-consent",
 	"gpu12-ram32/moe/auto: outcome",
 	"gpu12-ram32/moe/no-mmap: placement-fallback",

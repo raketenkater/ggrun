@@ -2919,7 +2919,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "0b7d427fff06531cec29ff0c",
+      "launch_scope": "f6985062efb308cee58e4a9f",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -2934,7 +2934,7 @@
         "--port",
         "8081",
         "--ctx-size",
-        "171008",
+        "263168",
         "--flash-attn",
         "on",
         "-b",
@@ -2953,7 +2953,7 @@
         "--kv-offload",
         "--no-context-shift",
         "--parallel",
-        "2",
+        "4",
         "-ngl",
         "999",
         "--fit",
@@ -2963,7 +2963,7 @@
         "--device",
         "CUDA0",
         "-cram",
-        "11264",
+        "17408",
         "--timeout",
         "2147483647",
         "--alias",
@@ -2991,12 +2991,12 @@
           {
             "gpu": 0,
             "role": "model",
-            "free_mb": 18132,
+            "free_mb": 24276,
             "model_mb": 4723,
-            "context_mb": 11356,
+            "context_mb": 17476,
             "graph_mb": 1024,
-            "required_mb": 17103,
-            "slack_mb": 1029,
+            "required_mb": 23223,
+            "slack_mb": 1053,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 1008000
@@ -3018,20 +3018,20 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 26,
+        "candidate_count": 28,
         "feasible_count": 0,
-        "unmeasured_count": 26,
+        "unmeasured_count": 28,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 2,
+        "max_parallel": 4,
         "topologies": [
           "single_gpu:link:gpu-0"
         ],
         "device_slack_mb": {
-          "0": 1029
+          "0": 1053
         },
         "host_slack_mb": 119445,
         "evidence": "incomplete-compute-evidence"
@@ -3039,15 +3039,8 @@
     },
     "strategy": {
       "type": "single_gpu",
-      "context_size": 171008,
-      "parallel": 2,
-      "reviewer_reservation_mb": 6144,
-      "companion_seats": [
-        {
-          "name": "claude-auto-reviewer",
-          "gpu": 0
-        }
-      ]
+      "context_size": 263168,
+      "parallel": 4
     }
   },
   {

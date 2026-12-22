@@ -211,14 +211,18 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	if err != nil {
 		return nil, &planError{Code: 1, Message: "Error computing placement: " + placementErrorMessage(err), Err: err}
 	}
+	// The launch's reviewer drop, on the same first plan: a dense model that
+	// leaves no room for the separate reviewer. It asks a terminal; a dry run
+	// gets the answer of a launch without one (planAnswers).
+	stdout, stderr := planNoteWriter{stream: planStdout, note: note}, planNoteWriter{stream: planStderr, note: note}
+	strategy = proactivelyDropReviewerForVRAMModel(req, caps, model, strategy, computeStrategy, in.Answers.input(), stderr, in.Answers.Terminal, cfg.CacheDir)
 	// The launch's own step (cmdLaunch runs ensureResumeContext on its first
 	// plan): with --claude-resume, re-plan so the resumed session fits. Shared,
 	// not a planPolicy field. The session's size is read from this machine's
 	// session records and Claude Code transcripts even for an inventory plan:
 	// the session lives where the user launches, and the inventory describes
 	// hardware, not conversations.
-	strategy, unread := resumeContextPlan(req, cfg.CacheDir, model, strategy, computeStrategy,
-		planNoteWriter{stream: planStdout, note: note}, planNoteWriter{stream: planStderr, note: note})
+	strategy, unread := resumeContextPlan(req, cfg.CacheDir, model, strategy, computeStrategy, stdout, stderr)
 	if unread {
 		note(planNote{Stream: planStderr, Text: fmt.Sprintf("[dry-run] could not read the size of Claude session %s on this machine; a launch plans the same context without it, and stops with an error after the server starts if no resumable record of the session exists here\n", req.ClaudeResume)})
 	}
@@ -472,12 +476,28 @@ type planPolicy struct {
 
 var dryRunPlanPolicy = planPolicy{Inventory: true, FullFrontier: true, FitRefusal: true}
 
+// planAnswers is who answers planLaunch's questions: a terminal, or nobody (the
+// zero value), which gives every question the answer of a launch without a
+// terminal.
+type planAnswers struct {
+	In       io.Reader
+	Terminal bool
+}
+
+func (a planAnswers) input() io.Reader {
+	if a.In == nil {
+		return strings.NewReader("")
+	}
+	return a.In
+}
+
 // planInputs are planLaunch's readers and its note sink. dryRunPlanInputs
 // gives the production ones; the golden tests inject fakes for hardware,
 // model, backend and the Vulkan listing. With an inventory, Detect and
 // ListVulkan are not called.
 type planInputs struct {
 	Policy         planPolicy
+	Answers        planAnswers // the dry run leaves it empty: no terminal
 	Detect         func() (*detect.Capabilities, error)
 	Inventory      func(path string) (*detect.Capabilities, error)
 	Model          func(path string) (*placement.ModelProfile, error)
