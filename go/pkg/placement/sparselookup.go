@@ -28,7 +28,13 @@ import (
 //     - paged: lazily mapped and outside the GPU and resident host ledgers;
 //     the running scope gives its page cache a bounded allowance. Storage
 //     latency then bounds lookup speed, so it is chosen only when the
-//     resident tier does not fit or leaves less agent context.
+//     resident tier does not fit or leaves less agent context, or when the
+//     loader contract prefers it.
+//     A global table whose adapter says so has a fallback instead of the layer
+//     policy: without a reviewed contract it is planned as the host-held input
+//     embedding, outside this tier, and no lazy flag is stated. The plan already
+//     charges the whole table to host RAM, so whatever the backend's default
+//     does with it can only use less.
 //     Automatic expert paging beside a paged tier is refused: both would share
 //     one reclaim pool, so lookup traffic could evict execution weights.
 
@@ -118,6 +124,9 @@ func sparseLookupCandidates(model *ModelProfile, opts Options) ([]SparseLookupPo
 		}
 	}
 	if lazy {
+		if opts.SparseLookupPrefer == SparseLookupPaged {
+			return []SparseLookupPolicy{SparseLookupPaged, SparseLookupResident}, nil
+		}
 		return []SparseLookupPolicy{SparseLookupResident, SparseLookupPaged}, nil
 	}
 	return []SparseLookupPolicy{SparseLookupLayer}, nil
@@ -162,6 +171,19 @@ func sparseLookupModelView(model *ModelProfile, policy SparseLookupPolicy) *Mode
 	return &view
 }
 
+// sparseLookupEmbeddingView returns the profile of a model whose global table
+// is planned as an ordinary host-held input embedding, with no tier left. It
+// returns nil for a table without that fallback.
+func sparseLookupEmbeddingView(model *ModelProfile) *ModelProfile {
+	if model == nil || model.SparseLookupBytes <= 0 || !model.SparseLookupEmbedFallback || len(model.SparseLookupLayerBytes) > 0 {
+		return nil
+	}
+	view := sparseLookupModelView(model, SparseLookupLayer)
+	view.SparseLookupBytes, view.SparseLookupKind, view.SparseLookupRanges = 0, "", nil
+	view.SparseLookupEmbedFallback = false
+	return view
+}
+
 // strategyAccounting returns the model view and options a resolved strategy
 // was planned with. Exported entry points that take a finished strategy
 // (runtime refresh, resource ledger) receive the full profile and request
@@ -169,7 +191,13 @@ func sparseLookupModelView(model *ModelProfile, policy SparseLookupPolicy) *Mode
 // read policy-scoped evidence. Options that already carry a policy are
 // Compute's own and are returned unchanged, so the view is never applied twice.
 func strategyAccounting(model *ModelProfile, s *Strategy, opts Options) (*ModelProfile, Options) {
-	if model == nil || s == nil || s.SparseLookupPolicy == "" || opts.sparseLookupPolicy != "" {
+	if model == nil || s == nil || opts.sparseLookupPolicy != "" {
+		return model, opts
+	}
+	if s.SparseLookupPolicy == "" {
+		if view := sparseLookupEmbeddingView(model); view != nil {
+			model = view
+		}
 		return model, opts
 	}
 	opts.sparseLookupPolicy = s.SparseLookupPolicy
@@ -223,6 +251,13 @@ func syncMeasuredModelFields(dst, src *ModelProfile) {
 // expert paging wins only when no candidate keeps execution weights resident,
 // and a resident tier yields to a paged one only for more agent context.
 func computeSparseLookup(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Strategy, error) {
+	if NormalizeSparseLookupCapability(string(opts.SparseLookupCapability)) != SparseLookupFileBacked {
+		if view := sparseLookupEmbeddingView(model); view != nil {
+			s, err := Compute(caps, view, opts)
+			syncMeasuredModelFields(model, view)
+			return s, err
+		}
+	}
 	candidates, err := sparseLookupCandidates(model, opts)
 	if err != nil {
 		return nil, err

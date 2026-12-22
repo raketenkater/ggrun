@@ -210,6 +210,7 @@ func TestLocalLoaderContractMalformedFileIsRefused(t *testing.T) {
 		"unknown oracle":     edit(func(e map[string]any) { e["oracle"] = "host-row-guess/v9" }),
 		"oracle without fit": edit(func(e map[string]any) { delete(e, "fit") }),
 		"empty review":       edit(func(e map[string]any) { e["review"] = "" }),
+		"unknown preference": edit(func(e map[string]any) { e["prefer"] = "layer" }),
 	} {
 		path := writeLocalContracts(t, content)
 		be := b.backend()
@@ -230,6 +231,40 @@ func TestLocalLoaderContractMalformedFileIsRefused(t *testing.T) {
 	}
 	if err := checkLocalSparseLookupLoaders(nil, nil); err == nil {
 		t.Fatal("no backend: malformed file accepted")
+	}
+}
+
+// A contract's preference reaches placement only for the kinds it covers and
+// the build it matches; without the field the default order stays.
+func TestLocalLoaderContractPreference(t *testing.T) {
+	b := newLocalBuild(t)
+	ngram := &placement.ModelProfile{SparseLookupBytes: 1 << 30, SparseLookupKind: "ngram"}
+	e := b.entry()
+	e["kinds"], e["prefer"] = []string{"ngram"}, "paged"
+	path := writeLocalContracts(t, localContractsJSON(t, e))
+	if err := checkLocalSparseLookupLoaders(b.backend(), ngram); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	if got, _, _ := sparseLookupCapabilityFor(b.backend(), ngram); got != placement.SparseLookupFileBacked {
+		t.Fatalf("capability %q", got)
+	}
+	if got := sparseLookupPreferenceFor(b.backend(), ngram); got != placement.SparseLookupPaged {
+		t.Fatalf("preference %q, want paged", got)
+	}
+	opts := placementOptionsFromRequest(&launchRequest{}, ngram, b.backend(), t.TempDir())
+	if opts.SparseLookupPrefer != placement.SparseLookupPaged {
+		t.Fatalf("launch options carry preference %q", opts.SparseLookupPrefer)
+	}
+	if got := sparseLookupPreferenceFor(b.backend(), engramModel()); got != "" {
+		t.Fatalf("another table kind inherited preference %q", got)
+	}
+	delete(e, "prefer")
+	writeLocalContracts(t, localContractsJSON(t, e))
+	if got := sparseLookupPreferenceFor(b.backend(), ngram); got != "" {
+		t.Fatalf("absent field gave preference %q", got)
+	}
+	if got := sparseLookupPreferenceFor(reviewedLazyBackend(), engramModel()); got != "" {
+		t.Fatalf("a public contract changed its order: %q", got)
 	}
 }
 

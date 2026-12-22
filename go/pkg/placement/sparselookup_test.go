@@ -2,6 +2,7 @@ package placement
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -734,5 +735,172 @@ func TestGlobalTableLayerViewIsUnchanged(t *testing.T) {
 	}
 	if pick(got) != pick(old) {
 		t.Fatalf("no-contract plan changed:\nbefore %+v\nnow    %+v", pick(old), pick(got))
+	}
+}
+
+// ngramTableProfiles is a hybrid MoE with the sizes of a published Qwen3.8
+// Flash IQ4_XS header: 61.5 GiB of execution weights and one 50.7 GiB n-gram
+// table. before is the profile without a lookup adapter (the table inside the
+// host-held token embedding), now the classified one.
+func ngramTableProfiles() (before, now *ModelProfile) {
+	const layers, table = 48, int64(54400261120)
+	split := func(total int64) []int64 {
+		out := make([]int64, layers)
+		for i := range out {
+			out[i] = total / layers
+		}
+		return out
+	}
+	now = &ModelProfile{
+		Path: "/models/ngram-table-00001-of-00004.gguf", SizeBytes: 119272482624, TotalSizeMB: 113748,
+		NumLayers: layers, IsMoE: true, NumExperts: 512, ExpertUsedCount: 10, ExpertFF: 640, ExpertSharedFF: 640,
+		ExpertSharedCount: 1, HiddenSize: 2560, EmbeddingLength: 2560, HeadCount: 24, HeadCountKV: 2,
+		KeyLength: 256, ValueLength: 256, VocabSize: 248320, RopeDim: 64, ContextSize: 262144, CTXTrain: 262144,
+		ModelArch: "qwen4exp", HasShexp: 1, HasSSM: 1, RecurrentState: 1, FullAttnInterval: 4, HyperConnectionCount: 4,
+		SSMConvKernel: 4, SSMStateSize: 128, SSMGroupCount: 16, SSMTimeStepRank: 48, SSMInnerSize: 6144,
+		ExpertBytes: 60598737920, NonExpertBytes: 58662720000 - table, TokenEmbdBytes: 54737976320 - table,
+		OutputBytes: 521472000, ShexpBytes: 213867520, ExpertAuxBytes: 251658240,
+		ExpertLayerBytes: split(60598737920), RoutedExpertLayerBytes: split(60598737920 - 213867520),
+		ShexpLayerBytes: split(213867520), ExpertAuxLayerBytes: split(251658240), NonExpertLayerBytes: split(3144609280),
+		SparseLookupBytes: table, SparseLookupKind: "ngram", SparseLookupEmbedFallback: true,
+		SparseLookupRanges: []SparseLookupRange{{Shard: "ngram-table-00004-of-00004.gguf", Offset: 192, Bytes: table}},
+	}
+	b := *now
+	b.SparseLookupBytes, b.SparseLookupKind, b.SparseLookupEmbedFallback, b.SparseLookupRanges = 0, "", false, nil
+	b.NonExpertBytes += table
+	b.TokenEmbdBytes += table
+	return &b, now
+}
+
+const ngramTierMB = 51881
+
+func amdCards(n int) *detect.Capabilities {
+	caps := &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 257000, FreeMB: 241000}, CPU: detect.CPUInfo{Cores: 16}}
+	for i := 0; i < n; i++ {
+		caps.GPUs = append(caps.GPUs, detect.GPU{Index: i, Name: "AMD Instinct", VRAMTotalMB: 32752, VRAMUsedMB: 52})
+	}
+	return caps
+}
+
+func ngramOpts(t *testing.T, capability SparseLookupCapability, ctx int) Options {
+	return Options{
+		ContextSize: ctx, KVPlacement: "auto", KVQuality: "high", CacheDir: t.TempDir(), BackendTag: "rocm",
+		SparseLookupCapability: capability, SparseLookupEvidence: "test", SparseLookupFlag: SparseLookupLazyFlag,
+	}
+}
+
+// A contract that prefers "paged" leaves the table on storage although host
+// RAM could hold it: it is in no ledger, so an explicit 200k context keeps its
+// KV cache on the three cards. Without the preference the resident tier wins.
+func TestPreferredPagedTableStaysOutOfEveryLedger(t *testing.T) {
+	before, model := ngramTableProfiles()
+	const ctx = 204800
+	old, err := Compute(amdCards(3), before, ngramOpts(t, SparseLookupUnknown, ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := ngramOpts(t, SparseLookupFileBacked, ctx)
+	opts.SparseLookupPrefer = SparseLookupPaged
+	s, err := Compute(amdCards(3), model, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.KVPlacement != "cpu" || s.KVPlacement != "gpu" || s.ContextSize != ctx {
+		t.Fatalf("KV %q (table charged: %q) at context %d, want gpu (cpu) at %d", s.KVPlacement, old.KVPlacement, s.ContextSize, ctx)
+	}
+	if s.SparseLookupPolicy != SparseLookupPaged || s.SparseLookupMB != ngramTierMB || s.MMapRequired {
+		t.Fatalf("policy=%s tier=%d mmapRequired=%v", s.SparseLookupPolicy, s.SparseLookupMB, s.MMapRequired)
+	}
+	args := s.Args(model.Path, 8080)
+	if !hasArgPair(args, SparseLookupLazyFlag, "on") {
+		t.Fatalf("lazy reads must be stated on: %v", args)
+	}
+	if s.PlannedHostFootprintMB <= 0 || s.PlannedHostFootprintMB > old.PlannedHostFootprintMB-ngramTierMB {
+		t.Fatalf("host footprint %d still holds the table (%d with it)", s.PlannedHostFootprintMB, old.PlannedHostFootprintMB)
+	}
+	ledger := BuildResourceLedger(amdCards(3), model, s, opts)
+	gpuModelMB := 0
+	for _, d := range ledger.Devices {
+		gpuModelMB += d.ModelMB
+	}
+	if execution := model.TotalSizeMB - ngramTierMB; gpuModelMB <= 0 || gpuModelMB > execution+len(ledger.Devices) {
+		t.Fatalf("GPU ledger holds %d MiB of model, more than the %d MiB without the table", gpuModelMB, execution)
+	}
+	if ledger.Host.RequiredMB >= ngramTierMB {
+		t.Fatalf("host ledger holds the table: %d MiB", ledger.Host.RequiredMB)
+	}
+
+	opts.SparseLookupPrefer = ""
+	s, err = Compute(amdCards(3), model, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.SparseLookupPolicy != SparseLookupResident || s.PlannedHostFootprintMB < ngramTierMB {
+		t.Fatalf("no preference: policy=%s footprint=%d, want the resident tier charged to the host", s.SparseLookupPolicy, s.PlannedHostFootprintMB)
+	}
+}
+
+// Without a contract a table with the embedding fallback changes nothing: the
+// whole plan, its argv and the later ledgers equal those of the profile that
+// never classified the table, whatever lazy choice the request carried.
+func TestTableWithEmbeddingFallbackPlansAsBeforeWithoutContract(t *testing.T) {
+	for _, cards := range []int{0, 1, 2, 3, 6} {
+		for _, ctx := range []int{0, 32768, 204800} {
+			for _, capability := range []SparseLookupCapability{"", SparseLookupUnknown, SparseLookupAnonymous} {
+				for _, lazy := range []string{"", "on", "off"} {
+					name := fmt.Sprintf("%d cards/context %d/%q/lazy %q", cards, ctx, capability, lazy)
+					before, now := ngramTableProfiles()
+					opts := ngramOpts(t, capability, ctx)
+					opts.CPUMode, opts.SparseLookupLazy = cards == 0, lazy
+					want, wantErr := Compute(amdCards(cards), before, opts)
+					got, gotErr := Compute(amdCards(cards), now, opts)
+					if fmt.Sprint(wantErr) != fmt.Sprint(gotErr) {
+						t.Errorf("%s: outcome changed: before %v, now %v", name, wantErr, gotErr)
+						continue
+					}
+					if wantErr != nil {
+						continue
+					}
+					if !reflect.DeepEqual(want, got) {
+						t.Errorf("%s: plan changed:\nbefore %+v\nnow    %+v", name, want, got)
+					}
+					args := got.Args(now.Path, 8080)
+					if !reflect.DeepEqual(want.Args(before.Path, 8080), args) || strings.Contains(strings.Join(args, " "), SparseLookupLazyFlag) {
+						t.Errorf("%s: argv changed: %v", name, args)
+					}
+					if a, b := BuildResourceLedger(amdCards(cards), before, want, opts), BuildResourceLedger(amdCards(cards), now, got, opts); !reflect.DeepEqual(a, b) {
+						t.Errorf("%s: ledger changed:\nbefore %+v\nnow    %+v", name, a, b)
+					}
+					if a, b := RefreshRuntimeCachePolicy(amdCards(cards), before, want, opts), RefreshRuntimeCachePolicy(amdCards(cards), now, got, opts); !reflect.DeepEqual(a, b) {
+						t.Errorf("%s: refreshed plan changed", name)
+					}
+					if cards > 1 {
+						argv := []string{"--tensor-split", strings.TrimSuffix(strings.Repeat("1,", cards), ",")}
+						a, errA := ArgvMemoryLayout(before, want, argv, cards)
+						b, errB := ArgvMemoryLayout(now, got, argv, cards)
+						if errA != nil || errB != nil || !reflect.DeepEqual(a, b) {
+							t.Errorf("%s: argv memory changed: %+v (%v), %+v (%v)", name, a, errA, b, errB)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// The fallback is the adapter's choice: a table without it keeps the layer
+// policy, which states "off", in the per-layer and in the global form.
+func TestTableWithoutFallbackKeepsTheLayerPolicy(t *testing.T) {
+	_, global := globalTableProfiles()
+	for name, model := range map[string]*ModelProfile{"per layer": dsv41Profile(), "global": global} {
+		opts := dsv41Opts(t, SparseLookupUnknown)
+		opts.CPUMode = true
+		s, err := Compute(dsv41Host(900000), model, opts)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if s.SparseLookupPolicy != SparseLookupLayer || !hasArgPair(s.Args(model.Path, 8080), SparseLookupLazyFlag, "off") {
+			t.Errorf("%s: policy=%q args=%v, want layer and lazy off", name, s.SparseLookupPolicy, s.Args(model.Path, 8080))
+		}
 	}
 }

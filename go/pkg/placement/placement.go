@@ -361,6 +361,9 @@ type ModelProfile struct {
 	SparseLookupBytes      int64   `json:"sparse_lookup_bytes,omitempty"`
 	SparseLookupKind       string  `json:"sparse_lookup_kind,omitempty"`
 	SparseLookupLayerBytes []int64 `json:"sparse_lookup_layer_bytes,omitempty"`
+	// SparseLookupEmbedFallback: without a reviewed lazy loader the global
+	// table is planned as part of the host-held input embedding.
+	SparseLookupEmbedFallback bool `json:"sparse_lookup_embedding_fallback,omitempty"`
 	// SparseLookupRanges locate each table in its shard file (when known), so
 	// a live mapping check can attribute pages to the tables themselves.
 	SparseLookupRanges []SparseLookupRange `json:"sparse_lookup_ranges,omitempty"`
@@ -765,6 +768,9 @@ type Options struct {
 	SparseLookupEvidence   string
 	SparseLookupFlag       string
 	SparseLookupLazy       string
+	// SparseLookupPrefer is the policy a reviewed loader contract asks to try
+	// first ("" = the default order, resident before paged).
+	SparseLookupPrefer SparseLookupPolicy
 	// sparseLookupPolicy is resolved inside Compute for one candidate pass.
 	sparseLookupPolicy SparseLookupPolicy
 	SamplingProfile    string // default, greedy, recommended, or a hash of explicit sampling overrides

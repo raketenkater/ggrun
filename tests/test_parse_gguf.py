@@ -374,7 +374,8 @@ def test_engram_global_table_without_proof_stays_an_embedding():
     then decides), per_layer_token_embd stays the host-held embedding it was."""
     cases = (
         ('no metadata', 'deepseek41', []),
-        ('other architecture', 'qwen4exp', ['ple.layers=1']),
+        ('other architecture', 'gemma4', ['ple.layers=1']),
+        ('no metadata, n-gram adapter', 'qwen4exp', []),
         ('empty layer list', 'deepseek41', ['ple.layers=-1']),
     )
     for label, arch, lists in cases:
@@ -393,6 +394,27 @@ def test_engram_global_table_without_proof_stays_an_embedding():
     assert_eq(r.get('sparse_lookup_bytes'), ENGRAM_TABLE_BYTES, 'only the per-layer table is the tier')
     assert_eq(r.get('token_embd_bytes'), DENSE_TENSOR_BYTES + ENGRAM_TABLE_BYTES, 'global tensor stays an embedding')
     print('  ✓ engram_global_table_without_proof_stays_an_embedding')
+
+
+def test_ngram_global_table_is_a_sparse_lookup_tier():
+    """qwen4exp keeps its n-gram table in one input tensor, listed by its own
+    ple.layers. It is a tier of its own kind with the embedding fallback, which
+    the Engram adapter does not have."""
+    tables = {}
+    for arch in ('qwen4exp', 'deepseek41'):
+        with tempfile.NamedTemporaryFile(suffix='.gguf') as f:
+            build(f.name, arch=arch, layers=2, experts=4, exp_used=2, i32s=['ple.layers=1'],
+                  tensor=[GLOBAL_TABLE, TOKEN_EMBD] + ENGRAM_DENSE)
+            tables[arch] = parse(f.name)
+    r = tables['qwen4exp']
+    assert_eq(r.get('sparse_lookup_kind'), 'ngram', 'sparse_lookup_kind')
+    assert_eq(r.get('sparse_lookup_embedding_fallback'), 1, 'sparse_lookup_embedding_fallback')
+    assert 'sparse_lookup_embedding_fallback' not in tables['deepseek41'], 'Engram tables have no embedding fallback'
+    for key in ('sparse_lookup_bytes', 'token_embd_bytes', 'non_expert_bytes', 'non_expert_layer_bytes'):
+        assert_eq(r.get(key), tables['deepseek41'].get(key), key + ' as in the reviewed global form')
+    assert_eq(r['sparse_lookup_bytes'], ENGRAM_TABLE_BYTES, 'sparse_lookup_bytes')
+    assert_eq(len(r.get('sparse_lookup_ranges') or []), 1, 'one table range')
+    print('  ✓ ngram_global_table_is_a_sparse_lookup_tier')
 
 
 def test_draft_block_metadata_never_describes_the_main_model():
@@ -636,6 +658,7 @@ def main():
     test_engram_named_tensor_without_proof_stays_resident()
     test_engram_global_table_is_a_sparse_lookup_tier()
     test_engram_global_table_without_proof_stays_an_embedding()
+    test_ngram_global_table_is_a_sparse_lookup_tier()
     test_draft_block_metadata_never_describes_the_main_model()
     test_lookup_metadata_on_an_architecture_without_adapter_stays_resident()
     test_synthetic_second_adapter_uses_its_own_metadata()

@@ -51,7 +51,10 @@ type localSparseLookupLoader struct {
 	Platforms []string                     `json:"platforms"`
 	Flag      string                       `json:"flag"`
 	Oracle    sparseLookupOracleAccounting `json:"oracle"`
-	Review    string                       `json:"review"`
+	// Prefer "paged" keeps the tables on storage even where they would fit in
+	// host RAM; absent, a resident tier is tried first.
+	Prefer placement.SparseLookupPolicy `json:"prefer,omitempty"`
+	Review string                       `json:"review"`
 }
 
 func localSparseLookupLoadersPath() string {
@@ -122,6 +125,9 @@ func parseLocalSparseLookupLoaders(path string, data []byte) ([]localSparseLooku
 			}
 		default:
 			return nil, fail("%s: unknown oracle accounting %q", at, c.Oracle)
+		}
+		if c.Prefer != "" && c.Prefer != placement.SparseLookupPaged {
+			return nil, fail("%s: prefer %q is not %q", at, c.Prefer, placement.SparseLookupPaged)
 		}
 		if strings.TrimSpace(c.Review) == "" {
 			return nil, fail("%s: review is empty", at)
@@ -303,7 +309,7 @@ func matchLocalSparseLookupLoaders(path string, entries []localSparseLookupLoade
 		}
 		out = append(out, sparseLookupLoaderContract{
 			ID: e.ID, Kinds: e.Kinds, Platforms: e.Platforms, Flag: e.Flag,
-			Oracle: oracle, Review: e.Review, Local: path,
+			Oracle: oracle, Prefer: e.Prefer, Review: e.Review, Local: path,
 		})
 	}
 	return out
