@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
@@ -24,19 +25,18 @@ import (
 
 // Launch-order golden plans (review W11, step 2, tests only).
 //
-// launch_plans_golden.json witnesses cmdDryRun's planning order only. This
-// file replays cmdLaunch's pre-start planning sequence, from parseLaunchArgs to
-// the first buildLaunchServerArgs, with the same fakes as goldenPlanDryRun, and
+// launch_plans_golden.json witnesses the dry run's plan only. This file plans
+// the same cases as a launch without a terminal: planLaunch with cmdLaunch's
+// inputs (launchPlanInputs), with the same fakes as goldenPlanDryRun, and
 // records:
 //
 //   - testdata/launch_plans_launchorder_golden.json: the golden matrix's cases
-//     in launch order.
+//     as a launch.
 //   - testdata/launch_plans_golden_ext.json: extra cases (GPU restriction with
 //     a seated reviewer, --cpu on a GPU host, mmap, calibration and cache
-//     switches, seeded caches, launch-only consents) in both orders.
-//   - launchOrderDivergence below: for every case, which launch-only step
-//     changed the strategy, the request or the outcome, and whether the
-//     resulting argv, environment or outcome differs from the dry-run order.
+//     switches, seeded caches, launch consents) as a dry run and as a launch.
+//   - launchOrderDivergence below: for every case, whether the launch's plan,
+//     outcome, argv or environment differs from the dry run's.
 //
 // Regenerate (Linux only):
 //
@@ -51,31 +51,27 @@ import (
 //	grep -o 'launch-ext-golden-b64 [0-9]* [A-Za-z0-9+/=]*' log | sort -k2,2n |
 //	  awk '{printf "%s", $3}' | base64 -d | gunzip > testdata/launch_plans_golden_ext.json
 //
-// Launch-order fakes, beyond those of goldenPlanDryRun:
+// Launch fakes, beyond those of goldenPlanDryRun (launchOrderInputs):
 //   - the arguments are the dry-run replay's (with --inventory and
 //     --emit-server-argv-json), so the request differs only by what the steps
-//     do; refuseInventoryOnLaunch is skipped and the inventory replaces
+//     do; refuseInventoryOnLaunch is skipped and the inventory stands for
 //     detect.Detect.
-//   - every consent is non-interactive with no --yes: an empty reader and
-//     interactive=false for the reviewer fallback, the proactive reviewer drop
-//     and the mmap consent; confirmDenseCPUOffloadWith(non-terminal) for the
-//     dense offload prompt; the advisor consent IO and the support helper are
-//     stubbed and never run.
+//   - there is no terminal and no --yes; the advisor consent IO and the support
+//     helper are stubbed and never run.
 //   - the backend offers (reviewed install, unsupported-arch routes,
 //     accelerated mainline) are skipped: a non-terminal launch without --yes
 //     declines them.
-//   - applyVulkanDeviceOrder is replaced by vulkanDeviceOrderEnv with a lister
-//     that fails the test (the fixtures are CUDA backends).
+//   - Prepare exports the device variables, with vulkanDeviceOrderEnv and a
+//     lister that fails the test in place of applyVulkanDeviceOrder (the
+//     fixtures are CUDA backends), and touches no port.
 //   - containHostMemory gets validateHostMemoryContainment; the launch's
 //     ...Waiting validator re-reads live RAM and sleeps on a refusal.
 //   - resumeSessionTokens is stubbed (a 200000-token session).
 //
 // Excluded, because they are lifecycle or need a process, a port or the
-// network: prepareRemoteClaude, ensureClaudeBeforeLaunch, exposedHostWarning,
-// waitForPredecessorPort, the pending-release wait, guardPortFree,
-// waitForBackendPort, and everything from the first buildLaunchServerArgs on
-// (recoverPreviousClaudeRuntimeOOM, validateAndRepairBackendArgs, process
-// start). rememberClaudeSelfClassify runs; it writes only after an
+// network: prepareRemoteClaude, ensureClaudeBeforeLaunch, the port and
+// pending-release waits, validateAndRepairBackendArgs, and everything from
+// planLaunch's return on (process start). rememberClaudeSelfClassify runs; it writes only after an
 // interactive approval, which never happens here.
 
 var updateLaunchOrderGolden = flag.Bool("update-launch-order", false, "rewrite testdata/launch_plans_launchorder_golden.json and testdata/launch_plans_golden_ext.json")
@@ -102,6 +98,8 @@ type launchOrderCase struct {
 	goldenPlanCase
 	env  map[string]string
 	seed string
+	// answers are typed at a terminal, one line per question; "" is no terminal.
+	answers string
 }
 
 // launchOrderRecord is one case in one order. Plan is the dry run's
@@ -135,14 +133,13 @@ type launchOrderStrategy struct {
 
 // launchOrderRun is a replay's record plus what the divergence table needs.
 type launchOrderRun struct {
-	record    launchOrderRecord
-	firstPlan string   // fingerprint of the first plan, before any launch-only step
-	steps     []string // launch-only steps that changed or refused the plan
-	req       *launchRequest
-	strategy  *placement.Strategy
-	model     *placement.ModelProfile
-	be        *backendInfo
-	caps      *detect.Capabilities
+	record      launchOrderRecord
+	fingerprint string // launchOrderFingerprint of the plan
+	req         *launchRequest
+	strategy    *placement.Strategy
+	model       *placement.ModelProfile
+	be          *backendInfo
+	caps        *detect.Capabilities
 }
 
 // launchOrderPrepare seeds a run's fresh cache directory before any step reads it.
@@ -179,8 +176,8 @@ func launchOrderProjection(s *placement.Strategy, req *launchRequest) *launchOrd
 	return p
 }
 
-// launchOrderReplay plans one case in dry-run order (as goldenPlanDryRun) or
-// in launch order (as cmdLaunch up to its first buildLaunchServerArgs).
+// launchOrderReplay plans one case with planLaunch, as cmdDryRun calls it or as
+// cmdLaunch does.
 func launchOrderReplay(t *testing.T, c launchOrderCase, launch bool, prepare launchOrderPrepare) launchOrderRun {
 	t.Helper()
 	order := "dry-run"
@@ -228,218 +225,109 @@ func launchOrderReplay(t *testing.T, c launchOrderCase, launch bool, prepare lau
 	be := goldenPlanBackend(t, c.backend)
 	run.be = be
 
-	if !launch {
-		// planLaunch, as cmdDryRun calls it. prepare seeds the cache where the
-		// dry run has the model and the hardware and no backend yet.
-		beforeBackend := func(req *launchRequest, m *placement.ModelProfile, caps *detect.Capabilities) {
-			if prepare != nil {
-				prepare(t, cacheDir, req, m, caps)
-			}
-			run.req, run.model, run.caps = req, m, caps
+	// prepare seeds the cache where planLaunch has the model and the hardware
+	// and no backend yet.
+	beforeBackend := func(req *launchRequest, m *placement.ModelProfile, caps *detect.Capabilities) {
+		if prepare != nil {
+			prepare(t, cacheDir, req, m, caps)
 		}
-		plan, planErr := planLaunch(req, goldenPlanInputs(t, c.name, model, be, beforeBackend))
-		if planErr != nil {
-			if !goldenPlanIsPlacementError(planErr) {
-				t.Fatalf("%s: %s", c.name, planErr.Message)
-			}
-			run.record.Outcome, run.record.Error = "placement-error", planErr.Err.Error()
+		run.req, run.model, run.caps = req, m, caps
+	}
+	in := goldenPlanInputs(t, c.name, model, be, beforeBackend)
+	if c.answers != "" {
+		in.Answers = planAnswers{In: iotest.OneByteReader(strings.NewReader(c.answers)), Terminal: true}
+		in.Note = printPlanNote // shows the questions
+	}
+	envPrefix := ""
+	if launch {
+		// cmdLaunch freezes the identity before planLaunch edits the request.
+		req.ProfilePolicyIdentity = requestedLaunchPolicyIdentity(req, model)
+		in = launchOrderInputs(t, c.name, in, req, cfg, &envPrefix)
+	}
+	plan, planErr := planLaunch(req, in)
+	if planErr != nil {
+		if !goldenPlanIsPlacementError(planErr) {
+			t.Fatalf("%s: %s", c.name, planErr.Message)
+		}
+		run.record.Outcome, run.record.Error = "placement-error", planErr.Err.Error()
+		return run
+	}
+	// The dry run's explainServingOptimization keeps candidate zero (the same
+	// strategy) and sets only its ledger, estimate, bottleneck, residency and
+	// boundary, none of which the fingerprint reads.
+	run.fingerprint = launchOrderFingerprint(plan.Strategy, req)
+	run.strategy = plan.Strategy
+	if refusal := plan.Refusal; refusal != nil {
+		switch {
+		case refusal.Err == nil:
+			run.record.Outcome, run.record.Error = "fit-refusal", refusal.Message
 			return run
+		case errors.Is(refusal.Err, errMMapUnapproved):
+			run.record.Outcome = "mmap-refusal"
+		default:
+			run.record.Outcome = "containment-refusal"
 		}
-		// The first plan is the calibrated strategy, after the shared
-		// resume-context step. explainServingOptimization
-		// keeps candidate zero (the same strategy) and sets only its ledger,
-		// estimate, bottleneck, residency and boundary, none of which the
-		// fingerprint reads; buildLaunchServerArgs re-runs NormalizeBatchSizes,
-		// which placement already applied. A change there shows up as a
-		// first-plan divergence.
-		run.firstPlan = launchOrderFingerprint(plan.Strategy, req)
-		run.strategy = plan.Strategy
-		if plan.Refusal != nil {
-			run.record.Outcome, run.record.Error = "fit-refusal", plan.Refusal.Message
-			return run
-		}
-		run.record.Outcome = "plan"
-		run.record.Plan = goldenPlanJSONOf(plan)
+		run.record.Error = refusal.Err.Error()
 		run.record.Strategy = launchOrderProjection(plan.Strategy, req)
 		return run
 	}
-
-	// Launch order: cmdLaunch's steps, replayed by hand.
-	caps, err := loadInventory(req.InventoryPath)
-	if err != nil {
-		t.Fatalf("%s: inventory: %v", c.name, err)
-	}
-	req.ModelPath = resolveModelPath(req.ModelPath, cfg.ModelDir)
-	warnModelCompatibility(model)
-	if prepare != nil {
-		prepare(t, cfg.CacheDir, req, model, caps)
-	}
-	run.req, run.model, run.caps = req, model, caps
-
-	noVulkan := func(string) ([]listedDevice, error) {
-		t.Fatalf("%s: a CUDA fixture listed Vulkan devices", c.name)
-		return nil, nil
-	}
-	var strategy *placement.Strategy
-	var serverArgs []string
-	var envPrefix string
-	{
-		req.ProfilePolicyIdentity = requestedLaunchPolicyIdentity(req, model)
-		if err := validateRequestedGPUs(caps, req); err != nil {
-			run.steps = append(run.steps, "validate-gpus")
-			run.record.Outcome, run.record.Error = "gpu-error", err.Error()
-			return run
-		}
-		// resolveLaunchBackend after selection, as in the dry-run replay.
-		normalizeArchKVRequest(req, model)
-		applyBackendFeatureCompatibility(req, model, be)
-		preflightBackendArch(model, be, caps, req.AppHome)
-		applyCachedBackendCapabilities(req, cfg.CacheDir, model, be)
-		envPrefix = applyGPUVisibility(req, backendDialect(be))
-		if vkEnv, vkErr := vulkanDeviceOrderEnv(req, be, caps, noVulkan); vkErr != nil {
-			t.Fatalf("%s: vulkan device order: %v", c.name, vkErr)
-		} else if vkEnv != "" {
-			envPrefix = vkEnv
-		}
-		forgetClaudeSelfClassifyForExplicitReviewer(req, cfg.CacheDir, model, caps, io.Discard)
-		applyRememberedClaudeSelfClassify(req, cfg.CacheDir, model, caps, io.Discard)
-		req.ReviewerReservation = claudeReviewerReservation(req, caps, cfg.CacheDir)
-		req.DenseOffloadPrompt = confirmDenseCPUOffloadWith(cfg.AssumeYes, strings.NewReader(""), io.Discard, false)
-
-		computeStrategy := func(candidateReq *launchRequest) (*placement.Strategy, error) {
-			candidate, computeErr := placement.Compute(caps, model, placementOptionsFromRequestCaps(candidateReq, model, be, cfg.CacheDir, caps))
-			if computeErr != nil {
-				return nil, computeErr
-			}
-			return applyCalibrationDecision(candidateReq, cfg, model, be, caps, candidate), nil
-		}
-		noInput := func() io.Reader { return strings.NewReader("") }
-
-		strategy, err = computeStrategy(req)
-		if err != nil {
-			run.steps = append(run.steps, "placement-fallback")
-			strategy, err = tryResidentWithoutClaudeReviewer(req, err, noInput(), io.Discard, false, computeStrategy)
-			if err != nil {
-				firstCode := classifyAdvisorFailure(err)
-				if replanned, replanErr := deterministicReplanOnPlacementFailure(req, model, be, cfg, caps, nil); replanErr == nil {
-					strategy, err = replanned, nil
-				} else {
-					strategy, err = escalatePlacementFailure(req, cfg, model, be, caps, firstCode, replanErr, computeStrategy)
-				}
-				if err != nil {
-					run.record.Outcome, run.record.Error = "placement-error", err.Error()
-					return run
-				}
-			}
-		}
-		run.firstPlan = launchOrderFingerprint(strategy, req)
-		if strategy.VerifiedConfigReused {
-			run.steps = append(run.steps, "verified-replay")
-		}
-		firstSteps := len(run.steps)
-		// step records name when next differs from the current strategy, or
-		// when the step rewrote the request.
-		step := func(name, before string, next *placement.Strategy) {
-			if next != strategy || launchOrderFingerprint(next, req) != before {
-				run.steps = append(run.steps, name)
-			}
-			strategy = next
-		}
-		before := launchOrderFingerprint(strategy, req)
-		step("reviewer-drop", before, proactivelyDropReviewerForVRAMModel(req, caps, model, strategy, computeStrategy, noInput(), io.Discard, false, cfg.CacheDir))
-		// The resume-context step is shared: planLaunch runs it on its first
-		// plan too, so it is not a launch-only step. When no launch-only step
-		// changed the plan before it, the plan it returns is the one the dry
-		// run's first plan is compared with.
-		strategy = ensureResumeContext(req, cfg.CacheDir, model, strategy, computeStrategy)
-		if len(run.steps) == firstSteps {
-			run.firstPlan = launchOrderFingerprint(strategy, req)
-		}
-		// Non-interactive, confirmRequiredMMap either passes or refuses; the
-		// declined branch (errMMapDeclined) needs an interactive "no".
-		if err := confirmRequiredMMap(req, strategy, noInput(), io.Discard, false); err != nil {
-			if errors.Is(err, errMMapDeclined) {
-				t.Fatalf("%s: a non-interactive mmap consent declined instead of refusing", c.name)
-			}
-			run.strategy = strategy
-			run.steps = append(run.steps, "mmap-consent")
-			run.record.Outcome, run.record.Error = "mmap-refusal", err.Error()
-			run.record.Strategy = launchOrderProjection(strategy, req)
-			return run
-		}
-		rememberClaudeSelfClassify(req, cfg.CacheDir, model, caps, io.Discard)
-		before = launchOrderFingerprint(strategy, req)
-		contained, containErr := containHostMemory(req, caps, strategy, computeStrategy, validateHostMemoryContainment)
-		if containErr != nil {
-			run.strategy = strategy
-			run.steps = append(run.steps, "host-memory-containment")
-			run.record.Outcome, run.record.Error = "containment-refusal", containErr.Error()
-			run.record.Strategy = launchOrderProjection(strategy, req)
-			return run
-		}
-		step("host-memory-containment", before, contained)
-		before = launchOrderFingerprint(strategy, req)
-		claudeCodeSlotAdjust(strategy, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
-		step("slot-adjust-2", before, strategy)
-		run.strategy = strategy
-		serverArgs = buildLaunchServerArgs(req, cfg, be, caps, model, strategy)
-		run.record.PinningEnv = hostExpertPinningEnv(be, serverArgs)
-	}
-
 	run.record.Outcome = "plan"
-	environment, memoryHighMB, memoryMaxMB := planBackendProcess(req, caps, be, serverArgs, envPrefix)
-	run.record.Plan = &goldenPlanJSON{
-		Schema:               "ggrun-server-plan-v1",
-		ModelPath:            req.ModelPath,
-		BackendTag:           be.Tag,
-		BackendID:            be.Identity,
-		ClaudeProfile:        effectiveClaudeProfile(req),
-		LaunchScope:          claudeLaunchLogScope(req, model, be, serverArgs),
-		MemoryMaxMB:          memoryMaxMB,
-		MemoryHighMB:         memoryHighMB,
-		Environment:          environment,
-		ServerArgv:           serverArgs,
-		Residency:            strategy.Residency,
-		Bottleneck:           strategy.OptimizationBottleneck,
-		ResourceLedger:       strategy.ResourceLedger,
-		OptimizationBoundary: strategy.OptimizationBoundary,
-		CachedOptimization:   req.AppliedCalibration,
+	if launch {
+		// planLaunch leaves what only a dry run shows to the start boundary.
+		run.record.PinningEnv = hostExpertPinningEnv(be, plan.ServerArgv)
+		plan.Environment, plan.MemoryHighMB, plan.MemoryMaxMB = planBackendProcess(req, plan.Caps, be, plan.ServerArgv, envPrefix)
+		plan.LaunchScope = claudeLaunchLogScope(req, model, be, plan.ServerArgv)
 	}
-	run.record.Strategy = launchOrderProjection(strategy, req)
+	run.record.Plan = goldenPlanJSONOf(plan)
+	run.record.Strategy = launchOrderProjection(plan.Strategy, req)
 	return run
 }
 
-// launchOrderDivergence is the divergence table: for each case, the launch-only
-// steps that changed or refused the plan (in launch order), then which of the
-// first plan, outcome, argv and environment differ from the dry-run order.
-// "first-plan" means the plan differed before any launch-only step ran
-// (caps-aware placement options, the dense-offload hook, calibration's slot
-// adjustment order).
-var launchOrderDivergence = []string{
-	"gpu24/dense-small/auto+verified-config: verified-replay",
-	"gpu24/dense-small/auto+verified-config: first-plan",
-	"gpu24/dense-small/auto+verified-config: argv",
-	"gpu24/dense-small/claude-code+self-review-on: reviewer-drop",
-	"gpu24/dense-small/claude-code+self-review-on: argv",
-	"gpu12-ram32/moe/auto: mmap-consent",
-	"gpu12-ram32/moe/auto: outcome",
-	"gpu12-ram32/moe/no-mmap: placement-fallback",
-	"gpu12-ram32/moe/claude-code-mmap: placement-fallback",
+// launchOrderInputs turns a dry-run replay's inputs into cmdLaunch's
+// (launchPlanInputs) with the fakes the file comment lists. envPrefix receives
+// the device variable the launch exports.
+func launchOrderInputs(t *testing.T, name string, dry planInputs, req *launchRequest, cfg *config.Config, envPrefix *string) planInputs {
+	t.Helper()
+	// Every read of the host stays the replay's fake: a launch that starts on
+	// this host's sysfs could change a real card's power profile.
+	in, real := dry, launchPlanInputs(req, cfg, nil, "", nil)
+	in.Policy, in.Config, in.Staged, in.Escalate = real.Policy, real.Config, real.Staged, real.Escalate
+	if req.InventoryPath != "" {
+		in.Detect = func() (*detect.Capabilities, error) { return dry.Inventory(req.InventoryPath) }
+	}
+	in.ContainHost = validateHostMemoryContainment
+	in.RepairArgv = nil // it runs the backend
+	in.Prepare = func(model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) error {
+		*envPrefix = applyGPUVisibility(req, backendDialect(be))
+		if vkEnv, vkErr := vulkanDeviceOrderEnv(req, be, caps, dry.ListVulkan); vkErr != nil {
+			t.Fatalf("%s: vulkan device order: %v", name, vkErr)
+		} else if vkEnv != "" {
+			*envPrefix = vkEnv
+		}
+		forgetClaudeSelfClassifyForExplicitReviewer(req, cfg.CacheDir, model, caps, io.Discard)
+		return nil
+	}
+	return in
 }
+
+// launchOrderDivergence is the divergence table: for each case, which of the
+// request and strategy ("plan"), outcome (or its error text), strategy record,
+// argv and environment differ between the launch and the dry run.
+var launchOrderDivergence = []string{}
 
 // launchOrderDivergenceOf compares one case's two orders.
 func launchOrderDivergenceOf(dry, launch launchOrderRun) []string {
 	var out []string
 	add := func(step string) { out = append(out, dry.record.Case+": "+step) }
-	for _, s := range launch.steps {
-		add(s)
+	if dry.fingerprint != launch.fingerprint {
+		add("plan")
 	}
-	if dry.firstPlan != "" && launch.firstPlan != "" && dry.firstPlan != launch.firstPlan {
-		add("first-plan")
-	}
-	if dry.record.Outcome != launch.record.Outcome {
+	if dry.record.Outcome != launch.record.Outcome || dry.record.Error != launch.record.Error {
 		add("outcome")
 		return out
+	}
+	if !reflect.DeepEqual(dry.record.Strategy, launch.record.Strategy) {
+		add("strategy")
 	}
 	if dry.record.Plan != nil && launch.record.Plan != nil {
 		if !reflect.DeepEqual(dry.record.Plan.ServerArgv, launch.record.Plan.ServerArgv) {
@@ -521,8 +409,8 @@ func launchOrderCheckStable(t *testing.T, home string, first, second launchOrder
 	if !bytes.Equal(a, b) {
 		t.Errorf("%s (%s): two identical runs disagree\nfirst:  %s\nsecond: %s", first.record.Case, first.record.Order, a, b)
 	}
-	if !reflect.DeepEqual(first.steps, second.steps) || first.firstPlan != second.firstPlan {
-		t.Errorf("%s (%s): two identical runs took different steps: %v / %v", first.record.Case, first.record.Order, first.steps, second.steps)
+	if first.fingerprint != second.fingerprint {
+		t.Errorf("%s (%s): two identical runs planned differently: %s / %s", first.record.Case, first.record.Order, first.fingerprint, second.fingerprint)
 	}
 	if bytes.Contains(a, []byte(t.Name())) || bytes.Contains(a, []byte(home)) {
 		t.Errorf("%s (%s): record carries a temporary path, so no golden can hold it: %s", first.record.Case, first.record.Order, a)
@@ -739,6 +627,42 @@ func launchOrderSeed(t *testing.T, c launchOrderCase) launchOrderPrepare {
 	return nil
 }
 
+// The steps that change a plan after its first try run in the dry run as in the
+// launch. In each case the named step acts, so leaving it out of one side fails.
+func TestDryRunAndLaunchChangeThePlanAlike(t *testing.T) {
+	launchOrderTestEnv(t)
+	for _, c := range []struct {
+		launchOrderCase
+		step string // what the step prints
+	}{
+		{launchOrderCase{goldenPlanCase: goldenPlanCase{name: "containHostMemory", hw: "mixed3", model: "moe",
+			args: []string{"--ram-budget", "60000", "--no-mmap"}}}, "[placement] contained re-plan"},
+		// Calibration would adjust the slots before planLaunch does; a saved
+		// config skips the planner, which does it for a fresh plan.
+		{launchOrderCase{goldenPlanCase: goldenPlanCase{name: "claudeCodeSlotAdjust", hw: "gpu24", model: "dense-small",
+			args: []string{"--claude-code", "--calibrate", "off"}}, seed: "verified-config"}, "lowering --parallel to"},
+		// The first plan's question is declined and the re-plan's accepted.
+		{launchOrderCase{goldenPlanCase: goldenPlanCase{name: "planAfterPlacementFailure", hw: "gpu12", model: "dense-large"},
+			answers: "n\ny\n"}, "accept offloading to system RAM? [y/N]"},
+	} {
+		launchOrderRunCase(t, c.launchOrderCase, func(t *testing.T) {
+			prepare := launchOrderSeed(t, c.launchOrderCase)
+			var runs [2]launchOrderRun
+			for i, launch := range []bool{false, true} {
+				captured := planLaunchCapture(t)
+				runs[i] = launchOrderReplay(t, c.launchOrderCase, launch, prepare)
+				stdout, stderr := captured()
+				if runs[i].record.Outcome != "plan" || !strings.Contains(stdout+stderr, c.step) {
+					t.Errorf("launch=%v: outcome %s %s, or %q did not print:\n%s%s", launch, runs[i].record.Outcome, runs[i].record.Error, c.step, stdout, stderr)
+				}
+			}
+			if diff := launchOrderDivergenceOf(runs[0], runs[1]); len(diff) != 0 {
+				t.Errorf("dry run and launch differ: %v", diff)
+			}
+		})
+	}
+}
+
 // TestGoldenPlanExtendedCases records the extended cases in both orders.
 func TestGoldenPlanExtendedCases(t *testing.T) {
 	home := launchOrderTestEnv(t)
@@ -759,8 +683,10 @@ func TestGoldenPlanExtendedCases(t *testing.T) {
 		// A seed must bite, or the case witnesses nothing.
 		switch c.seed {
 		case "verified-config":
-			if launch.record.Strategy == nil || !launch.record.Strategy.VerifiedConfigReused {
-				t.Errorf("%s: the launch did not replay the seeded verified config: %+v", c.name, launch.record.Strategy)
+			for _, r := range []launchOrderRun{dry, launch} {
+				if r.record.Strategy == nil || !r.record.Strategy.VerifiedConfigReused {
+					t.Errorf("%s (%s): the seeded verified config was not replayed: %+v", c.name, r.record.Order, r.record.Strategy)
+				}
 			}
 		case "self-classify-choice":
 			for _, r := range []launchOrderRun{dry, launch} {

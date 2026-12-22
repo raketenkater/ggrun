@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"testing"
 
 	"github.com/raketenkater/ggrun/pkg/placement"
@@ -97,4 +98,11 @@ func TestResumeContextFallsBackToOneSlot(t *testing.T) {
 	if len(asked) != 2 || asked[0] != "376832" || asked[1] != "188416" || got.Parallel != 1 || !req.ParallelSet {
 		t.Fatalf("asked %v, got %+v, req parallel set %v", asked, got, req.ParallelSet)
 	}
+}
+
+func ensureResumeContext(req *launchRequest, cacheDir string, model *placement.ModelProfile, strategy *placement.Strategy,
+	compute func(*launchRequest) (*placement.Strategy, error),
+) *placement.Strategy {
+	planned, _ := resumeContextPlan(req, cacheDir, model, strategy, compute, io.Discard, io.Discard)
+	return planned
 }

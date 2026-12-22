@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/raketenkater/ggrun/pkg/config"
+	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/placement"
 )
 
@@ -90,50 +92,136 @@ func dryRunVerdictLine(strategy *placement.Strategy, device func(int) string, ov
 	return prefix + "not refused by the plan; memory admission decides at launch (" + ledger.Evidence + ")"
 }
 
-// dryRunPreflight runs the launch's memory preflight (preflightPlacement) on
-// the dry run's own argv, under the device environment the launch gives the
-// server and its fit tool, and on the free memory the plan used. It changes
-// nothing: no model load and no evidence written. It returns the lines to
-// print and the refusal the dry run exits 1 with: a preflight that fails
-// closed (a launch refuses it), or an argv the --mixed-* split flags pin that
-// does not fit as printed (a launch keeps that split and can only lower the
-// microbatch or an automatic context, and refuses when no re-plan fits). A
-// planner-owned argv that does not fit is re-planned by the launch before
-// loading, so the dry run reports the deficit and exits 0.
-func dryRunPreflight(plan *launchPlan) (lines []string, refusal string) {
+// dryRunAdmission runs the launch's memory admission
+// (startLaunchWithCUDAOOMRecoveryStateMode) up to its first load.
+type dryRunAdmission struct {
+	// OwnServerHeldMB is the plan's credit for our own running server.
+	OwnServerHeldMB map[string]int
+	// Last is the preflight of the argv the admission ended with.
+	Last preflightOutcome
+}
+
+// startBoundary is the launch's last checks before it starts the server, as a
+// launch without a terminal answers them.
+func (d *dryRunAdmission) startBoundary(req *launchRequest, caps *detect.Capabilities, strategy *placement.Strategy, serverArgs []string) error {
+	if err := validateHostMemoryContainment(req, caps, strategy); err != nil {
+		return err
+	}
+	if err := confirmRequiredMMap(req, strategy, strings.NewReader(""), os.Stderr, false); err != nil {
+		return err
+	}
+	return cacheHoldLoadModeCheck(req.cacheHold, serverArgs, func(line string) { fmt.Fprintln(os.Stderr, line) })
+}
+
+// calibrationNote says that a launch would still calibrate once this plan is
+// loaded, which only a load can do: the server it ends with can then differ.
+func calibrationNote(plan *launchPlan, records *config.Config, recovery *launchMemoryRecovery) string {
+	strategy := *plan.Strategy
+	candidates := calibrationPlan(plan.Req, records, plan.Model, plan.Backend, plan.Caps, &strategy, func(candidate *placement.Strategy) bool {
+		return recovery.isRejected(buildLaunchServerArgs(plan.Req, records, plan.Backend, plan.Caps, plan.Model, candidate))
+	})
+	if len(candidates) < 2 {
+		return ""
+	}
+	return fmt.Sprintf("[dry-run] calibration: a first launch loads this command, then measures up to %d alternative(s) and may keep a faster one; --calibrate off skips that", len(candidates)-1)
+}
+
+// planDryRun is the plan cmdDryRun shows: planLaunch and then the launch's
+// memory admission (dryRunPreflight), with its lines and its refusal. When a
+// launch would start over once from what the admission measured, so does this.
+func planDryRun(req *launchRequest, in planInputs) (plan *launchPlan, lines []string, refusal, planErr *planError) {
+	plan, planErr = planLaunch(req, in)
+	if planErr != nil || plan.Refusal != nil {
+		return plan, nil, nil, planErr
+	}
+	lines, refusal, again := dryRunPreflight(plan, false)
+	if !again {
+		return plan, lines, refusal, nil
+	}
+	// Printed now, as the launch does: it explains the second plan's own notes
+	// and any refusal of it.
+	if in.Note != nil {
+		for _, line := range lines {
+			in.Note(planNote{Stream: planStderr, Text: line + "\n"})
+		}
+	}
+	first := plan
+	defer first.discardScratch()
+	next, err := parseLaunchArgs(req.OriginalArgs)
+	if err == nil {
+		err = activateMixedMode(next)
+	}
+	if err != nil {
+		return nil, nil, nil, &planError{Code: 2, Message: fmt.Sprintf("Error: %v", err), Err: err}
+	}
+	next.argvCacheDir = first.Config.CacheDir
+	in.Config = func() (*config.Config, error) { return first.scratch, nil }
+	in.AMDHost = nil // checked and shown with the first plan
+	plan, planErr = planLaunch(next, in)
+	if planErr != nil || plan.Refusal != nil {
+		return plan, nil, nil, planErr
+	}
+	lines, refusal, _ = dryRunPreflight(plan, true)
+	plan.Config = first.Config // what the rest of the output reads
+	return plan, lines, refusal, nil
+}
+
+// dryRunPreflight runs the launch's memory admission on the plan: the memory
+// oracle's preflight of the argv, under the device environment the launch gives
+// the server and on the free memory the plan used, and the re-plans that follow
+// from it. The plan becomes the one a launch would then load. It loads no model
+// and files what it measures in the private copy (scratchRecords) only.
+//
+// It returns the lines to print and the refusal the dry run exits 1 with: the
+// one a launch gives before any load. again is true when a launch would instead
+// plan once more from what its oracle just measured (learnedReplanEnv);
+// replanned says this plan is that second one.
+func dryRunPreflight(plan *launchPlan, replanned bool) (lines []string, refusal *planError, again bool) {
 	if plan == nil || plan.Req == nil || plan.Strategy == nil || plan.Config == nil || len(plan.ServerArgv) == 0 {
-		return nil, ""
+		return nil, nil, false
 	}
 	const tag = "[dry-run] memory preflight"
 	if plan.Req.InventoryPath != "" {
-		return []string{tag + " not run: the plan is for an --inventory, and the check prices this host's cards"}, ""
+		return []string{tag + " not run: the plan is for an --inventory, and the check prices this host's cards"}, nil, false
+	}
+	records, err := plan.scratchRecords()
+	if err != nil {
+		// Only the plan's own estimate is left to judge it.
+		return []string{fmt.Sprintf("%s not run: could not copy the saved measurements: %v; the previous run's out-of-memory log and the backend's flag check are not applied either", tag, err)}, planFitRefusal(plan.Strategy), false
 	}
 	defer setPlanEnvironment(plan.EnvPrefix, plan.EnvUnset)()
-	// The launch's view of the cards with the reviewer's seat charged; the
-	// plan's own readings stand for the live ones, which would undo the
-	// credit for our own running server.
-	runtimeCaps, _ := runtimeGPUCapabilitiesWithUsage(plan.Caps, plan.Req, plan.Strategy, func(int) int { return 0 })
-	cfg := &configForPreflight{CacheDir: plan.Config.CacheDir, DryRun: true, OwnServerHeldMB: plan.OwnServerHeldMB}
-	out := preflightPlacement(plan.Req, plan.Backend, cfg, runtimeCaps, plan.Model, plan.Strategy, plan.ServerArgv)
-	pinned := plan.Req.mixedSplit != nil
-	switch {
-	case out.Err != nil:
-		return nil, fmt.Sprintf("%s: a launch would refuse this argv before loading: memory preflight failed closed: %v", tag, out.Err)
-	case out.DoesNotFit && pinned:
-		return nil, fmt.Sprintf("%s: this argv does not fit as printed (%s); a launch keeps the --mixed-* split, re-plans only the microbatch or an automatic context, and refuses when none fits", tag, out.Summary)
-	case out.DoesNotFit:
-		lines = append(lines, fmt.Sprintf("%s: this argv does not fit (%s); a launch re-plans from this deficit before loading, so the argv that runs differs", tag, out.Summary))
-	case out.BackendAdjustment != nil:
-		lines = append(lines, fmt.Sprintf("%s: fit not checked: the backend asks for a change first (%s); a launch applies it and re-plans", tag, out.BackendAdjustment.Reason))
+	recovery := newLaunchMemoryRecovery()
+	recovery.dryRun = &dryRunAdmission{OwnServerHeldMB: plan.OwnServerHeldMB}
+	planned, before := plan.Strategy, formatCommand(plan.ServerArgv)
+	_, strategy, args, err := startLaunchWithCUDAOOMRecoveryState(plan.Req, records, plan.Model, planned, plan.Backend, plan.Caps,
+		plan.ServerArgv, startupAdmissionWindow(plan.Model), recovery)
+	if err != nil {
+		if shouldReplanFromLearnedEvidence(err, recovery, replanned) {
+			return []string{tag + ": the first plan failed memory admission before any model load; planning once more from the memory the backend just measured, as a launch does"}, nil, true
+		}
+		refused := fmt.Sprintf("%s: a launch would refuse this plan before loading: %v", tag, err)
+		if out := recovery.dryRun.Last; out.DoesNotFit {
+			refused += fmt.Sprintf(" (last argv checked: %s)", out.Summary)
+		}
+		return nil, &planError{Code: 1, Message: refused + dryRunMemoryWaitNote(err), Err: err}, false
+	}
+	plan.adopt(planned, strategy, args)
+	if formatCommand(plan.ServerArgv) != before {
+		plan.describeProcess()
+		lines = append(lines, tag+": re-planned from the memory the backend measured, as a launch does before loading; the argv shown is the re-planned one")
+	}
+	if note := calibrationNote(plan, records, recovery); note != "" {
+		lines = append(lines, note)
+	}
+	switch out := recovery.dryRun.Last; {
 	case out.ProbeUnavailable != "":
 		lines = append(lines, fmt.Sprintf("%s not run: %s", tag, out.ProbeUnavailable))
+		// Only the plan's own estimate is left to judge it.
+		return lines, planFitRefusal(plan.Strategy), false
 	case out.Summary != "":
 		lines = append(lines, fmt.Sprintf("%s: this argv fits (%s)", tag, out.Summary))
 	}
-	if out.CompanionRejected {
-		lines = append(lines, tag+": the backend rejects the speculative companion; a launch serves without speculation")
-	}
-	return lines, ""
+	return lines, nil, false
 }
 
 // setPlanEnvironment applies a plan's device variable (KEY=VALUE) and unsets

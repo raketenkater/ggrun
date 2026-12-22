@@ -1732,7 +1732,7 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 	// BEFORE checking fit, regardless of outcome. A re-plan below
 	// (ReplanAfterOOM -> Compute) must see these real numbers immediately, not
 	// the first-launch formulas that produced this (possibly wrong) strategy.
-	if model != nil && strategy != nil && !cfg.DryRun {
+	if model != nil && strategy != nil {
 		computeByGPU := map[int]int{}
 		allocation := placement.MeasuredAllocation{
 			Evidence:          string(outcome.Evidence.Level),
@@ -1804,7 +1804,7 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 		if !cfg.DryRun {
 			fmt.Fprintf(os.Stderr, "[launch] preflight: placement does not fit (%s) - re-planning before load\n", summary)
 		}
-		if fitBin != "" && model != nil && model.IsMoE && strategy != nil && !cfg.DryRun {
+		if fitBin != "" && model != nil && model.IsMoE && strategy != nil {
 			// The re-plan below may fall through pkg/placement's ubatch-fit
 			// ladder (maximizeMoEGPUFitByUBatch). Without this, a ladder rung
 			// that was never measured here falls back to the first-launch
@@ -2185,9 +2185,10 @@ type configForPreflight struct {
 	// baseline still holds its memory. Gated rows then cannot use live
 	// readings, and a device left without one makes the outcome inconclusive.
 	BaselineServing bool
-	// DryRun runs the launch's check on the dry run's argv and changes
-	// nothing: no contained model load (an argv without a working oracle is
-	// reported unavailable), no evidence written, no ubatch ladder measured.
+	// DryRun runs the launch's check for a dry run: no contained model load (an
+	// argv without a working oracle is reported unavailable) and no fit lines.
+	// CacheDir is then the dry run's private copy, so what the check files for
+	// the next re-plan changes nothing a later plan reads.
 	DryRun bool
 	// OwnServerHeldMB is the VRAM our own running server holds per card (PCI
 	// address), which the dry run's plan counts as free

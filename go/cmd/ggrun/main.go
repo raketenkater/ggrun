@@ -937,6 +937,9 @@ type launchRequest struct {
 	// Derived at launch, not parsed from flags: unexported, so request
 	// snapshots (the launch-flag golden) do not carry it.
 	stagedModelPath string
+	// argvCacheDir is the saved cache directory while a dry run plans on its
+	// private copy: a path the argv names is the launch's.
+	argvCacheDir string
 }
 
 const (
@@ -2782,12 +2785,6 @@ func confirmDenseCPUOffloadWith(assumeYes bool, in io.Reader, out io.Writer, ter
 	}
 }
 
-// confirmDenseCPUOffload returns the DenseCPUOffloadPrompt hook wired to
-// os.Stdin/os.Stderr and the real terminal state.
-func confirmDenseCPUOffload(assumeYes bool) placement.DenseCPUOffloadPromptFunc {
-	return confirmDenseCPUOffloadWith(assumeYes, os.Stdin, os.Stderr, stdinIsTerminal())
-}
-
 func selectBackendForModel(caps *detect.Capabilities, req *launchRequest, model *placement.ModelProfile) *backendInfo {
 	if req == nil {
 		return nil
@@ -3304,18 +3301,24 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		}
 	}
 	warnIfContextForcesOffload(caps, model, req, opts, userSetCtx)
-	// Derive the strategy-free verified-config scope key from the finalized opts.
-	// It is what the reuse lookup in placement.Compute hashes against, and the
-	// save path uses the same computation, so save and load can never disagree.
-	if caps != nil && !req.NoCachedConfig {
-		shape := verifiedScopeShape(model, be, caps)
-		if req.verifiedScopeKey == "" || req.verifiedScopeShape != shape {
-			req.verifiedScopeKey = verifiedScopeKeyString(model, be, caps, opts, amdPowerProfileScope(req))
-			req.verifiedScopeShape = shape
-		}
-		opts.VerifiedConfigScopeKey = req.verifiedScopeKey
-	}
+	attachVerifiedScopeKey(&opts, req, model, be, caps)
 	return opts
+}
+
+// attachVerifiedScopeKey derives the strategy-free verified-config scope key
+// from the finalized opts. It is what the reuse lookup in placement.Compute
+// hashes against, and the save path uses the same computation, so save and load
+// can never disagree.
+func attachVerifiedScopeKey(opts *placement.Options, req *launchRequest, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) {
+	if caps == nil || req.NoCachedConfig {
+		return
+	}
+	shape := verifiedScopeShape(model, be, caps)
+	if req.verifiedScopeKey == "" || req.verifiedScopeShape != shape {
+		req.verifiedScopeKey = verifiedScopeKeyString(model, be, caps, *opts, amdPowerProfileScope(req))
+		req.verifiedScopeShape = shape
+	}
+	opts.VerifiedConfigScopeKey = req.verifiedScopeKey
 }
 
 // claudeCodeSlotsForPlacement applies the same context-driven slot clamp that
@@ -3879,7 +3882,11 @@ func catalogTemplateArgs(req *launchRequest, cfg *config.Config, model *placemen
 			return nil
 		}
 	}
-	path, err := chattemplate.Materialize(cfg.CacheDir, entry)
+	cacheDir := cfg.CacheDir
+	if req.argvCacheDir != "" {
+		cacheDir = req.argvCacheDir
+	}
+	path, err := chattemplate.Materialize(cacheDir, entry)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[launch] warning: chat-template override for %s unavailable: %v\n", entry.Name, err)
 		return nil
@@ -4034,14 +4041,17 @@ func validateHostMemoryContainment(req *launchRequest, caps *detect.Capabilities
 			plannedReserve = strategy.CRAM
 		}
 		if strategy.PlannedHostFootprintMB+plannedReserve > ceiling {
-			return fmt.Errorf(
+			return &hostMemoryCeilingError{fmt.Sprintf(
 				"planned host footprint %d MiB + required reserve %d MiB (cgroup headroom %d MiB, CRAM %d MiB) exceeds the %d MiB whole-host ceiling; refusing to launch a server that cannot be contained (re-plan with fewer CPU expert layers)",
 				strategy.PlannedHostFootprintMB, plannedReserve, req.CgroupHeadroomMB, strategy.CRAM, ceiling,
-			)
+			)}
 		}
 	}
 	return nil
 }
+
+// errMMapUnapproved is confirmRequiredMMap's refusal where nobody can answer.
+var errMMapUnapproved = errors.New("placement requires file-backed mmap; rerun with --mmap to approve it explicitly")
 
 var errMMapDeclined = errors.New("mmap declined; use --no-mmap with a placement that fits resident RAM")
 
@@ -4050,7 +4060,7 @@ func confirmRequiredMMap(req *launchRequest, strategy *placement.Strategy, input
 		return nil
 	}
 	if !interactive {
-		return fmt.Errorf("placement requires file-backed mmap; rerun with --mmap to approve it explicitly")
+		return errMMapUnapproved
 	}
 	fmt.Fprint(output, "Placement requires file-backed mmap and may page model weights from disk. Use mmap? [y/N] ")
 	answer, err := bufio.NewReader(input).ReadString('\n')
@@ -5319,7 +5329,15 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 	retainTunedBatch := func(next *placement.Strategy) *placement.Strategy {
 		return tunedBatch.retain(next)
 	}
+	dry := memoryRecovery.dryRun
 	runtimeCaps, visibleToPhysical := runtimeGPUCapabilitiesForLaunch(caps, req, strategy)
+	preflightConfig := &configForPreflight{CacheDir: cacheDir, Work: work}
+	if dry != nil {
+		// The plan's own readings stand for the live ones, which would undo
+		// the credit for our own running server.
+		runtimeCaps, visibleToPhysical = runtimeGPUCapabilitiesWithUsage(caps, req, strategy, func(int) int { return 0 })
+		preflightConfig.DryRun, preflightConfig.OwnServerHeldMB = true, dry.OwnServerHeldMB
+	}
 	raiseApplies := stagedPrefillRaiseApplies(be, runtimeCaps)
 	placementOpts := func() placement.Options {
 		opts := startBoundaryReplanOptions(placementOptionsFromRequest(req, model, be, cfg.CacheDir))
@@ -5394,7 +5412,10 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 		// without paying for the load to learn it. Re-planned args loop back
 		// here, so every retry is re-gated too.
 		if strategy != nil {
-			preflight := preflightPlacement(req, be, &configForPreflight{CacheDir: cfg.CacheDir, Work: work}, runtimeCaps, model, strategy, serverArgs)
+			preflight := preflightPlacement(req, be, preflightConfig, runtimeCaps, model, strategy, serverArgs)
+			if dry != nil {
+				dry.Last = preflight
+			}
 			if adjustment := preflight.BackendAdjustment; adjustment != nil {
 				if exactAdmission {
 					return nil, strategy, serverArgs, exactAdmissionError(exactAdmissionCompat, adjustment.Reason, nil)
@@ -5587,7 +5608,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 				}
 				return nil, strategy, serverArgs, fmt.Errorf("memory preflight failed closed: %w", preflight.Err)
 			}
-			if preflight.ProbeUnavailable != "" {
+			if preflight.ProbeUnavailable != "" && dry == nil {
 				fmt.Fprintf(os.Stderr, "[launch] %s; continuing on the planner's estimate\n", preflight.ProbeUnavailable)
 			}
 			if preflight.CompanionRejected {
@@ -5782,7 +5803,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 			ubatchRaisedArgs = formatCommand(serverArgs) // one attempt, raised or not
 			backendTag := func(s *placement.Strategy) string { return scopedProbeBackendTagForStrategy(req, model, be, s) }
 			plan, ub, ctx := chooseStagedPrefillPlan(findFitParamsBin(be.Path, model.ModelArch), admittedPlans,
-				&configForPreflight{CacheDir: cfg.CacheDir, Work: work}, runtimeCaps, model, placementOpts(), backendTag,
+				preflightConfig, runtimeCaps, model, placementOpts(), backendTag,
 				resolveCtxFlag(req.CtxFlag, model.CTXTrain) == 0)
 			if ub > 0 {
 				base := admittedPlans[plan].strategy
@@ -5805,6 +5826,9 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 					continue
 				}
 			}
+		}
+		if dry != nil {
+			return nil, strategy, serverArgs, dry.startBoundary(req, caps, strategy, serverArgs)
 		}
 		if err := validateHostMemoryContainmentWaiting(req, caps, strategy); err != nil {
 			return nil, strategy, serverArgs, err
@@ -7319,93 +7343,10 @@ func claudeCompanionLifecycleIdentity(req *launchRequest) string {
 		strconv.Itoa(p.reviewerContextTokens()), p.companionMeasurementKey())
 }
 
-func cmdLaunch(args []string) {
-	gpuSelectorsAccepted = true
-	req, err := parseLaunchArgs(args)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(2)
-	}
-	refuseInventoryOnLaunch(req)
-	if req.ModelPath == "" {
-		fmt.Fprintln(os.Stderr, "Usage: ggrun launch <model.gguf>")
-		os.Exit(2)
-	}
-	if err := activateMixedMode(req); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(2)
-	}
-
-	cfg := loadConfigOrExit()
-	remoteService, remoteErr := prepareRemoteClaude(req, cfg)
-	if remoteErr != nil {
-		fmt.Fprintln(os.Stderr, "Error:", remoteErr)
-		os.Exit(2)
-	}
-	defer remoteService.close()
-	if err := ensureClaudeBeforeLaunch(req); err != nil {
-		fmt.Fprintln(os.Stderr, "Error:", err)
-		os.Exit(1)
-	}
-	req.ModelPath = resolveModelPath(req.ModelPath, cfg.ModelDir)
-
-	model, err := parseModel(req.ModelPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error parsing model: %v\n", err)
-		os.Exit(1)
-	}
-	warnModelCompatibility(model)
-	staged, stageErr := stageLookupTables(cfg, req.ModelPath, model, false, defaultNgramStageEnv(os.Stdout), func(line string) { fmt.Println(line) })
-	if stageErr != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", stageErr)
-		os.Exit(1)
-	}
-	req.stagedModelPath = staged
-	// Freeze the user's requested serving policy before backend compatibility,
-	// placement recovery, or the support controller adjusts generated knobs.
-	// Those adjusted argv are candidates within this family, not new families.
-	req.ProfilePolicyIdentity = requestedLaunchPolicyIdentity(req, model)
-
-	// A restart races the previous server's teardown: it can hold tens of GB
-	// of VRAM for seconds after ggrun exits, and a plan computed in that window
-	// bakes the shortage in. Wait for the port it must release anyway.
-	launchPort := req.Port
-	if launchPort <= 0 {
-		launchPort = cfg.Port
-	}
-	if w := exposedHostWarning(req.Host, launchPort, req.ExtraArgs, os.Getenv); w != "" {
-		fmt.Fprintln(os.Stderr, w)
-	}
-	if !waitForPredecessorPort(req.Host, launchPort, 75*time.Second, os.Stderr) {
-		fmt.Fprintf(os.Stderr, "[launch] port %d is still occupied after 75s; continuing, but placement may see its VRAM as used and the bind may fail\n", launchPort)
-	}
-	if releaseIsPending(cfg.CacheDir) {
-		if pre, perr := detect.Detect(); perr == nil {
-			waitForPendingRelease(cfg.CacheDir, 90*time.Second, currentReleaseReadings(pre.GPUs), time.Sleep)
-		}
-	}
-
-	caps, err := detect.Detect()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error detecting hardware: %v\n", err)
-		os.Exit(1)
-	}
-	// --gpus selects real hardware, so a name that is not there is a mistake, not
-	// a hint. Silently dropping it narrowed the selection (--gpus 0,3 quietly ran
-	// on one card) and dropping all of it fell back to EVERY GPU -- the opposite
-	// of what someone reserving a card for other work asked for.
-	if note, err := resolveGPUSelectors(req, caps, hostPCIDisplays); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	} else if note != "" {
-		fmt.Fprintf(os.Stderr, "[launch] %s\n", note)
-	}
-	if err := validateRequestedGPUs(caps, req); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	}
-	req.cacheHold = applyCacheHoldCredit(caps, cfg.CacheDir, req.ModelPath, cfg.ModelDir, procStartTime)
-
+// resolveLaunchBackendWithOffers is resolveLaunchBackend for a real launch: when
+// no installed backend serves the model it offers to install, build or update
+// one, and ends the launch when none results.
+func resolveLaunchBackendWithOffers(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, caps *detect.Capabilities) *backendInfo {
 	be := resolveLaunchBackend(req, model, caps)
 	// Before any install, build or download offer: the mixed-vendor mode
 	// refuses rather than fetching a backend it would not use.
@@ -7459,36 +7400,25 @@ func cmdLaunch(args []string) {
 			be = next
 		}
 	}
-	applyCachedBackendCapabilities(req, cfg.CacheDir, model, be)
-	if err := checkLocalSparseLookupLoaders(be, model); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	}
-	if note := refineVulkanDialect(be, listBackendDevices); note != "" {
-		fmt.Fprintf(os.Stderr, "[launch] %s\n", note)
-	}
-	if selected, note, err := applyVendorSelection(req, be, caps, launchVendorListers()); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	} else if note != "" {
-		caps = selected
-		fmt.Fprintf(os.Stderr, "[launch] %s\n", note)
-	}
-	planAMDComputeProfile(req, be, amdPCIDevicesRoot, cfg.CacheDir, os.Stderr)
+	return be
+}
+
+// prepareLaunchDevices is what a real launch does to this process and host once
+// the backend and the cards are known and before it plans on them: the mixed
+// mode's checks, the AMD temperature stop, the device visibility variables, and
+// the wait for a free port. It returns the cards' memory use before the launch.
+func prepareLaunchDevices(req *launchRequest, cfg *config.Config, amdHost amdHostChecks, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) (map[string]int, error) {
 	applyMixedPolicy(req, func(line string) { fmt.Fprintf(os.Stderr, "[mixed] %s\n", line) })
 	if err := mixedLaunchChecks(req, be, model, mixedHostChecksFromConfig(cfg)); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		return nil, err
 	}
 	if err := prepareMixedSplit(req, model, caps, func(line string) { fmt.Fprintf(os.Stderr, "[mixed] %s\n", line) }); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		return nil, err
 	}
-	if err := installAMDGuard(req, caps, be, amdHostChecksFromConfig(cfg), filepath.Join(cfg.CacheDir, "amd-watchdog")); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+	if err := installAMDGuard(req, caps, be, amdHost, filepath.Join(cfg.CacheDir, "amd-watchdog")); err != nil {
+		return nil, err
 	}
-	mixedBaseline := mixedUsedBaseline(req)
+	baseline := mixedUsedBaseline(req)
 	if env := applyGPUVisibility(req, backendDialect(be)); env != "" {
 		fmt.Printf("[launch] GPU restriction: %s\n", env)
 	}
@@ -7496,132 +7426,91 @@ func cmdLaunch(args []string) {
 		applyVulkanDeviceOrder(req, be, caps)
 	}
 	if err := guardPortFree(req.Port, "launch"); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		return nil, err
 	}
 	// 75 s outlasts Linux's 60 s TIME_WAIT left by the previous server.
 	if !waitForBackendPort(req.Host, req.Port, backendBindStyle(be), 75*time.Second, os.Stderr) {
 		fmt.Fprintf(os.Stderr, "[launch] port %d is still not bindable by the backend after 75s; continuing, but the bind may fail\n", req.Port)
 	}
-
-	// Claude Code's Auto permission checks must not run on the giant coding
-	// model: one tool call can otherwise trigger ten extra ~25k-token turns.
-	// The dedicated reviewer is a placement companion: its VRAM is reserved in
-	// the same ledger before the main model's split is computed, and the planner
-	// returns the GPU the reviewer should occupy. The reservation lives on the
-	// request so every placement.Compute path — first plan and every re-plan —
-	// keeps the reviewer's VRAM accounted. A self-classify answer the user
-	// already gave for this scope applies first, so no reviewer is seated.
 	forgetClaudeSelfClassifyForExplicitReviewer(req, cfg.CacheDir, model, caps, os.Stderr)
-	applyRememberedClaudeSelfClassify(req, cfg.CacheDir, model, caps, os.Stderr)
-	req.ReviewerReservation = claudeReviewerReservation(req, caps, cfg.CacheDir)
-	// A dense model that cannot fit on GPU even at reduced context should not be
-	// silently spilled into system RAM. Ask the user; assumeYes / non-terminal
-	// keeps the historical silent behavior. The hook rides the request so every
-	// Compute path — first plan and every re-plan — asks the same question.
-	req.DenseOffloadPrompt = confirmDenseCPUOffload(cfg.AssumeYes)
+	return baseline, nil
+}
 
-	computeStrategy := func(candidateReq *launchRequest) (*placement.Strategy, error) {
-		candidate, computeErr := placement.Compute(caps, model, placementOptionsFromRequestCaps(candidateReq, model, be, cfg.CacheDir, caps))
-		if computeErr != nil {
-			return nil, computeErr
-		}
-		// A prior calibration for this exact model/hardware/workload scope already
-		// measured the fastest placement; apply it instead of the estimate.
-		return applyCalibrationDecision(candidateReq, cfg, model, be, caps, candidate), nil
-	}
-
-	strategy, err := computeStrategy(req)
-	if err != nil {
-		strategy, err = tryResidentWithoutClaudeReviewer(req, err, os.Stdin, os.Stderr, stdinIsTerminal(), computeStrategy)
-		if err != nil {
-			// Layer-1 deterministic replan before any Layer-2 escalation. The
-			// first Compute may have consumed a poisoned .place cache; recompute
-			// with the cache bypassed (and any derated ubatch preserved), then
-			// let the advisor decide only if that deterministic replan also
-			// fails. Compute already walks UBatchFitLadder internally, so the
-			// replan's only knob beyond SkipPlacementCache is clearing the cache
-			// file and preserving a prior derate.
-			firstCode := classifyAdvisorFailure(err)
-			if replanned, replanErr := deterministicReplanOnPlacementFailure(req, model, be, cfg, caps, nil); replanErr == nil {
-				strategy, err = replanned, nil
-			} else {
-				// Layer-2/Layer-3 boundary: escalate only a genuinely novel failure
-				// (or a classified class that recurred after the deterministic
-				// budget), and only after the user consents to the consultation.
-				// Every declined/absent path returns the ORIGINAL replan error.
-				strategy, err = escalatePlacementFailure(req, cfg, model, be, caps, firstCode, replanErr, computeStrategy)
-			}
-			if err != nil {
-				fmt.Fprintln(os.Stderr, placementFailureReport("Error computing placement", req, err))
-				os.Exit(1)
-			}
-		}
-	}
-	// A cache hold's credit was all of its locked bytes; cut it to this plan's
-	// host-resident weights before anything else reads caps.
-	strategy, err = trimCacheHoldCredit(req.cacheHold, caps, model, strategy, func() (*placement.Strategy, error) { return computeStrategy(req) },
-		func(line string) { fmt.Fprintln(os.Stderr, line) })
-	if err != nil {
-		fmt.Fprintln(os.Stderr, placementFailureReport("Error computing placement", req, err))
-		os.Exit(1)
-	}
-	// Proactive reviewer-drop gate: a dense model that fits fully on GPU with
-	// comfortable spare VRAM does not need a separate Auto reviewer — review
-	// traffic routes through the main model. This runs only on the FIRST
-	// successful plan; happened-before any reactive retry path, and never on a
-	// plan that only fits because the reviewer was already dropped.
-	strategy = proactivelyDropReviewerForVRAMModel(req, caps, model, strategy, computeStrategy, os.Stdin, os.Stderr, stdinIsTerminal(), cfg.CacheDir)
-	strategy = ensureResumeContext(req, cfg.CacheDir, model, strategy, computeStrategy)
-	if err := confirmRequiredMMap(req, strategy, os.Stdin, os.Stderr, stdinIsTerminal()); err != nil {
-		if !errors.Is(err, errMMapDeclined) {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Fprintln(os.Stderr, "[placement] mmap declined; recomputing a fully resident placement")
-		strategy, err = computeStrategy(req)
-		if err != nil {
-			strategy, err = tryResidentWithoutClaudeReviewer(req, err, os.Stdin, os.Stderr, stdinIsTerminal(), computeStrategy)
-		}
-		if err != nil {
-			fmt.Fprintln(os.Stderr, placementFailureReport("Error computing resident placement", req, err))
-			os.Exit(1)
-		}
-	}
-	rememberClaudeSelfClassify(req, cfg.CacheDir, model, caps, os.Stderr)
-	strategy, err = containHostMemory(req, caps, strategy, computeStrategy, validateHostMemoryContainmentWaiting)
+func cmdLaunch(args []string) {
+	gpuSelectorsAccepted = true
+	req, err := parseLaunchArgs(args)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		os.Exit(2)
+	}
+	refuseInventoryOnLaunch(req)
+	if req.ModelPath == "" {
+		fmt.Fprintln(os.Stderr, "Usage: ggrun launch <model.gguf>")
+		os.Exit(2)
+	}
+	if err := activateMixedMode(req); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(2)
 	}
 
-	// Finalize and parser-check the exact backend command before starting any
-	// companion or model process. A ggrun-generated dialect mismatch must be a
-	// cheap, explicit pre-launch error, never a reviewer load followed by a giant
-	// backend help dump from the contained memory probe.
-	claudeCodeSlotAdjust(strategy, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
-	var preRecoveryStrategy *placement.Strategy
-	var serverArgs []string
-	if req.ClaudeCode {
-		// Recovery must use the exact final launch identity. Build once before
-		// looking for a previous scoped log, then rebuild after a recovered OOM
-		// may have changed the placement.
-		preRecoveryStrategy = strategy
-		serverArgs = buildLaunchServerArgs(req, cfg, be, caps, model, strategy)
-		strategy, err = recoverPreviousClaudeRuntimeOOM(req, cfg, model, strategy, be, caps, serverArgs)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+	cfg := loadConfigOrExit()
+	remoteService, remoteErr := prepareRemoteClaude(req, cfg)
+	if remoteErr != nil {
+		fmt.Fprintln(os.Stderr, "Error:", remoteErr)
+		os.Exit(2)
 	}
-	if serverArgs == nil || strategy != preRecoveryStrategy {
-		serverArgs = buildLaunchServerArgs(req, cfg, be, caps, model, strategy)
-	}
-	strategy, serverArgs, err = validateAndRepairBackendArgs(req, cfg, model, be, caps, strategy, serverArgs)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+	defer remoteService.close()
+	if err := ensureClaudeBeforeLaunch(req); err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
 		os.Exit(1)
 	}
+	req.ModelPath = resolveModelPath(req.ModelPath, cfg.ModelDir)
+
+	model, err := parseModel(req.ModelPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error parsing model: %v\n", err)
+		os.Exit(1)
+	}
+	warnModelCompatibility(model)
+	staged, stageErr := stageLookupTables(cfg, req.ModelPath, model, false, defaultNgramStageEnv(os.Stdout), func(line string) { fmt.Println(line) })
+	if stageErr != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", stageErr)
+		os.Exit(1)
+	}
+	// Freeze the user's requested serving policy before backend compatibility,
+	// placement recovery, or the support controller adjusts generated knobs.
+	// Those adjusted argv are candidates within this family, not new families.
+	req.ProfilePolicyIdentity = requestedLaunchPolicyIdentity(req, model)
+
+	// A restart races the previous server's teardown: it can hold tens of GB
+	// of VRAM for seconds after ggrun exits, and a plan computed in that window
+	// bakes the shortage in. Wait for the port it must release anyway.
+	launchPort := req.Port
+	if launchPort <= 0 {
+		launchPort = cfg.Port
+	}
+	if w := exposedHostWarning(req.Host, launchPort, req.ExtraArgs, os.Getenv); w != "" {
+		fmt.Fprintln(os.Stderr, w)
+	}
+	if !waitForPredecessorPort(req.Host, launchPort, 75*time.Second, os.Stderr) {
+		fmt.Fprintf(os.Stderr, "[launch] port %d is still occupied after 75s; continuing, but placement may see its VRAM as used and the bind may fail\n", launchPort)
+	}
+	if releaseIsPending(cfg.CacheDir) {
+		if pre, perr := detect.Detect(); perr == nil {
+			waitForPendingRelease(cfg.CacheDir, 90*time.Second, currentReleaseReadings(pre.GPUs), time.Sleep)
+		}
+	}
+
+	var mixedBaseline map[string]int
+	plan, planErr := planLaunch(req, launchPlanInputs(req, cfg, model, staged, &mixedBaseline))
+	if planErr == nil {
+		planErr = plan.Refusal
+	}
+	if planErr != nil {
+		printPlanNote(planErr.note())
+		os.Exit(planErr.Code)
+	}
+	be, caps, strategy, serverArgs := plan.Backend, plan.Caps, plan.Strategy, plan.ServerArgv
 	if warning := longModelLoadWarningLimit(model, startLoadWindow(model), configHealthTimeout(cfg)); warning != "" {
 		fmt.Fprintln(os.Stderr, warning)
 	}
@@ -8846,11 +8735,12 @@ func cmdDryRun(args []string) {
 
 	// planLaunch prints nothing itself; its notes print here as they happen.
 	var plan *launchPlan
-	var planErr *planError
+	var preflightLines []string
+	var planErr, preflightRefusal *planError
 	runPlan := func() {
 		in := dryRunPlanInputs(printPlanNote)
 		in.AMDHost = amdHostChecksFromConfig
-		plan, planErr = planLaunch(req, in)
+		plan, preflightLines, preflightRefusal, planErr = planDryRun(req, in)
 	}
 	if req.EmitServerArgvJSON {
 		// stdout carries the plan document and nothing else: whatever planning
@@ -8863,25 +8753,26 @@ func cmdDryRun(args []string) {
 		printPlanNote(planErr.note())
 		os.Exit(planErr.Code)
 	}
+	defer plan.discardScratch()
+	req = plan.Req
 	strategy, be, serverArgs, envPrefix := plan.Strategy, plan.Backend, plan.ServerArgv, plan.EnvPrefix
 	if plan.Refusal != nil {
 		if !req.EmitServerArgvJSON {
 			printOptimizationSummaryFor("dry-run", strategy, true, planDeviceLabeler(plan.Req, be))
 		}
 		printPlanNote(plan.Refusal.note())
+		plan.discardScratch()
 		os.Exit(plan.Refusal.Code)
 	}
 
 	if req.EmitServerArgvJSON {
-		var preflightLines []string
-		var preflightRefusal string
-		withStdoutOnStderr(func() { preflightLines, preflightRefusal = dryRunPreflight(plan) })
 		for _, line := range preflightLines {
 			fmt.Fprintln(os.Stderr, line)
 		}
-		if preflightRefusal != "" {
-			fmt.Fprintln(os.Stderr, preflightRefusal)
-			os.Exit(1)
+		if preflightRefusal != nil {
+			printPlanNote(preflightRefusal.note())
+			plan.discardScratch()
+			os.Exit(preflightRefusal.Code)
 		}
 		planJSON := struct {
 			Schema               string                          `json:"schema"`
@@ -8922,6 +8813,7 @@ func cmdDryRun(args []string) {
 		}
 		if err := json.NewEncoder(os.Stdout).Encode(planJSON); err != nil {
 			fmt.Fprintf(os.Stderr, "Error writing launch plan: %v\n", err)
+			plan.discardScratch()
 			os.Exit(1)
 		}
 		return
@@ -8937,7 +8829,6 @@ func cmdDryRun(args []string) {
 		fmt.Println(verdict)
 	}
 	// The launch's own memory preflight on the argv printed below.
-	preflightLines, preflightRefusal := dryRunPreflight(plan)
 	for _, line := range preflightLines {
 		fmt.Println(line)
 	}
@@ -8959,9 +8850,10 @@ func cmdDryRun(args []string) {
 	} else {
 		printDryRunClaudeNotice(req.ClaudeCode, req.ClaudeReviewerDisabled)
 	}
-	if preflightRefusal != "" {
-		fmt.Fprintln(os.Stderr, preflightRefusal)
-		os.Exit(1)
+	if preflightRefusal != nil {
+		printPlanNote(preflightRefusal.note())
+		plan.discardScratch()
+		os.Exit(preflightRefusal.Code)
 	}
 }
 

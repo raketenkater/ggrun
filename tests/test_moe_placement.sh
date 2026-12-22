@@ -82,13 +82,14 @@ python3 "$ROOT/tests/build_synthetic_gguf.py" \
 
 # Make the apparent file size larger than the RAM budget without consuming disk.
 # This exercises the large-MoE mmap path used by Kimi-class user reports.
+# Such a plan needs --mmap: without it a dry run refuses, as a launch does.
 truncate -s 512G "$TMP/models/Kimi-K2.6-IQ3_K.gguf"
 
 if ! out=$(PATH="$TMP/bin:$PATH" LLAMA_SERVER="$TMP/llama-server" \
     LLM_CONFIG="$TMP/empty.conf" \
     LLM_ASSUME_YES=1 LLM_SERVER_UPDATE_CHECKED=1 \
     LLM_CACHE_DIR="$TMP/cache" LLM_MODEL_DIR="$TMP/models" \
-    "$GO_BIN" --dry-run --server-bin "$TMP/llama-server" --ram-budget 64000 \
+    "$GO_BIN" --dry-run --server-bin "$TMP/llama-server" --ram-budget 64000 --mmap \
     "$TMP/models/Kimi-K2.6-IQ3_K.gguf" 2>&1); then
     echo "Kimi-style MoE dry-run failed"
     echo "$out"
@@ -149,12 +150,15 @@ python3 "$ROOT/tests/build_synthetic_gguf.py" \
     --tensor 'blk.0.ffn_down_exps.weight:40000000000:138'
 truncate -s 64G "$TMP/models/KV-Heavy-MoE.gguf"
 
+# The budgets below are larger than the RAM of a small test host:
+# --cgroup-headroom 0 turns off the refusal a launch would give there.
+
 if ! out=$(PATH="$TMP/bin:$PATH" LLAMA_SERVER="$TMP/ik-llama-server" \
     LLM_CONFIG="$TMP/empty.conf" \
     LLM_ASSUME_YES=1 LLM_SERVER_UPDATE_CHECKED=1 \
     LLM_CACHE_DIR="$TMP/cache-kv-gpu" LLM_MODEL_DIR="$TMP/models" \
     "$GO_BIN" --dry-run --server-bin "$TMP/ik-llama-server" \
-    --ram-budget 128000 \
+    --ram-budget 128000 --cgroup-headroom 0 \
     --ctx-size 196608 --kv-quality mid "$TMP/models/KV-Heavy-MoE.gguf" 2>&1); then
     echo "KV-heavy MoE dry-run failed"
     echo "$out"
@@ -186,7 +190,7 @@ if ! out_dsv4=$(PATH="$TMP/bin:$PATH" LLAMA_SERVER="$TMP/llama-server" \
     LLM_CONFIG="$TMP/empty.conf" LLM_ASSUME_YES=1 LLM_SERVER_UPDATE_CHECKED=1 \
     LLM_CACHE_DIR="$TMP/cache-kv-dsv4" LLM_MODEL_DIR="$TMP/models" \
     "$GO_BIN" --dry-run --server-bin "$TMP/llama-server" \
-    --ram-budget 128000 \
+    --ram-budget 128000 --cgroup-headroom 0 \
     --ctx-size 196608 --kv-quality mid "$TMP/models/DeepSeek4-KV-MoE.gguf" 2>&1); then
     echo "DeepSeek4 GPU-KV dry-run failed"
     echo "$out_dsv4"
@@ -203,7 +207,7 @@ if ! out_cpu=$(PATH="$TMP/bin:$PATH" LLAMA_SERVER="$TMP/ik-llama-server" \
     LLM_ASSUME_YES=1 LLM_SERVER_UPDATE_CHECKED=1 \
     LLM_CACHE_DIR="$TMP/cache-kv-cpu" LLM_MODEL_DIR="$TMP/models" \
     "$GO_BIN" --dry-run --server-bin "$TMP/ik-llama-server" \
-    --ram-budget 128000 --ctx-size 196608 --kv-quality mid --kv-placement cpu \
+    --ram-budget 128000 --cgroup-headroom 0 --ctx-size 196608 --kv-quality mid --kv-placement cpu \
     "$TMP/models/KV-Heavy-MoE.gguf" 2>&1); then
     echo "KV-heavy MoE CPU-KV dry-run failed"
     echo "$out_cpu"
@@ -227,7 +231,7 @@ if ! out_settings=$(PATH="$TMP/bin:$PATH" LLAMA_SERVER="$TMP/ik-llama-server" \
     LLM_CONFIG="$TMP/kv-placement.conf" LLM_ASSUME_YES=1 LLM_SERVER_UPDATE_CHECKED=1 \
     LLM_CACHE_DIR="$TMP/cache-kv-settings" LLM_MODEL_DIR="$TMP/models" \
     "$GO_BIN" --dry-run --server-bin "$TMP/ik-llama-server" \
-    --ram-budget 128000 --ctx-size 196608 --kv-quality mid "$TMP/models/KV-Heavy-MoE.gguf" 2>&1); then
+    --ram-budget 128000 --cgroup-headroom 0 --ctx-size 196608 --kv-quality mid "$TMP/models/KV-Heavy-MoE.gguf" 2>&1); then
     echo "KV-heavy MoE settings dry-run failed"
     echo "$out_settings"
     exit 1

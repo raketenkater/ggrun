@@ -573,7 +573,7 @@ func scopeKeyCrossChecks(t *testing.T, runs map[string]struct{ dry, launch launc
 	same("gpu24/dense-small/claude-code+swa-full-withdrawn", "gpu24/dense-small/claude-code", true)
 
 	// Where the two orders plan the same argv and outcome, the keys both
-	// compute are equal; the dry run leaves the other two keys unset.
+	// compute are equal; the dry run leaves the profile identity unset.
 	for name, pair := range runs {
 		if d := launchOrderDivergenceOf(pair.dry, pair.launch); len(d) != 0 {
 			t.Logf("%s: the orders diverge (%v); their keys are not compared", name, d)
@@ -586,11 +586,12 @@ func scopeKeyCrossChecks(t *testing.T, runs map[string]struct{ dry, launch launc
 		scopeKeyExpectSame(t, name, "log scope, dry-run order vs launch order", rec.DryRun.LaunchLogScope, rec.LaunchLogScope)
 		scopeKeyExpectSame(t, name, "argv hash, dry-run order vs launch order", rec.DryRun.ArgvHash, rec.ArgvHash)
 		scopeKeyExpectSame(t, name, "calibration key, dry-run order vs launch order", rec.DryRun.CalibrationScopeKey, rec.CalibrationScopeKey)
+		scopeKeyExpectSame(t, name, "verified key, dry-run order vs launch order", rec.DryRun.VerifiedScopeKey, rec.VerifiedScopeKey)
 	}
 	for name, rec := range recs {
-		if rec.DryRun.ProfilePolicyIdentity != "" || rec.DryRun.VerifiedScopeKey != "" {
-			t.Errorf("%s: the dry run now computes the profile identity %q or the verified key %q; if planLaunch does this on purpose, record it and update this check",
-				name, rec.DryRun.ProfilePolicyIdentity, rec.DryRun.VerifiedScopeKey)
+		if rec.DryRun.ProfilePolicyIdentity != "" {
+			t.Errorf("%s: the dry run now computes the profile identity %q; if planLaunch does this on purpose, record it and update this check",
+				name, rec.DryRun.ProfilePolicyIdentity)
 		}
 	}
 }

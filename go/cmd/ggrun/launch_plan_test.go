@@ -528,23 +528,14 @@ func TestPlanLaunchEnvironmentHasLaunchOverridesAndNoCallerLeak(t *testing.T) {
 	}
 }
 
-// cmdDryRun hands planning to planLaunch: a planning call in its body would be
-// a second planner the goldens do not witness.
-func TestCmdDryRunDoesNotPlanItself(t *testing.T) {
+// Planning has one home: neither command repeats a step of planLaunch, or the
+// two could show and start different servers again.
+func TestCommandsDoNotPlanThemselves(t *testing.T) {
 	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var body *ast.BlockStmt
-	for _, decl := range file.Decls {
-		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "cmdDryRun" {
-			body = fn.Body
-		}
-	}
-	if body == nil {
-		t.Fatal("cmdDryRun not found in main.go")
-	}
-	forbidden := map[string]bool{
+	dryRun := map[string]bool{
 		"detect.Detect": true, "loadInventory": true, "config.Load": true, "loadConfigOrExit": true,
 		"resolveModelPath": true, "parseModel": true, "warnModelCompatibility": true,
 		"resolveLaunchBackend": true, "selectBackendForModel": true, "selectBackend": true,
@@ -559,29 +550,53 @@ func TestCmdDryRunDoesNotPlanItself(t *testing.T) {
 		"planBackendProcess": true, "backendStartOptions": true, "hostExpertPinningEnv": true,
 		"os.Setenv": true, "exposedHostWarning": true,
 	}
-	planCalls := 0
-	ast.Inspect(body, func(n ast.Node) bool {
-		var name string
-		switch e := n.(type) {
-		case *ast.Ident:
-			name = e.Name
-		case *ast.SelectorExpr:
-			if pkg, ok := e.X.(*ast.Ident); ok {
-				name = pkg.Name + "." + e.Sel.Name
+	// cmdLaunch reads the config, the model and the hardware itself, and its
+	// relaunches after a load rebuild an argv.
+	launch := map[string]bool{
+		"resolveLaunchBackend": true, "normalizeArchKVRequest": true, "applyBackendFeatureCompatibility": true,
+		"preflightBackendArch": true, "applyCachedBackendCapabilities": true, "applyRememberedClaudeSelfClassify": true,
+		"claudeReviewerReservation": true, "placementOptionsFromRequest": true, "placementOptionsFromRequestCaps": true,
+		"placement.Compute": true, "claudeCodeSlotAdjust": true, "applyCalibrationDecision": true,
+		"resumeContextPlan": true, "containHostMemory": true, "confirmRequiredMMap": true,
+		"recoverPreviousClaudeRuntimeOOM": true, "validateAndRepairBackendArgs": true,
+	}
+	for _, c := range []struct {
+		fn, plan  string
+		forbidden map[string]bool
+	}{{"cmdDryRun", "planDryRun", dryRun}, {"cmdLaunch", "planLaunch", launch}} {
+		var body *ast.BlockStmt
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == c.fn {
+				body = fn.Body
 			}
-		default:
+		}
+		if body == nil {
+			t.Fatalf("%s not found in main.go", c.fn)
+		}
+		planCalls := 0
+		ast.Inspect(body, func(n ast.Node) bool {
+			var name string
+			switch e := n.(type) {
+			case *ast.Ident:
+				name = e.Name
+			case *ast.SelectorExpr:
+				if pkg, ok := e.X.(*ast.Ident); ok {
+					name = pkg.Name + "." + e.Sel.Name
+				}
+			default:
+				return true
+			}
+			if c.forbidden[name] {
+				t.Errorf("%s refers to %s; planning belongs in planLaunch", c.fn, name)
+			}
+			if name == c.plan {
+				planCalls++
+			}
 			return true
+		})
+		if planCalls != 1 {
+			t.Errorf("%s refers to %s %d times, want once", c.fn, c.plan, planCalls)
 		}
-		if forbidden[name] {
-			t.Errorf("cmdDryRun refers to %s; planning belongs in planLaunch", name)
-		}
-		if name == "planLaunch" {
-			planCalls++
-		}
-		return true
-	})
-	if planCalls != 1 {
-		t.Fatalf("cmdDryRun refers to planLaunch %d times, want once", planCalls)
 	}
 }
 
@@ -668,4 +683,114 @@ func TestWithStdoutOnStderrRestoresStdout(t *testing.T) {
 	if got, want := read(errOut), "direct stdout line\nstdout note\nstderr note\nrefusal path line\nbefore panic\n"; got != want {
 		t.Errorf("stderr = %q, want %q", got, want)
 	}
+}
+
+// A launch can copy a lookup table and wait minutes for the previous server.
+// Its warnings about the request come before that, and only once.
+func TestLaunchWarnsBeforeItWaits(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := map[string]token.Pos{}
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "cmdLaunch" {
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok && at[id.Name] == token.NoPos {
+					at[id.Name] = id.Pos()
+				}
+				return true
+			})
+		}
+	}
+	for _, order := range [][2]string{
+		{"warnModelCompatibility", "stageLookupTables"},
+		{"exposedHostWarning", "waitForPredecessorPort"},
+		{"exposedHostWarning", "waitForPendingRelease"},
+	} {
+		if at[order[0]] == token.NoPos || at[order[1]] == token.NoPos || at[order[0]] > at[order[1]] {
+			t.Errorf("cmdLaunch does not call %s before %s", order[0], order[1])
+		}
+	}
+
+	for _, launch := range []bool{false, true} {
+		req, model := planLaunchFixture(t, "gpu24", "dense-small", "--host", "0.0.0.0")
+		model.Name, model.ModelArch, model.KeyLengthMLA, model.RopeDim = "DeepSeek V4 Flash", "deepseek2", 1, 1
+		var warned int
+		in := planInputs{
+			Policy: planPolicy{Launch: launch},
+			Detect: func() (*detect.Capabilities, error) { return &detect.Capabilities{}, nil },
+			Model:  func(string) (*placement.ModelProfile, error) { return model, nil },
+			ResolveBackend: func(*launchRequest, *placement.ModelProfile, *detect.Capabilities) *backendInfo {
+				return nil // both warnings come before the backend
+			},
+			Note: func(n planNote) {
+				if n.Text == exposedHostWarning(req.Host, req.Port, req.ExtraArgs, os.Getenv)+"\n" {
+					warned++
+				}
+			},
+		}
+		req.GPUsFlag, req.InventoryPath = "", ""
+		captured := planLaunchCapture(t)
+		_, planErr := planLaunch(req, in)
+		_, stderr := captured()
+		if planErr == nil {
+			t.Fatal("a plan without a backend")
+		}
+		want := 1
+		if launch {
+			want = 0
+		}
+		if got := strings.Count(stderr, "tagged as deepseek2"); warned != want || got != want {
+			t.Errorf("launch=%v: planLaunch gave the host warning %d times and the model warning %d times, want %d", launch, warned, got, want)
+		}
+	}
+}
+
+// A launch waits for host memory a stopped server is still returning, the dry
+// run does not: only its refusal over that memory says so.
+func TestDryRunSaysThatALaunchWaitsForMemory(t *testing.T) {
+	launchOrderTestEnv(t)
+	launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "mixed3/moe/memory-wait"}}, func(t *testing.T) {
+		const note = "A launch waits up to 90 s for memory a stopped server is still returning; a dry run checks once"
+		full := &hostMemoryCeilingError{"exceeds the ceiling"}
+		for _, c := range []struct {
+			name              string
+			launch, inventory bool
+			err               error
+			want              string
+		}{
+			{"dry run", false, false, full, "Error: exceeds the ceiling. " + note},
+			{"launch", true, false, full, "Error: exceeds the ceiling"},
+			{"inventory", false, true, full, "Error: exceeds the ceiling"},
+			{"another refusal", false, false, errors.New("no RAM limit"), "Error: no RAM limit"},
+		} {
+			req, model := planLaunchFixture(t, "mixed3", "moe", "--no-mmap")
+			in := goldenPlanInputs(t, c.name, model, goldenPlanBackend(t, ""), nil)
+			in.Policy.Launch = c.launch
+			if !c.inventory {
+				path := req.InventoryPath
+				req.InventoryPath = ""
+				in.Detect = func() (*detect.Capabilities, error) { return planLaunchSilentInventory(path) }
+			}
+			in.ContainHost = func(*launchRequest, *detect.Capabilities, *placement.Strategy) error { return c.err }
+			plan, planErr := planLaunch(req, in)
+			if planErr != nil || plan.Refusal == nil {
+				t.Fatalf("%s: %+v %+v", c.name, plan, planErr)
+			}
+			if got := plan.Refusal.Message; !strings.HasPrefix(got, c.want) || strings.Contains(got, note) != strings.Contains(c.want, note) {
+				t.Errorf("%s: %q, want %q", c.name, got, c.want)
+			}
+		}
+
+		// The memory admission's own containment check, on a CPU plan: nothing to
+		// re-plan.
+		plan, _ := dryRunPreflightPlan(t, gatedOracleRows, 10, 0)
+		plan.Req.RamBudgetMB, plan.Req.CgroupHeadroomMB = 1000, 500
+		plan.Strategy.Type, plan.Strategy.PlannedHostFootprintMB = placement.CPUOnly, 5000
+		plan.Caps.GPUs, plan.Caps.RAM = nil, detect.RAMInfo{TotalMB: 16384, FreeMB: 16384}
+		if _, refusal := dryRunPreflightOnce(plan); !strings.Contains(refusal, "whole-host ceiling") || !strings.HasSuffix(refusal, note) {
+			t.Errorf("admission refusal %q", refusal)
+		}
+	})
 }

@@ -60,9 +60,11 @@ assert_contains() {
     fi
 }
 
+# The budget is larger than the RAM of a small test host: --cgroup-headroom 0
+# turns off the refusal a launch would give there.
 run_dry() {
     local out
-    if ! out="$("$GO_BIN" --dry-run --cpu --server-bin "$LLAMA_SERVER" --ram-budget 512000 "$@" 2>&1)"; then
+    if ! out="$("$GO_BIN" --dry-run --cpu --server-bin "$LLAMA_SERVER" --ram-budget 512000 --cgroup-headroom 0 "$@" 2>&1)"; then
         echo "dry-run failed:" >&2
         printf '%s\n' "$out" >&2
         return 1

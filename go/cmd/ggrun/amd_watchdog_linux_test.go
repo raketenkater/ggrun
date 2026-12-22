@@ -584,6 +584,23 @@ func TestAMDTripStopsTheServerAndNoRestartFollows(t *testing.T) {
 	}
 }
 
+// The inputs of a launch install the stop, and an AMD card it cannot watch ends
+// the launch before it plans. The address is no card on any host.
+func TestLaunchPlanInputsInstallTheAMDStop(t *testing.T) {
+	resetStartHooks(t)
+	cfg := config.Defaults()
+	cfg.CacheDir = t.TempDir()
+	var baseline map[string]int
+	in := launchPlanInputs(amdRequest(false, "ffff:ff:1f.7"), cfg, nil, "", &baseline)
+	if in.Prepare == nil {
+		t.Fatal("a launch plans without prepareLaunchDevices")
+	}
+	err := in.Prepare(nil, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "no temperature stop can protect the card") {
+		t.Fatalf("a selected AMD card without sensors: %v", err)
+	}
+}
+
 // The dry run prints the stop values it would use and exits 1 for a card a
 // launch could not watch.
 func TestPlanLaunchAMDTemperatureStop(t *testing.T) {

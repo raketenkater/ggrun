@@ -95,6 +95,8 @@ type launchMemoryRecovery struct {
 	// deviceReplans counts the device-penalty re-plans a compute-bound deficit
 	// has taken at the ubatch floor; maxComputeBoundDeviceReplans bounds it.
 	deviceReplans int
+	// dryRun makes the admission stop where the first load would start.
+	dryRun *dryRunAdmission
 }
 
 // noteMeasuredReplan records the admitted plan a backend-measured re-plan is

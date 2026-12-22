@@ -24,6 +24,7 @@ func TestEveryStartingCommandHasTheAMDStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const planned = "planLaunch(launchPlanInputs)"
 	uses, guarded := map[string][]string{}, map[string]bool{}
 	for _, file := range files["main"].Files {
 		for _, decl := range file.Decls {
@@ -34,6 +35,17 @@ func TestEveryStartingCommandHasTheAMDStop(t *testing.T) {
 			name := fn.Name.Name
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				switch n := n.(type) {
+				case *ast.CallExpr:
+					// A launch installs the stop while it plans: prepareLaunchDevices,
+					// which launchPlanInputs puts into the inputs
+					// (TestLaunchPlanInputsInstallTheAMDStop).
+					if fn, ok := n.Fun.(*ast.Ident); ok && fn.Name == "planLaunch" && len(n.Args) == 2 {
+						if in, ok := n.Args[1].(*ast.CallExpr); ok {
+							if fn, ok := in.Fun.(*ast.Ident); ok && fn.Name == "launchPlanInputs" {
+								uses[name] = append(uses[name], planned)
+							}
+						}
+					}
 				case *ast.SelectorExpr:
 					if pkg, ok := n.X.(*ast.Ident); ok {
 						uses[name] = append(uses[name], pkg.Name+"."+n.Sel.Name)
@@ -52,7 +64,7 @@ func TestEveryStartingCommandHasTheAMDStop(t *testing.T) {
 			switch {
 			case strings.HasPrefix(u, "server.StartWithTimeout"), u == "placement.ProbeKVViaVRAMDelta", u == "advisor.Runner":
 				uses[name] = append(uses[name], start)
-			case u == "installAMDGuard", u == "amdKVProbeRefusal":
+			case u == "installAMDGuard", u == "amdKVProbeRefusal", u == planned:
 				guarded[name] = true
 			}
 		}

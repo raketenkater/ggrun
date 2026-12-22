@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,32 +12,41 @@ import (
 	"github.com/raketenkater/ggrun/pkg/placement"
 )
 
-// planLaunch computes the dry run's initial plan (review W11, step 5): the
-// adjusted request, hardware view, model, backend, strategy, server argv,
-// environment additions, memory limits and launch scope. It never calls
-// os.Exit, never writes the process environment and prints nothing itself:
-// its notes go to in.Note in the order and on the stream cmdDryRun used to
-// print them, and an error that ends the dry run comes back as a planError.
+// planLaunch computes the first plan of a launch and of a dry run: the adjusted
+// request, hardware view, model, backend, strategy and server argv, and for the
+// dry run also the environment additions, memory limits and launch scope it
+// shows. Both take the same steps in the same order; in (dryRunPlanInputs,
+// launchPlanInputs) holds what differs: who answers the questions, what a real
+// launch does to this process and host on the way (offers, Prepare, waits), and
+// the console lines.
 //
-// With --claude-resume it runs the launch's resume-context step on its first
-// plan (resumeContextPlan): the re-plan line and its warnings reach in.Note on
-// the streams the launch prints them on.
+// It never calls os.Exit itself, and in a dry run it never writes the process
+// environment. Its notes go to in.Note in order and by stream, and an error that
+// ends the run comes back as a planError.
 //
 // The functions it calls still print some lines directly (backend selection,
-// the arch KV rule, placement.Compute, slot adjustment, calibration reuse,
-// batch normalisation, the Claude sampling summary, printVRAMLedger under
-// GGRUN_TRACE_PLACEMENT); their text is unchanged. In JSON mode cmdDryRun
-// runs planLaunch under withStdoutOnStderr, so their stdout lines and the
-// stdout notes reach stderr instead.
+// the arch KV rule, placement.Compute, host-memory containment, slot adjustment,
+// calibration reuse, batch normalisation, the Claude sampling summary,
+// printVRAMLedger under GGRUN_TRACE_PLACEMENT). In JSON mode cmdDryRun runs
+// planLaunch under withStdoutOnStderr, so their stdout lines and the stdout notes
+// reach stderr instead.
 // resolveLaunchBackend can still exit through preflightIKOnlyArch.
 func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	note := in.Note
 	if note == nil {
 		note = func(planNote) {}
 	}
-	if w := exposedHostWarning(req.Host, req.Port, req.ExtraArgs, os.Getenv); w != "" {
+	// cmdLaunch prints this and warnModelCompatibility itself, before the staging
+	// copy and the waits for the previous server.
+	if w := exposedHostWarning(req.Host, req.Port, req.ExtraArgs, os.Getenv); w != "" && !in.Policy.Launch {
 		note(planNote{Stream: planStderr, Text: w + "\n"})
 	}
+
+	tag := "[dry-run] "
+	if in.Policy.Launch {
+		tag = "[launch] "
+	}
+	stdout, stderr := planNoteWriter{stream: planStdout, note: note}, planNoteWriter{stream: planStderr, note: note}
 
 	// A dry-run may plan for a DIFFERENT machine, or for this one while another
 	// process holds its VRAM. Planning-only: real launches refuse the flag
@@ -66,9 +76,11 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		}
 	}
 
-	// The launch's own check, on the hardware view just taken: a --gpus index
-	// this machine (or inventory) does not have is rejected here, before the
-	// model is read or anything is planned. Shared, not a planPolicy field.
+	// --gpus selects real hardware, so a name that is not there is a mistake, not
+	// a hint. Silently dropping it narrowed the selection (--gpus 0,3 quietly ran
+	// on one card) and dropping all of it fell back to EVERY GPU -- the opposite
+	// of what someone reserving a card for other work asked for. It is rejected
+	// here, before a dry run reads the model or anything is planned.
 	// amd:<n> and pci:<address> name this host's cards (amd_select.go).
 	if fromInventory && req.MixedVendorVulkan {
 		return nil, &planError{Code: 2, Message: "Error: the mixed-vendor Vulkan mode selects this host's cards by PCI address and cannot be used with --inventory"}
@@ -79,13 +91,17 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	if selectNote, selErr := resolveGPUSelectors(req, caps, in.HostDisplays); selErr != nil {
 		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", selErr), Err: selErr}
 	} else if selectNote != "" {
-		note(planNote{Stream: planStderr, Text: "[dry-run] " + selectNote + "\n"})
+		note(planNote{Stream: planStderr, Text: tag + selectNote + "\n"})
 	}
 	if gpuErr := requestedGPUsPlanError(caps, req); gpuErr != nil {
 		return nil, gpuErr
 	}
 
-	cfg, err := config.Load()
+	loadConfig := in.Config
+	if loadConfig == nil {
+		loadConfig = config.Load
+	}
+	cfg, err := loadConfig()
 	if err != nil {
 		return nil, &planError{Code: 2, Message: fmt.Sprintf("Error loading config: %v", err), Err: err}
 	}
@@ -95,17 +111,21 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	if err != nil {
 		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error parsing model: %v", err), Err: err}
 	}
-	warnModelCompatibility(model)
-	// The launch's staging decision, planned only: a dry run copies nothing.
-	staged, stageErr := stageLookupTables(cfg, req.ModelPath, model, true, defaultNgramStageEnv(nil), func(line string) {
-		note(planNote{Stream: planStderr, Text: line + "\n"})
-	})
-	if stageErr != nil {
-		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", stageErr), Err: stageErr}
+	if in.Policy.Launch {
+		req.stagedModelPath = in.Staged
+	} else {
+		warnModelCompatibility(model)
+		// The launch's staging decision, planned only: a dry run copies nothing.
+		staged, stageErr := stageLookupTables(cfg, req.ModelPath, model, true, defaultNgramStageEnv(nil), func(line string) {
+			note(planNote{Stream: planStderr, Text: line + "\n"})
+		})
+		if stageErr != nil {
+			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", stageErr), Err: stageErr}
+		}
+		req.stagedModelPath = staged
 	}
-	req.stagedModelPath = staged
 	if !fromInventory {
-		// The launch's hold credit (cmdLaunch), so the dry run plans what a launch would.
+		// Memory a cache hold keeps locked for this model counts as free.
 		req.cacheHold = applyCacheHoldCredit(caps, cfg.CacheDir, req.ModelPath, cfg.ModelDir, procStartTime)
 	}
 
@@ -122,18 +142,18 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	}
 	if !fromInventory {
 		if dialectNote := refineVulkanDialect(be, in.ListDevices); dialectNote != "" {
-			note(planNote{Stream: planStderr, Text: "[dry-run] " + dialectNote + "\n"})
+			note(planNote{Stream: planStderr, Text: tag + dialectNote + "\n"})
 		}
 	}
 	if req.vendorSelection != nil {
-		listers := vendorListers{ListVulkan: in.ListVulkan, ListVulkanUnder: in.ListVulkanUnder, ListUnderEnv: in.ListUnderEnv, Environ: os.Environ, Mixed: in.Mixed}
+		listers := vendorListers{ListVulkan: in.ListVulkan, ListVulkanUnder: in.ListVulkanUnder, ListVulkanFresh: in.ListVulkanFresh, ListUnderEnv: in.ListUnderEnv, Environ: os.Environ, Mixed: in.Mixed}
 		selected, selectNote, selErr := applyVendorSelection(req, be, caps, listers)
 		if selErr != nil {
 			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", selErr), Err: selErr}
 		}
 		caps = selected
-		note(planNote{Stream: planStderr, Text: "[dry-run] " + selectNote + "\n"})
-		if req.MixedVendorVulkan {
+		note(planNote{Stream: planStderr, Text: tag + selectNote + "\n"})
+		if req.MixedVendorVulkan && !in.Policy.Launch {
 			mixedNote := func(line string) { note(planNote{Stream: planStderr, Text: "[dry-run] [mixed] " + line + "\n"}) }
 			applyMixedPolicy(req, mixedNote)
 			// The launch refuses these; so does its dry run.
@@ -163,10 +183,13 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 				}
 			}
 		}
-		// The launch's read-only power profile prediction, so the dry run looks
-		// up the same calibration and verified-config keys.
-		// Silent: the launch prints the switch note.
-		planAMDComputeProfile(req, be, in.AMDProfileRoot, cfg.CacheDir, io.Discard)
+		// The read-only power profile prediction: the calibration and
+		// verified-config keys carry it. Only the launch prints the switch note.
+		amdNotes := io.Discard
+		if in.Policy.Launch {
+			amdNotes = stderr
+		}
+		planAMDComputeProfile(req, be, in.AMDProfileRoot, cfg.CacheDir, amdNotes)
 	}
 	if in.AMDHost != nil && !fromInventory {
 		lines, amdErr := in.AMDHost(cfg).dryRun(req, caps, be)
@@ -177,58 +200,112 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: a launch would refuse to start: %v", amdErr), Err: amdErr}
 		}
 	}
-	// Match cmdLaunch exactly: Claude Auto's helper consumes VRAM before the
-	// main model is packed. Without this reservation a dry-run can claim one
-	// additional expert layer fits and disagree with the real launch.
-	applyRememberedClaudeSelfClassify(req, cfg.CacheDir, model, caps, planNoteWriter{stream: planStderr, note: note})
+	if in.Prepare != nil {
+		if prepErr := in.Prepare(model, be, caps); prepErr != nil {
+			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", prepErr), Err: prepErr}
+		}
+	}
+	// Claude Code's Auto permission checks must not run on the giant coding
+	// model: one tool call can otherwise trigger ten extra ~25k-token turns.
+	// The dedicated reviewer is a placement companion: its VRAM is reserved in
+	// the same ledger before the main model's split is computed, and the planner
+	// returns the GPU the reviewer should occupy. The reservation lives on the
+	// request so every placement.Compute path — first plan and every re-plan —
+	// keeps the reviewer's VRAM accounted. A self-classify answer the user
+	// already gave for this scope applies first, so no reviewer is seated.
+	applyRememberedClaudeSelfClassify(req, cfg.CacheDir, model, caps, stderr)
 	req.ReviewerReservation = claudeReviewerReservation(req, caps, cfg.CacheDir)
 
-	// The dry run's plan for one request: placement, the Claude slot adjustment
-	// and a calibration decision for that exact scope. The first plan and the
-	// resume re-plan below both use it.
+	// A dense model that cannot fit on GPU even at reduced context asks before
+	// it goes to system RAM; without a terminal it goes there silently. The hook
+	// rides the request so every Compute path — first plan and every re-plan —
+	// asks the same question.
+	req.DenseOffloadPrompt = confirmDenseCPUOffloadWith(cfg.AssumeYes, in.Answers.input(), stderr, in.Answers.Terminal)
+	// The plan for one request: placement (the saved verified config when this
+	// scope has one), then a prior calibration decision for that exact scope,
+	// which already measured the fastest placement. The first plan and every
+	// re-plan below use it.
+	planOptions := dryRunPlacementOptions
+	if in.Policy.Launch {
+		planOptions = placementOptionsFromRequestCaps
+	}
 	computeStrategy := func(candidate *launchRequest) (*placement.Strategy, error) {
-		next, computeErr := placement.Compute(caps, model, placementOptionsFromRequest(candidate, model, be, cfg.CacheDir))
+		next, computeErr := placement.Compute(caps, model, planOptions(candidate, model, be, cfg.CacheDir, caps))
 		if computeErr != nil {
 			return nil, computeErr
 		}
-		claudeCodeSlotAdjust(next, model, candidate.ClaudeCode, candidate.ParallelSet, candidate.BatchSizeSet, candidate.UBatchSizeSet)
 		return applyCalibrationDecision(candidate, cfg, model, be, caps, next), nil
 	}
 	strategy, err := computeStrategy(req)
 	if err != nil {
-		// The running-server hint scans this host's processes, which say
-		// nothing about an inventory's machine.
-		msg := err.Error()
-		if !fromInventory {
-			msg = placementErrorMessage(err)
-		}
-		return nil, &planError{Code: 1, Message: "Error computing placement: " + msg, Err: err}
+		strategy, err = planAfterPlacementFailure(req, cfg, model, be, caps, err, in, stderr, computeStrategy)
 	}
-	// The launch's hold credit trim (cmdLaunch), on the same first plan.
+	if err != nil {
+		return nil, planPlacementError("Error computing placement", req, err, fromInventory)
+	}
+	// A cache hold's credit was all of its locked bytes; cut it to this plan's
+	// host-resident weights before anything else reads caps.
 	strategy, err = trimCacheHoldCredit(req.cacheHold, caps, model, strategy, func() (*placement.Strategy, error) { return computeStrategy(req) },
 		func(line string) { note(planNote{Stream: planStderr, Text: line + "\n"}) })
 	if err != nil {
-		return nil, &planError{Code: 1, Message: "Error computing placement: " + placementErrorMessage(err), Err: err}
+		return nil, planPlacementError("Error computing placement", req, err, fromInventory)
 	}
-	// The launch's own step (cmdLaunch runs ensureResumeContext on its first
-	// plan): with --claude-resume, re-plan so the resumed session fits. Shared,
-	// not a planPolicy field. The session's size is read from this machine's
-	// session records and Claude Code transcripts even for an inventory plan:
-	// the session lives where the user launches, and the inventory describes
-	// hardware, not conversations.
-	strategy, unread := resumeContextPlan(req, cfg.CacheDir, model, strategy, computeStrategy,
-		planNoteWriter{stream: planStdout, note: note}, planNoteWriter{stream: planStderr, note: note})
-	if unread {
+	// Proactive reviewer-drop gate: a dense model that fits fully on GPU with
+	// no room for a separate Auto reviewer may do without one. This runs only on
+	// the FIRST successful plan; happened-before any reactive retry path, and
+	// never on a plan that only fits because the reviewer was already dropped.
+	strategy = proactivelyDropReviewerForVRAMModel(req, caps, model, strategy, computeStrategy, in.Answers.input(), stderr, in.Answers.Terminal, cfg.CacheDir)
+	// With --claude-resume, re-plan so the resumed session fits. The session's
+	// size is read from this machine's session records and Claude Code
+	// transcripts even for an inventory plan: the session lives where the user
+	// launches, and the inventory describes hardware, not conversations.
+	strategy, unread := resumeContextPlan(req, cfg.CacheDir, model, strategy, computeStrategy, stdout, stderr)
+	if unread && !in.Policy.Launch {
 		note(planNote{Stream: planStderr, Text: fmt.Sprintf("[dry-run] could not read the size of Claude session %s on this machine; a launch plans the same context without it, and stops with an error after the server starts if no resumable record of the session exists here\n", req.ClaudeResume)})
 	}
-	strategy = explainServingOptimization(req, cfg, model, be, caps, strategy, in.Policy.FullFrontier)
+	refused := confirmRequiredMMap(req, strategy, in.Answers.input(), stderr, in.Answers.Terminal)
+	if errors.Is(refused, errMMapDeclined) {
+		fmt.Fprintln(stderr, "[placement] mmap declined; recomputing a fully resident placement")
+		strategy, err = computeStrategy(req)
+		if err != nil {
+			strategy, err = tryResidentWithoutClaudeReviewer(req, err, in.Answers.input(), stderr, in.Answers.Terminal, computeStrategy)
+		}
+		if err != nil {
+			return nil, planPlacementError("Error computing resident placement", req, err, fromInventory)
+		}
+		refused = nil
+	}
+	if refused == nil {
+		// Saves only an answer given at the terminal, so never in a dry run.
+		rememberClaudeSelfClassify(req, cfg.CacheDir, model, caps, stderr)
+		containHost := in.ContainHost
+		if containHost == nil {
+			containHost = validateHostMemoryContainment
+		}
+		strategy, refused = containHostMemory(req, caps, strategy, computeStrategy, containHost)
+	}
+	if refused == nil {
+		claudeCodeSlotAdjust(strategy, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
+	}
+	if !in.Policy.Launch {
+		strategy = explainServingOptimization(req, cfg, model, be, caps, strategy, in.Policy.FullFrontier)
+	}
 
 	if os.Getenv("GGRUN_TRACE_PLACEMENT") != "" {
 		printVRAMLedgerFor(strategy, planDeviceLabeler(req, be))
 		note(planNote{Stream: planStdout, Text: fmt.Sprintf("[trace] NCPUMoE=%d OT=%s\n", strategy.NCPUMoE, strategy.OTString)})
 	}
 	plan := &launchPlan{Req: req, Config: cfg, Caps: caps, Model: model, Backend: be, Strategy: strategy, OwnServerHeldMB: ownServerHeldMB}
-	if in.Policy.FitRefusal {
+	if refused != nil {
+		plan.Refusal = &planError{Code: 1, Message: fmt.Sprintf("Error: %v", refused), Err: refused}
+		if !in.Policy.Launch && !fromInventory {
+			plan.Refusal.Message += dryRunMemoryWaitNote(refused)
+		}
+		return plan, nil
+	}
+	// On this host the memory oracle prices the argv and decides, as in a launch
+	// (dryRunPreflight); the estimate refuses only where it cannot run.
+	if in.Policy.FitRefusal && fromInventory {
 		if plan.Refusal = planFitRefusal(strategy); plan.Refusal != nil {
 			return plan, nil
 		}
@@ -237,6 +314,12 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	plan.ServerArgv = buildLaunchServerArgs(req, cfg, be, caps, model, strategy)
 	if mixErr := mixedSplitError(req); mixErr != nil {
 		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", mixErr), Err: mixErr}
+	}
+	if in.Policy.Launch {
+		if err := settleLaunchArgv(plan, cfg, in.RepairArgv); err != nil {
+			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
+		}
+		return plan, nil
 	}
 	// The launch's gated admission refuses some argvs before its memory
 	// oracle runs (preflightPlacement); the dry run refuses the same ones.
@@ -298,24 +381,146 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 			plan.EnvPrefix = key + "=" + value
 		}
 	}
-	plan.Environment, plan.MemoryHighMB, plan.MemoryMaxMB = planBackendProcess(req, caps, be, plan.ServerArgv, plan.EnvPrefix)
+	// The log and the parser are this host's; an inventory plan is about
+	// another machine's cards.
+	if !fromInventory && (req.ClaudeCode || in.RepairArgv != nil) {
+		if err := plan.settleDryRunArgv(in.RepairArgv); err != nil {
+			plan.discardScratch()
+			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
+		}
+	}
+	plan.describeProcess()
+	return plan, nil
+}
+
+// settleLaunchArgv is what a launch does with its first argv before it starts
+// anything: it looks for a runtime OOM in the previous log of this exact launch
+// and re-plans around it, and it has the backend's own parser check the flags
+// ggrun generated. A ggrun-generated dialect mismatch must be a cheap, explicit
+// pre-launch error, never a reviewer load followed by a giant backend help dump
+// from the contained memory probe. What it learns is filed in records' cache.
+func settleLaunchArgv(plan *launchPlan, records *config.Config, repair argvRepair) error {
+	req, model, be, caps := plan.Req, plan.Model, plan.Backend, plan.Caps
+	if req.ClaudeCode {
+		// Recovery must use the exact final launch identity: the first argv
+		// names the previous scoped log; rebuild it only when a recovered OOM
+		// changed the placement.
+		strategy, err := recoverPreviousClaudeRuntimeOOM(req, records, model, plan.Strategy, be, caps, plan.ServerArgv)
+		if err != nil {
+			return err
+		}
+		if strategy != plan.Strategy {
+			plan.Strategy, plan.ServerArgv = strategy, buildLaunchServerArgs(req, records, be, caps, model, strategy)
+		}
+	}
+	if repair == nil {
+		return nil
+	}
+	strategy, args, err := repair(req, records, model, be, caps, plan.Strategy, plan.ServerArgv)
+	if err != nil {
+		return err
+	}
+	plan.Strategy, plan.ServerArgv = strategy, args
+	return nil
+}
+
+// settleDryRunArgv is settleLaunchArgv on the private copy of the evidence and
+// under the launch's device variables.
+func (p *launchPlan) settleDryRunArgv(repair argvRepair) error {
+	records, err := p.scratchRecords()
+	if err != nil {
+		return nil // dryRunPreflight says what was skipped
+	}
+	defer setPlanEnvironment(p.EnvPrefix, p.EnvUnset)()
+	planned := p.Strategy
+	if err := settleLaunchArgv(p, records, repair); err != nil {
+		return err
+	}
+	p.adopt(planned, p.Strategy, p.ServerArgv)
+	return nil
+}
+
+// adopt makes a re-planned strategy and argv the dry run's plan: explained like
+// the first one when the strategy changed.
+func (p *launchPlan) adopt(planned, strategy *placement.Strategy, args []string) {
+	if strategy != planned {
+		strategy = explainServingOptimization(p.Req, p.scratch, p.Model, p.Backend, p.Caps, strategy, true)
+	}
+	p.Strategy, p.ServerArgv = strategy, args
+}
+
+// describeProcess fills in what the dry run shows beside the argv.
+func (p *launchPlan) describeProcess() {
+	req, be := p.Req, p.Backend
+	p.Environment, p.MemoryHighMB, p.MemoryMaxMB = planBackendProcess(req, p.Caps, be, p.ServerArgv, p.EnvPrefix)
 	if req.MixedVendorVulkan {
 		// The mode shows what of this environment steers the server and the
 		// fit tool; without it the dry run is today's.
 		own := launchOwnEnvKeys(req, be)
-		if key, _, ok := strings.Cut(plan.EnvPrefix, "="); ok {
+		if key, _, ok := strings.Cut(p.EnvPrefix, "="); ok {
 			own[key] = true
 		}
-		for key := range plan.Environment {
+		for key := range p.Environment {
 			own[key] = true
 		}
-		plan.InheritedEnv = inheritedServerEnv(os.Environ(), plan.ServerArgv, own)
+		p.InheritedEnv = inheritedServerEnv(os.Environ(), p.ServerArgv, own)
 	}
 	// The name a crash log would be filed under. Exposed because it is a
 	// hash: when recovery silently fails to find a previous OOM, the only
 	// way to see why is to compare this between two runs.
-	plan.LaunchScope = claudeLaunchLogScope(req, model, be, plan.ServerArgv)
-	return plan, nil
+	p.LaunchScope = claudeLaunchLogScope(req, p.Model, be, p.ServerArgv)
+}
+
+// planAfterPlacementFailure is the ladder below a first plan that failed:
+//
+//  1. ask to drop only the separate reviewer, where that makes the plan fit;
+//  2. the Layer-1 deterministic re-plan before any Layer-2 escalation: the
+//     first Compute may have consumed a poisoned .place cache, so recompute
+//     with the cache bypassed. Compute already walks UBatchFitLadder
+//     internally, so clearing the cache is the re-plan's only knob;
+//  3. in.Escalate, the launch's Layer-2/Layer-3 boundary. It escalates only a
+//     genuinely novel failure (or a classified class that recurred after the
+//     deterministic budget), and only after the user consents. Every
+//     declined/absent path returns the ORIGINAL re-plan error, which is what a
+//     dry run (no Escalate, it starts no helper) ends with.
+func planAfterPlacementFailure(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, cause error,
+	in planInputs, stderr io.Writer, compute func(*launchRequest) (*placement.Strategy, error),
+) (*placement.Strategy, error) {
+	strategy, err := tryResidentWithoutClaudeReviewer(req, cause, in.Answers.input(), stderr, in.Answers.Terminal, compute)
+	if err == nil {
+		return strategy, nil
+	}
+	firstCode := classifyAdvisorFailure(err)
+	strategy, err = deterministicReplanOnPlacementFailure(req, model, be, cfg, caps, nil)
+	if err == nil || in.Escalate == nil {
+		return strategy, err
+	}
+	return in.Escalate(req, cfg, model, be, caps, firstCode, err, compute)
+}
+
+// planPlacementError ends a plan at a placement failure. The running-server
+// hint scans this host's processes, which say nothing about an inventory's
+// machine.
+func planPlacementError(prefix string, req *launchRequest, err error, fromInventory bool) *planError {
+	msg := prefix + ": " + err.Error()
+	if !fromInventory {
+		msg = placementFailureReport(prefix, req, err)
+	}
+	return &planError{Code: 1, Message: msg, Err: err}
+}
+
+// dryRunPlacementOptions are the launch's options (placementOptionsFromRequestCaps)
+// without its console lines: a launch says when its scope has no verified
+// config and compares an explicit context with the one that fits. The scope key
+// is the launch's, memoized on req like the launch's, so a saved config the
+// launch would replay is replayed here.
+func dryRunPlacementOptions(req *launchRequest, model *placement.ModelProfile, be *backendInfo, cacheDir string, caps *detect.Capabilities) placement.Options {
+	opts := placementOptionsFromRequest(req, model, be, cacheDir)
+	attachVerifiedScopeKey(&opts, req, model, be, caps)
+	if _, err := os.Stat(placement.VerifiedConfigPath(cacheDir, opts.VerifiedConfigScopeKey)); os.IsNotExist(err) {
+		opts.VerifiedConfigScopeKey = ""
+	}
+	return opts
 }
 
 // requestedGPUsPlanError is validateRequestedGPUs as a planError, with the text
@@ -335,7 +540,8 @@ type launchPlan struct {
 	Model    *placement.ModelProfile
 	Backend  *backendInfo
 	Strategy *placement.Strategy
-	// Refusal is the dry run's fit refusal. When set, the plan stops at the
+	// Refusal is a plan the launch would not start: the mmap consent it does
+	// not have, host-memory containment, or the dry run's fit refusal. When set, the plan stops at the
 	// strategy: no argv, environment, memory limits or scope is computed.
 	Refusal      *planError
 	ServerArgv   []string
@@ -352,6 +558,10 @@ type launchPlan struct {
 	// server that the plan counts as free (planAroundOwnMixedServer); nil
 	// when it counted none.
 	OwnServerHeldMB map[string]int
+	// scratch is the dry run's private copy of the saved evidence, in scratchDir.
+	scratch    *config.Config
+	scratchDir string
+	scratchErr error // why there is no copy
 }
 
 // planBackendProcess is the environment and memory scope a launch starts the
@@ -448,8 +658,9 @@ func inventoryVulkanListing(inv *detect.Capabilities) []listedDevice {
 }
 
 // planPolicy holds what the dry run does that a launch does not (D1, D31, D32
-// of the W11 design). The dry run is its only user so far.
+// of the W11 design), and Launch for the reverse.
 type planPolicy struct {
+	Launch       bool // a real launch: its console lines, and no summary, environment or scope for show
 	Inventory    bool // read --inventory in place of the detected hardware and the live readings
 	FullFrontier bool // explainServingOptimization's fullFrontier
 	FitRefusal   bool // refuse a plan whose own ledger says GPU KV does not fit
@@ -457,17 +668,49 @@ type planPolicy struct {
 
 var dryRunPlanPolicy = planPolicy{Inventory: true, FullFrontier: true, FitRefusal: true}
 
+// planAnswers is who answers planLaunch's questions: a terminal, or nobody (the
+// zero value), which gives every question the answer of a launch without a
+// terminal.
+type planAnswers struct {
+	In       io.Reader
+	Terminal bool
+}
+
+func (a planAnswers) input() io.Reader {
+	if a.In == nil {
+		return strings.NewReader("")
+	}
+	return a.In
+}
+
 // planInputs are planLaunch's readers and its note sink. dryRunPlanInputs
 // gives the production ones; the golden tests inject fakes for hardware,
 // model, backend and the Vulkan listing. With an inventory, Detect and
 // ListVulkan are not called.
 type planInputs struct {
 	Policy         planPolicy
+	Answers        planAnswers // the dry run leaves it empty: no terminal
 	Detect         func() (*detect.Capabilities, error)
 	Inventory      func(path string) (*detect.Capabilities, error)
 	Model          func(path string) (*placement.ModelProfile, error)
 	ResolveBackend func(req *launchRequest, model *placement.ModelProfile, caps *detect.Capabilities) *backendInfo
-	ListVulkan     func(path string) ([]listedDevice, error)
+	// Config loads the config; nil is config.Load. Staged is the model path a
+	// launch already staged (stageLookupTables).
+	Config func() (*config.Config, error)
+	Staged string
+	// Prepare is what a launch does to this process and host once the backend
+	// and the cards are known (prepareLaunchDevices); nil in a dry run.
+	Prepare func(model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) error
+	// ContainHost is the host-memory containment gate. A launch waits for
+	// memory that is still being released; nil checks once.
+	ContainHost func(req *launchRequest, caps *detect.Capabilities, strategy *placement.Strategy) error
+	// RepairArgv is the backend's parser check (validateAndRepairBackendArgs);
+	// nil skips it.
+	RepairArgv argvRepair
+	// Escalate is the support-advisor step after a placement failure
+	// (escalatePlacementFailure); nil in a dry run.
+	Escalate   func(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, firstCode string, replanErr error, compute func(*launchRequest) (*placement.Strategy, error)) (*placement.Strategy, error)
+	ListVulkan func(path string) ([]listedDevice, error)
 	// HostDisplays and ListVulkanUnder serve the Vulkan restriction
 	// (vulkanRestrictionApplies): this host's PCI display inventory and a
 	// listing's output under a given GGML_VK_VISIBLE_DEVICES. Nil leaves
@@ -477,6 +720,7 @@ type planInputs struct {
 	// admission check (findFitParamsBin); nil uses findFitParamsBin.
 	FitTool         func(serverPath, modelArch string) string
 	ListVulkanUnder func(path, visible string) (string, error)
+	ListVulkanFresh func(path, visible string) (string, error)
 	// ListUnderEnv is a listing under exactly the given environment: the HIP
 	// listing of an AMD selection (applyVendorSelection).
 	ListUnderEnv func(path string, env []string) (string, error)
@@ -504,6 +748,9 @@ type planInputs struct {
 	Note func(planNote)
 }
 
+// argvRepair is validateAndRepairBackendArgs.
+type argvRepair func(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, strategy *placement.Strategy, args []string) (*placement.Strategy, []string, error)
+
 func dryRunPlanInputs(note func(planNote)) planInputs {
 	return planInputs{
 		Policy:          dryRunPlanPolicy,
@@ -511,6 +758,7 @@ func dryRunPlanInputs(note func(planNote)) planInputs {
 		Inventory:       loadInventory,
 		Model:           parseModel,
 		ResolveBackend:  resolveLaunchBackend,
+		RepairArgv:      validateAndRepairBackendArgs,
 		ListVulkan:      listVulkanDevices,
 		HostDisplays:    detect.HostPCIDisplays,
 		FitTool:         findFitParamsBin,
@@ -523,6 +771,30 @@ func dryRunPlanInputs(note func(planNote)) planInputs {
 		AMDProfileRoot:  amdPCIDevicesRoot,
 		Note:            note,
 	}
+}
+
+// launchPlanInputs are a real launch's: what cmdLaunch already read, the
+// terminal, the offers, the waits and prepareLaunchDevices, whose result goes
+// into mixedBaseline. cmdLaunch hands them to planLaunch as they are, so no
+// launch plans or starts without the AMD temperature stop.
+func launchPlanInputs(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, staged string, mixedBaseline *map[string]int) planInputs {
+	in := dryRunPlanInputs(printPlanNote)
+	in.Policy = planPolicy{Launch: true}
+	in.Answers = planAnswers{In: os.Stdin, Terminal: stdinIsTerminal()}
+	in.Config = func() (*config.Config, error) { return cfg, nil }
+	in.Model = func(string) (*placement.ModelProfile, error) { return model, nil }
+	in.Staged = staged
+	in.ResolveBackend = func(req *launchRequest, model *placement.ModelProfile, caps *detect.Capabilities) *backendInfo {
+		return resolveLaunchBackendWithOffers(req, cfg, model, caps)
+	}
+	in.Prepare = func(model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) (err error) {
+		*mixedBaseline, err = prepareLaunchDevices(req, cfg, amdHostChecksFromConfig(cfg), model, be, caps)
+		return err
+	}
+	in.ListVulkanFresh = listVulkanOutputUnderFresh
+	in.ContainHost = validateHostMemoryContainmentWaiting
+	in.Escalate = escalatePlacementFailure
+	return in
 }
 
 type planStream int

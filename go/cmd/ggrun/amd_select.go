@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -477,10 +476,6 @@ type vendorListers struct {
 	Environ         func() []string
 	// Mixed are the reads of a mixed-vendor selection (mixed_select.go).
 	Mixed mixedListers
-}
-
-func launchVendorListers() vendorListers {
-	return vendorListers{ListVulkan: listVulkanDevices, ListVulkanUnder: listVulkanOutputUnder, ListVulkanFresh: listVulkanOutputUnderFresh, ListUnderEnv: listDevicesUnderEnv, Environ: os.Environ, Mixed: launchMixedListers()}
 }
 
 // listVulkanOutputUnderFresh is listVulkanOutputUnder without the cache: its

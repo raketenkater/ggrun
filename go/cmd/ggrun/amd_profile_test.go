@@ -264,7 +264,7 @@ func TestAMDComputeProfileGuardFailureChangesNothing(t *testing.T) {
 
 // Invariant: the write step has one call, the first statement of the
 // production backend start (after planning and admission, so a refused launch
-// never reaches it); the read-only plan has one call, in cmdLaunch; and every
+// never reaches it); the read-only plan has one call, in planLaunch; and every
 // exec relaunch releases the guardian first.
 func TestAMDComputeProfileCallSites(t *testing.T) {
 	fset := token.NewFileSet()
@@ -335,7 +335,7 @@ func TestAMDComputeProfileCallSites(t *testing.T) {
 	if got := callers["startLaunchProcess"]; len(got) != 1 {
 		t.Fatalf("startLaunchProcess called from %v", got)
 	}
-	if got := strings.Join(callers["planAMDComputeProfile"], ","); got != "cmdLaunch,planLaunch" && got != "planLaunch,cmdLaunch" {
+	if got := strings.Join(callers["planAMDComputeProfile"], ","); got != "planLaunch" {
 		t.Fatalf("planAMDComputeProfile called from %q", got)
 	}
 }

@@ -53,7 +53,7 @@ var resumeSessionTokens = func(cacheDir, value string) (string, int, bool) {
 	return rec.SessionID, tokens, ok
 }
 
-// ensureResumeContext makes an automatic-context launch large enough for the
+// resumeContextPlan makes an automatic-context launch large enough for the
 // session it resumes. The planner sizes context from free memory, not from the
 // conversation, so a launch that learned a new reserve could come up below a
 // session's size: a 155,588-token session was rejected by a 144,384-token
@@ -61,18 +61,9 @@ var resumeSessionTokens = func(cacheDir, value string) (string, int, bool) {
 // transcript; when the planned slot is short, the plan is recomputed with that
 // context as an explicit request, which moves weights rather than shrinking
 // the session. An explicit --ctx is the user's and is only warned about.
-func ensureResumeContext(req *launchRequest, cacheDir string, model *placement.ModelProfile, strategy *placement.Strategy,
-	compute func(*launchRequest) (*placement.Strategy, error),
-) *placement.Strategy {
-	planned, _ := resumeContextPlan(req, cacheDir, model, strategy, compute, os.Stdout, os.Stderr)
-	return planned
-}
-
-// resumeContextPlan is ensureResumeContext with its output streams named, so
-// the dry run (planLaunch) can print the same lines through its note sink.
+//
 // unread is true when the step needed the session's size and could not read
-// it; the strategy then comes back unchanged and nothing is printed, as in a
-// launch.
+// it; the strategy then comes back unchanged and nothing is printed.
 func resumeContextPlan(req *launchRequest, cacheDir string, model *placement.ModelProfile, strategy *placement.Strategy,
 	compute func(*launchRequest) (*placement.Strategy, error), stdout, stderr io.Writer,
 ) (planned *placement.Strategy, unread bool) {
