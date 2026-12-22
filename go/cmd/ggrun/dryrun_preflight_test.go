@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -77,6 +78,58 @@ func TestDryRunPreflightCountsOwnServerAsFree(t *testing.T) {
 	lines, refusal := dryRunPreflight(plan)
 	if refusal != "" || len(lines) != 1 || !strings.Contains(lines[0], "this argv fits") {
 		t.Fatalf("own server's memory was not counted as free: lines %q refusal %q", lines, refusal)
+	}
+}
+
+// The dry run's fit pass takes a paged lookup tier out of the Host row as the
+// launch's does, under the contract of the exact server and fit tool. The plan
+// without a tier keeps the row as reported.
+func TestDryRunPreflightExcludesAPagedLookupTier(t *testing.T) {
+	const tierMB = 51881
+	oracle := fmt.Sprintf(`Vulkan0 16000 1200 400\nHost %d 0 100\n`, 600+tierMB)
+	run := func(s *placement.Strategy) (string, preflightDevice) {
+		t.Helper()
+		plan, cache := dryRunPreflightPlan(t, oracle, 10, 0)
+		plan.Model.SparseLookupBytes, plan.Model.SparseLookupKind = tierMB<<20, "ngram"
+		plan.Strategy = s
+		plan.Backend.Help = reviewedLazyHelp
+		dir := filepath.Dir(plan.Backend.Path)
+		sums := map[string]string{}
+		for _, name := range []string{"llama-server", backends.FitParamsTool} {
+			sum, err := fileSHA256Cached(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sums[name] = sum
+		}
+		writeLocalContracts(t, localContractsJSON(t, map[string]any{
+			"id": "lab-lazy-test/v1", "server": map[string]string{"llama-server": sums["llama-server"]},
+			"fit":   map[string]string{backends.FitParamsTool: sums[backends.FitParamsTool]},
+			"kinds": []string{"ngram"}, "platforms": []string{runtime.GOOS}, "flag": placement.SparseLookupLazyFlag,
+			"oracle": string(sparseLookupOracleInclusiveV1), "prefer": "paged", "review": "test review",
+		}))
+		stop := captureStderrForPureEnv(t)
+		lines, refusal := dryRunPreflight(plan)
+		stderr := stop()
+		if refusal != "" || len(lines) != 1 || !strings.Contains(lines[0], "this argv fits") {
+			t.Fatalf("lines %q refusal %q", lines, refusal)
+		}
+		out := preflightPlacement(plan.Req, plan.Backend, &configForPreflight{CacheDir: cache, DryRun: true}, plan.Caps, plan.Model, plan.Strategy, plan.ServerArgv)
+		for _, d := range out.Evidence.Devices {
+			if d.Name == "Host" {
+				return stderr, d
+			}
+		}
+		t.Fatalf("no Host row in %+v", out.Evidence)
+		return "", preflightDevice{}
+	}
+	paged := plainPlan()
+	paged.SparseLookupPolicy, paged.SparseLookupMB, paged.SparseLookupBytes = placement.SparseLookupPaged, tierMB, tierMB<<20
+	if stderr, host := run(paged); host.ModelMB != 600 || host.SparseLookupExcludedMB != tierMB || !strings.Contains(stderr, "resident host model is 600 MiB") {
+		t.Errorf("paged tier: Host row %+v, stderr %q", host, stderr)
+	}
+	if stderr, host := run(plainPlan()); host.ModelMB != 600+tierMB || host.SparseLookupExcludedMB != 0 || strings.Contains(stderr, "[sparse]") {
+		t.Errorf("no tier: Host row %+v, stderr %q", host, stderr)
 	}
 }
 
