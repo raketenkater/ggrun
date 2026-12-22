@@ -365,29 +365,41 @@ func localSparseLookupLoadersFor(be *backendInfo) ([]sparseLookupLoaderContract,
 
 // checkLocalSparseLookupLoaders runs at launch before placement: a malformed
 // contract file refuses every launch, and a local contract that covers this
-// model's lookup tables on this backend is named once.
+// model's lookup tables on this backend is named once. So is a contract for
+// these tables that is not in use, since the plan is then a different one.
 func checkLocalSparseLookupLoaders(be *backendInfo, model *placement.ModelProfile) error {
-	if _, _, err := loadLocalSparseLookupLoaders(); err != nil {
+	path, entries, err := loadLocalSparseLookupLoaders()
+	if err != nil {
 		return err
 	}
 	if be == nil || model == nil || model.SparseLookupBytes <= 0 {
 		return nil
 	}
-	if placement.NormalizeSparseLookupCapability(string(be.SparseLookupCapability)) == placement.SparseLookupAnonymous {
+	capability, evidence, _ := sparseLookupCapabilityFor(be, model)
+	if capability != placement.SparseLookupFileBacked {
+		for _, e := range entries {
+			if containsFold(e.Kinds, model.SparseLookupKind) && containsFold(e.Platforms, runtime.GOOS) {
+				printLocalSparseLookupOnce(path+"\x00"+model.SparseLookupKind+"\x00"+be.Path, fmt.Sprintf(
+					"[sparse] warning: %s has a loader contract for %s tables, but it is not in use for %s; the %d MiB of tables are planned without it (%s)",
+					path, model.SparseLookupKind, be.Path, model.SparseLookupBytes>>20, evidence))
+				break
+			}
+		}
 		return nil
 	}
-	c, _ := sparseLookupLoaderFor(be, model.SparseLookupKind, runtime.GOOS)
-	if c == nil || c.Local == "" {
-		return nil
+	if c, _ := sparseLookupLoaderFor(be, model.SparseLookupKind, runtime.GOOS); c != nil && c.Local != "" {
+		printLocalSparseLookupOnce(c.Local+"\x00"+c.ID+"\x00"+be.Path, fmt.Sprintf(
+			"[sparse] local reviewed loader contract %s from %s covers %s (lookup accounting %s)", c.ID, c.Local, be.Path, c.Oracle))
 	}
-	key := c.Local + "\x00" + c.ID + "\x00" + be.Path
+	return nil
+}
+
+func printLocalSparseLookupOnce(key, line string) {
 	localSparseLookupMu.Lock()
 	printed := localSparseLookupPrinted[key]
 	localSparseLookupPrinted[key] = true
 	localSparseLookupMu.Unlock()
 	if !printed {
-		fmt.Fprintf(os.Stderr, "[sparse] local reviewed loader contract %s from %s covers %s (lookup accounting %s)\n",
-			c.ID, c.Local, be.Path, c.Oracle)
+		fmt.Fprintln(os.Stderr, line)
 	}
-	return nil
 }

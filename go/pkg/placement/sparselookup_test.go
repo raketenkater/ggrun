@@ -888,6 +888,54 @@ func TestTableWithEmbeddingFallbackPlansAsBeforeWithoutContract(t *testing.T) {
 	}
 }
 
+// A verified config saved under a contract holds the paged tier. Once the
+// contract no longer applies it must not be replayed: the plan is again the one
+// without a contract. An ordinary record of that plan is still reused.
+func TestPagedVerifiedConfigIsNotReplayedWithoutContract(t *testing.T) {
+	for _, capability := range []SparseLookupCapability{SparseLookupUnknown, SparseLookupAnonymous} {
+		for _, ctx := range []int{0, 204800} {
+			before, model := ngramTableProfiles()
+			opts := ngramOpts(t, SparseLookupFileBacked, ctx)
+			opts.SparseLookupPrefer, opts.VerifiedConfigScopeKey = SparseLookupPaged, "scope-x"
+			save := func(s *Strategy) {
+				t.Helper()
+				vc := VerifiedConfigToRecord("scope-x", "model", s, "id", "/bin/llama-server", "", "")
+				if _, err := SaveVerifiedConfig(opts.CacheDir, vc); err != nil {
+					t.Fatal(err)
+				}
+			}
+			paged, err := Compute(amdCards(3), model, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			save(paged)
+			if again, err := Compute(amdCards(3), model, opts); err != nil || !again.VerifiedConfigReused || again.SparseLookupPolicy != SparseLookupPaged {
+				t.Fatalf("the paged record is not reused under its contract: %+v, %v", again, err)
+			}
+
+			opts.SparseLookupCapability, opts.SparseLookupPrefer = capability, ""
+			got, err := Compute(amdCards(3), model, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fresh := opts
+			fresh.CacheDir = t.TempDir()
+			want, err := Compute(amdCards(3), before, fresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want.PlacementCachePath = got.PlacementCachePath // names the cache directory
+			if got.VerifiedConfigReused || !reflect.DeepEqual(got, want) {
+				t.Errorf("%s, context %d: paged record replayed:\ngot  %+v\nwant %+v", capability, ctx, got, want)
+			}
+			save(got)
+			if again, err := Compute(amdCards(3), model, opts); err != nil || !again.VerifiedConfigReused || again.SparseLookupPolicy != "" {
+				t.Errorf("%s, context %d: the plan's own record is not reused: %+v, %v", capability, ctx, again, err)
+			}
+		}
+	}
+}
+
 // The fallback is the adapter's choice: a table without it keeps the layer
 // policy, which states "off", in the per-layer and in the global form.
 func TestTableWithoutFallbackKeepsTheLayerPolicy(t *testing.T) {

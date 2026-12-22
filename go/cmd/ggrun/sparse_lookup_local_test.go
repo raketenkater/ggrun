@@ -268,6 +268,56 @@ func TestLocalLoaderContractPreference(t *testing.T) {
 	}
 }
 
+// A contract for the model's table kind that is not in use is said once, with
+// the reason; a file without such an entry, or none, stays silent.
+func TestLocalLoaderContractNotInUseIsSaidOnce(t *testing.T) {
+	ngram := &placement.ModelProfile{SparseLookupBytes: 1 << 30, SparseLookupKind: "ngram"}
+	check := func(be *backendInfo, model *placement.ModelProfile) string {
+		t.Helper()
+		stop := captureStderrForPureEnv(t)
+		err := checkLocalSparseLookupLoaders(be, model)
+		if err == nil {
+			err = checkLocalSparseLookupLoaders(be, model)
+		}
+		out := stop()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	b := newLocalBuild(t)
+	e := b.entry()
+	e["kinds"] = []string{"ngram"}
+	path := writeLocalContracts(t, localContractsJSON(t, e))
+	if out := check(b.backend(), ngram); strings.Contains(out, "not in use") {
+		t.Fatalf("a matching contract warned: %q", out)
+	}
+	contradicted := b.backend()
+	contradicted.SparseLookupCapability, contradicted.SparseLookupEvidence = placement.SparseLookupAnonymous, "live contradiction: test"
+	if out := check(contradicted, ngram); strings.Count(out, "not in use") != 1 || !strings.Contains(out, "live contradiction: test") {
+		t.Fatalf("persisted contradiction: %q", out)
+	}
+
+	b = newLocalBuild(t) // the same contract, another build: only the library differs
+	if err := os.WriteFile(filepath.Join(b.dir, "libllama.so.1"), []byte("rebuilt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out := check(b.backend(), engramModel()); out != "" {
+		t.Fatalf("no entry for this table kind, but: %q", out)
+	}
+	if out := check(b.backend(), &placement.ModelProfile{}); out != "" {
+		t.Fatalf("a model without tables: %q", out)
+	}
+	if out := check(b.backend(), ngram); strings.Count(out, "\n") != 1 || !strings.Contains(out, path) || !strings.Contains(out, b.server) || !strings.Contains(out, "planned without it") {
+		t.Fatalf("rebuilt library: want one line naming the file and the backend, got %q", out)
+	}
+	writeLocalContracts(t, "")
+	b = newLocalBuild(t)
+	if out := check(b.backend(), ngram); out != "" {
+		t.Fatalf("no contract file, but: %q", out)
+	}
+}
+
 // A long-lived process replans: a library replaced after a first match must
 // end the match, and an unlisted library in the directory is another build.
 func TestLocalLoaderContractFollowsTheFilesOnDisk(t *testing.T) {

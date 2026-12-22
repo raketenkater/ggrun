@@ -397,10 +397,14 @@ func sparseLookupExpertPagingError(model *ModelProfile, opts Options, ramNeededM
 
 // sparseLookupRecordMatches reports whether a saved verified config holds the
 // lookup tier the way this candidate pass plans it. A record from another
-// policy (or from before policies existed) is not evidence for this one.
+// policy (or from before policies existed) is not evidence for this one, and a
+// plan without a tier takes no record that holds one.
 func sparseLookupRecordMatches(restored *Strategy, model *ModelProfile, opts Options) bool {
-	if restored == nil || model == nil || model.SparseLookupBytes <= 0 {
+	if restored == nil || model == nil {
 		return true
+	}
+	if model.SparseLookupBytes <= 0 {
+		return restored.SparseLookupPolicy == "" && restored.SparseLookupMB == 0
 	}
 	return restored.SparseLookupPolicy == opts.sparseLookupPolicy &&
 		restored.SparseLookupMB == bytesToMiBCeil(model.SparseLookupBytes)
