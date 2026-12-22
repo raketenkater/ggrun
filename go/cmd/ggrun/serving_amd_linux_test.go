@@ -116,7 +116,7 @@ func newAMDServing(t *testing.T) *amdServing {
 	root := t.TempDir()
 	s := &amdServing{card: newFakeCard(t, root, wdCardA, 110), limit: 30 * time.Second, restarts: make(chan int, 10)}
 	s.onBus(t, true)
-	if err := installAMDGuard(amdRequest(false, wdCardA), nil, nil, amdHostChecks{Root: root, BusyMiB: amdBusyMiB}, t.TempDir()); err != nil {
+	if err := installAMDGuard(amdRequest(wdCardA), nil, nil, amdHostChecks{Root: root, BusyMiB: amdBusyMiB}, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.start(); err != nil {
@@ -367,7 +367,7 @@ func TestCardsOutsideACardSubset(t *testing.T) {
 		busCard(t, root, pci, 10, true)
 		caps.GPUs = append(caps.GPUs, detect.GPU{Index: i, Name: "AMD Test Card", PCIBusID: pci, VRAMTotalMB: 32000})
 	}
-	if err := installAMDGuard(amdRequest(false, wdCardA, wdCardB), nil, nil, amdHostChecks{Root: root, BusyMiB: amdBusyMiB}, t.TempDir()); err != nil {
+	if err := installAMDGuard(amdRequest(wdCardA, wdCardB), nil, nil, amdHostChecks{Root: root, BusyMiB: amdBusyMiB}, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	for name, tc := range map[string]struct {

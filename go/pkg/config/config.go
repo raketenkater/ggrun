@@ -2,10 +2,12 @@ package config
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -77,24 +79,6 @@ type Config struct {
 	ReservedGPUs   string `json:"reserved_gpus,omitempty"`
 	AMDLlamaServer string `json:"amd_llama_server,omitempty"`
 
-	// Mixed-vendor Vulkan mode (opt-in, off by default): one Vulkan backend
-	// over NVIDIA and AMD cards chosen by PCI address. MixedCards is the card
-	// list (pci:<address> or bb:dd.f, comma separated); empty means every
-	// NVIDIA card and every amdgpu card. The remaining keys are host checks a
-	// mixed launch runs before it starts; each is off while empty.
-	MixedVendorVulkan bool   `json:"mixed_vendor_vulkan,omitempty"`
-	MixedCards        string `json:"mixed_cards,omitempty"`
-	// MixedRequireRAMOffline refuses while /proc/meminfo HardwareCorrupted is
-	// 0 kB (known-bad pages not offlined since boot). MixedRAMOfflineFix is
-	// the command the refusal names; MixedRAMWaiverFile holds "boot=<id>"
-	// lines that waive the check for that boot.
-	MixedRequireRAMOffline bool   `json:"mixed_require_ram_offline,omitempty"`
-	MixedRAMOfflineFix     string `json:"mixed_ram_offline_fix,omitempty"`
-	MixedRAMWaiverFile     string `json:"mixed_ram_waiver_file,omitempty"`
-	// MixedQueueHoldFile is a file another job queue honours as "keep off the
-	// cards"; a busy-card refusal names it as the fix.
-	MixedQueueHoldFile string `json:"mixed_queue_hold_file,omitempty"`
-
 	// Checks and temperature stop of a launch on AMD cards. Each card stops at
 	// its own critical junction and memory temperature (hwmon temp2_crit,
 	// temp3_crit). The stops below only lower that: AMDJunctionStopC and
@@ -125,6 +109,8 @@ type Config struct {
 	// provenance next to the merged value lets `config show` report the source
 	// of each individual setting rather than guessing from file/env existence.
 	sources map[string]string
+	// leftover are the MIXED_ keys that are set but no longer read.
+	leftover []string
 }
 
 // DefaultKeys is the stable display order for config show / template generation.
@@ -139,8 +125,6 @@ var DefaultKeys = []string{
 	"SEARCH_BACKEND", "SEARCH_SEARXNG_URL",
 	"RESERVED_GPUS", "AMD_LLAMA_SERVER",
 	"AMD_JUNCTION_STOP_C", "AMD_JUNCTION_CRIT_MARGIN_C", "AMD_MEM_STOP_C", "AMD_POWER_CAP_W", "AMD_FAN_SERVICE",
-	"MIXED_VENDOR_VULKAN", "MIXED_CARDS", "MIXED_REQUIRE_RAM_OFFLINE",
-	"MIXED_RAM_OFFLINE_FIX", "MIXED_RAM_WAIVER_FILE", "MIXED_QUEUE_HOLD_FILE",
 	"NGRAM_STAGING", "NGRAM_STAGE_DIR", "SERVE_HANG_TIMEOUT",
 }
 
@@ -358,25 +342,12 @@ var EnvKeys = []string{
 	"LLM_SEARCH_BACKEND", "LLM_SEARCH_SEARXNG_URL",
 	"LLM_RESERVED_GPUS", "LLM_AMD_LLAMA_SERVER",
 	"LLM_AMD_JUNCTION_STOP_C", "LLM_AMD_JUNCTION_CRIT_MARGIN_C", "LLM_AMD_MEM_STOP_C", "LLM_AMD_POWER_CAP_W", "LLM_AMD_FAN_SERVICE",
-	"LLM_MIXED_VENDOR_VULKAN", "LLM_MIXED_CARDS", "LLM_MIXED_REQUIRE_RAM_OFFLINE",
-	"LLM_MIXED_RAM_OFFLINE_FIX", "LLM_MIXED_RAM_WAIVER_FILE", "LLM_MIXED_QUEUE_HOLD_FILE",
 	"LLM_NGRAM_STAGING", "LLM_NGRAM_STAGE_DIR", "LLM_SERVE_HANG_TIMEOUT",
 }
 
 // GGRUNAlias is the GGRUN_ spelling of an EnvKeys name.
 func GGRUNAlias(key string) string {
 	return "GGRUN_" + strings.TrimPrefix(key, "LLM_")
-}
-
-// RenamedKeys maps the old spelling of a config key to its present one. The
-// old one still works, in the config file and (with the LLM_ and GGRUN_
-// prefixes) in the environment; where both are set, the present one wins.
-var RenamedKeys = map[string]string{
-	"MIXED_FAN_SERVICE":            "AMD_FAN_SERVICE",
-	"MIXED_POWER_CAP_W":            "AMD_POWER_CAP_W",
-	"MIXED_JUNCTION_STOP_C":        "AMD_JUNCTION_STOP_C",
-	"MIXED_JUNCTION_CRIT_MARGIN_C": "AMD_JUNCTION_CRIT_MARGIN_C",
-	"MIXED_MEM_STOP_C":             "AMD_MEM_STOP_C",
 }
 
 func snapshotEnv() map[string]string {
@@ -394,8 +365,11 @@ func snapshotEnv() map[string]string {
 	for _, k := range EnvKeys {
 		read(k, k)
 	}
-	for old, key := range RenamedKeys {
-		read("LLM_"+old, "LLM_"+key)
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if prefix, key, _ := strings.Cut(name, "_"); (prefix == "LLM" || prefix == "GGRUN") && strings.HasPrefix(key, leftoverPrefix) {
+			read("LLM_"+key, "LLM_"+key)
+		}
 	}
 	return m
 }
@@ -416,7 +390,6 @@ func loadFile(path string, cfg *Config) error {
 	}
 	defer f.Close()
 
-	set := map[string]bool{} // present names this file has set
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -428,11 +401,6 @@ func loadFile(path string, cfg *Config) error {
 			continue
 		}
 		key := strings.TrimSpace(parts[0])
-		name := strings.TrimPrefix(key, "LLM_")
-		if now, renamed := RenamedKeys[name]; renamed && set[now] {
-			continue // the present name is set and wins
-		}
-		set[name] = true
 		if err := setConfigValue(cfg, key, parts[1], "file"); err != nil {
 			return fmt.Errorf("%s: %w", key, err)
 		}
@@ -459,9 +427,6 @@ func unquoteConfigValue(raw string) string {
 
 func setConfigValue(cfg *Config, key, raw, source string) error {
 	key = strings.TrimPrefix(strings.TrimSpace(key), "LLM_")
-	if name := RenamedKeys[key]; name != "" {
-		key = name
-	}
 	val := unquoteConfigValue(raw)
 	if cfg.sources == nil {
 		cfg.sources = defaultSources()
@@ -598,20 +563,8 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 		cfg.ReservedGPUs = val
 	case "AMD_LLAMA_SERVER":
 		cfg.AMDLlamaServer = val
-	case "MIXED_VENDOR_VULKAN":
-		cfg.MixedVendorVulkan = parseBool(val)
-	case "MIXED_CARDS":
-		cfg.MixedCards = val
 	case "AMD_FAN_SERVICE":
 		cfg.AMDFanService = val
-	case "MIXED_REQUIRE_RAM_OFFLINE":
-		cfg.MixedRequireRAMOffline = parseBool(val)
-	case "MIXED_RAM_OFFLINE_FIX":
-		cfg.MixedRAMOfflineFix = val
-	case "MIXED_RAM_WAIVER_FILE":
-		cfg.MixedRAMWaiverFile = val
-	case "MIXED_QUEUE_HOLD_FILE":
-		cfg.MixedQueueHoldFile = val
 	case "AMD_POWER_CAP_W":
 		n, err := parseNonNegativeInt(val)
 		if err != nil {
@@ -645,10 +598,40 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 		}
 		cfg.ServeHangTimeout = strings.ToLower(strings.TrimSpace(val))
 	default:
-		return nil
+		return cfg.leftoverKey(key, val)
 	}
 	mark()
 	return nil
+}
+
+// leftoverPrefix starts the keys of the mixed NVIDIA + AMD Vulkan mode, which
+// is on the branch mixed-nvidia-amd only.
+const leftoverPrefix = "MIXED_"
+
+// leftoverKey refuses the key that switched the mode on, because a launch
+// without the mode would start something else, and notes the mode's other keys.
+func (c *Config) leftoverKey(key, val string) error {
+	if key == "MIXED_VENDOR_VULKAN" && parseBool(val) {
+		return errors.New("the mixed NVIDIA + AMD Vulkan mode is only on the branch mixed-nvidia-amd; remove this key to launch without it")
+	}
+	if strings.HasPrefix(key, leftoverPrefix) && !slices.Contains(c.leftover, key) {
+		c.leftover = append(c.leftover, key)
+	}
+	return nil
+}
+
+// LeftoverNote is one line that names the leftover MIXED_ keys, or "".
+func (c *Config) LeftoverNote() string {
+	if len(c.leftover) == 0 {
+		return ""
+	}
+	names := slices.Sorted(slices.Values(c.leftover))
+	for i, key := range names {
+		if now := "AMD_" + strings.TrimPrefix(key, leftoverPrefix); slices.Contains(DefaultKeys, now) {
+			names[i] += " (use " + now + ")"
+		}
+	}
+	return "ignored config keys: " + strings.Join(names, ", ")
 }
 
 func parseNonNegativeInt(val string) (int, error) {
@@ -881,7 +864,7 @@ func (c *Config) Save() error {
 	if c.SearchSearXNGURL != "" {
 		fmt.Fprintf(&b, "LLM_SEARCH_SEARXNG_URL=%q\n", c.SearchSearXNGURL)
 	}
-	// The AMD, mixed-vendor and staging keys and the reserved cards are written
+	// The AMD and staging keys and the reserved cards are written
 	// only when set, so a config file that never used them keeps its shape.
 	for _, kv := range []struct {
 		key string
@@ -890,13 +873,7 @@ func (c *Config) Save() error {
 	}{
 		{"LLM_RESERVED_GPUS", c.ReservedGPUs != "", strconv.Quote(c.ReservedGPUs)},
 		{"LLM_AMD_LLAMA_SERVER", c.AMDLlamaServer != "", strconv.Quote(c.AMDLlamaServer)},
-		{"LLM_MIXED_VENDOR_VULKAN", c.MixedVendorVulkan, strconv.FormatBool(c.MixedVendorVulkan)},
-		{"LLM_MIXED_CARDS", c.MixedCards != "", strconv.Quote(c.MixedCards)},
 		{"LLM_AMD_FAN_SERVICE", c.AMDFanService != "", strconv.Quote(c.AMDFanService)},
-		{"LLM_MIXED_REQUIRE_RAM_OFFLINE", c.MixedRequireRAMOffline, strconv.FormatBool(c.MixedRequireRAMOffline)},
-		{"LLM_MIXED_RAM_OFFLINE_FIX", c.MixedRAMOfflineFix != "", strconv.Quote(c.MixedRAMOfflineFix)},
-		{"LLM_MIXED_RAM_WAIVER_FILE", c.MixedRAMWaiverFile != "", strconv.Quote(c.MixedRAMWaiverFile)},
-		{"LLM_MIXED_QUEUE_HOLD_FILE", c.MixedQueueHoldFile != "", strconv.Quote(c.MixedQueueHoldFile)},
 		{"LLM_AMD_POWER_CAP_W", c.AMDPowerCapW > 0, strconv.Itoa(c.AMDPowerCapW)},
 		{"LLM_AMD_JUNCTION_STOP_C", c.AMDJunctionStopC > 0, strconv.Itoa(c.AMDJunctionStopC)},
 		{"LLM_AMD_JUNCTION_CRIT_MARGIN_C", c.AMDJunctionCritMarginC > 0, strconv.Itoa(c.AMDJunctionCritMarginC)},
@@ -1025,20 +1002,8 @@ func (c *Config) Show() string {
 			val = c.ReservedGPUs
 		case "AMD_LLAMA_SERVER":
 			val = c.AMDLlamaServer
-		case "MIXED_VENDOR_VULKAN":
-			val = strconv.FormatBool(c.MixedVendorVulkan)
-		case "MIXED_CARDS":
-			val = c.MixedCards
 		case "AMD_FAN_SERVICE":
 			val = c.AMDFanService
-		case "MIXED_REQUIRE_RAM_OFFLINE":
-			val = strconv.FormatBool(c.MixedRequireRAMOffline)
-		case "MIXED_RAM_OFFLINE_FIX":
-			val = c.MixedRAMOfflineFix
-		case "MIXED_RAM_WAIVER_FILE":
-			val = c.MixedRAMWaiverFile
-		case "MIXED_QUEUE_HOLD_FILE":
-			val = c.MixedQueueHoldFile
 		case "AMD_POWER_CAP_W":
 			val = strconv.Itoa(c.AMDPowerCapW)
 		case "AMD_JUNCTION_STOP_C":

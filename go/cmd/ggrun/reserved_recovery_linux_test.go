@@ -79,7 +79,7 @@ func newReservedServing(t *testing.T, h *reservedHost, devices []string, change 
 		var prefix string
 		*in = launchOrderInputs(t, t.Name(), *in, req, cfg, &prefix)
 		in.Prepare = func(model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) error {
-			_, err := prepareLaunchDevices(req, cfg, oneLaunchAMDHost(cfg), model, be, caps)
+			err := prepareLaunchDevices(req, cfg, oneLaunchAMDHost(cfg), model, be, caps)
 			return err
 		}
 	}, "--port", strconv.Itoa(port))
@@ -276,10 +276,10 @@ func TestReservedGPUsServerIsRestartedOnItsCards(t *testing.T) {
 				admissionListing = func(string) (string, error) {
 					return loader.output(os.Getenv("GGML_VK_VISIBLE_DEVICES"), true), nil
 				}
-				in.Mixed = mixedListers{VulkanInfo: loader.summary, NvidiaUUIDs: detect.NVIDIAUUIDs,
+				in.VulkanPCI = vulkanPCIListers{VulkanInfo: loader.summary, NvidiaUUIDs: detect.NVIDIAUUIDs,
 					ListVulkanUnder: func(_, visible string) (string, error) { return loader.output(visible, true), nil }}
 				in.ListVulkan = func(string) ([]listedDevice, error) { return loader.defaultListing(), nil }
-				in.ListVulkanUnder = in.Mixed.ListVulkanUnder
+				in.ListVulkanUnder = in.VulkanPCI.ListVulkanUnder
 				in.ListUnderEnv = func(string, []string) (string, error) { return loader.output("", false), nil }
 				if resolve := in.ResolveBackend; !onAMD {
 					in.ResolveBackend = func(req *launchRequest, m *placement.ModelProfile, caps *detect.Capabilities) *backendInfo {

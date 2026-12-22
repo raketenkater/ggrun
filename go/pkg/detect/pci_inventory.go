@@ -31,11 +31,6 @@ type PCIDisplay struct {
 	VRAMTotalMB int    `json:"vram_total_mb,omitempty"`
 	VRAMUsedMB  int    `json:"vram_used_mb,omitempty"`
 	MemoryNote  string `json:"memory_note,omitempty"`
-	// VisVRAMTotalMB is amdgpu's mem_info_vis_vram_total: the CPU-visible
-	// window of the card's memory (the PCI BAR). It can be smaller than
-	// VRAMTotalMB; the whole card stays usable by a GPU process, so planning
-	// uses VRAMTotalMB and this field is only reported.
-	VisVRAMTotalMB int `json:"vis_vram_total_mb,omitempty"`
 	// LinkGen and LinkWidth are the slot link's current speed and width, read
 	// on the bridge above the card (a card with its own PCIe switch reports
 	// the switch's internal link on the GPU function). An idle link may run
@@ -55,11 +50,10 @@ type PCIDisplay struct {
 }
 
 // ExperimentalAMD reports the opt-in for multi-vendor behaviour
-// (GGRUN_EXPERIMENTAL_AMD=1). It is ignored outside Linux. The mixed-vendor
-// Vulkan mode (MixedVendorVulkan) implies it, and so does a launch that
-// RESERVED_GPUS puts on the AMD cards (EnableAMD).
+// (GGRUN_EXPERIMENTAL_AMD=1). It is ignored outside Linux. A launch that
+// RESERVED_GPUS puts on the AMD cards implies it (EnableAMD).
 func ExperimentalAMD() bool {
-	return runtime.GOOS == "linux" && (os.Getenv("GGRUN_EXPERIMENTAL_AMD") == "1" || amdEnabled.Load() || MixedVendorVulkan())
+	return runtime.GOOS == "linux" && (os.Getenv("GGRUN_EXPERIMENTAL_AMD") == "1" || amdEnabled.Load())
 }
 
 var amdEnabled atomic.Bool
@@ -69,19 +63,6 @@ var amdEnabled atomic.Bool
 func EnableAMD() (undo func()) {
 	was := amdEnabled.Swap(true)
 	return func() { amdEnabled.Store(was) }
-}
-
-// MixedVendorEnv is the process switch of the mixed-vendor Vulkan mode: one
-// Vulkan backend over GPUs of more than one vendor, each named by its PCI
-// address. The launch sets it to "1" from the --mixed-vendor-vulkan flag or
-// the MIXED_VENDOR_VULKAN config key (whose environment spelling is this
-// name), so every reader and child process sees one value. Off by default;
-// Linux only.
-const MixedVendorEnv = "GGRUN_MIXED_VENDOR_VULKAN"
-
-// MixedVendorVulkan reports the mixed-vendor Vulkan mode (MixedVendorEnv=1).
-func MixedVendorVulkan() bool {
-	return runtime.GOOS == "linux" && os.Getenv(MixedVendorEnv) == "1"
 }
 
 // HostPCIDisplays is this host's inventory when ExperimentalAMD is set, and
@@ -224,9 +205,6 @@ func readAMDGPUMemory(dir string, d *PCIDisplay) {
 	}
 	if used, ok := readSysfsInt(dir, "mem_info_vram_used"); ok && used >= 0 {
 		d.VRAMUsedMB = int(used / (1 << 20))
-	}
-	if vis, ok := readSysfsInt(dir, "mem_info_vis_vram_total"); ok && vis > 0 {
-		d.VisVRAMTotalMB = int(vis / (1 << 20))
 	}
 }
 

@@ -130,7 +130,7 @@ func userPlacedLayers(req *launchRequest) bool {
 			return true
 		}
 	}
-	return req.mixedSplitFlags().any() || req.mixedSplit != nil
+	return false
 }
 
 // replanCardSubset answers a refused card-subset plan: less context on the same

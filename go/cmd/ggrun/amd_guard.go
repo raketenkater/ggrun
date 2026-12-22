@@ -19,7 +19,7 @@ import (
 
 // The temperature stop of AMD cards. Compute cards with passive heatsinks
 // overheat within a minute without airflow, so every launch that selects an
-// AMD card by address (amd:<n>, pci:<address>, the mixed-vendor mode) is
+// AMD card by address (amd:<n>, pci:<address>) is
 // watched: each card stops at its own critical junction and memory
 // temperature (hwmon temp2_crit, temp3_crit), or lower where the config says
 // so. A selected card whose temperature or critical value cannot be read is
@@ -457,7 +457,6 @@ type amdHostChecks struct {
 	FanService string // AMD_FAN_SERVICE; "" is unset
 	FanActive  func(service string) (bool, error)
 	BusyMiB    int
-	BusyFix    string // the first fix a busy card's refusal names
 }
 
 // amdBusyMiB is the VRAM use above which a selected card counts as used by
@@ -482,7 +481,6 @@ func amdHostChecksFromConfig(cfg *config.Config) amdHostChecks {
 	if cfg != nil {
 		c.Limits = amdLimits{JunctionStopC: cfg.AMDJunctionStopC, JunctionCritMarginC: cfg.AMDJunctionCritMarginC, MemStopC: cfg.AMDMemStopC, MaxCapW: cfg.AMDPowerCapW}
 		c.FanService = strings.TrimSpace(cfg.AMDFanService)
-		c.BusyFix = mixedBusyFix(cfg)
 	}
 	return c
 }
@@ -525,11 +523,7 @@ func (c amdHostChecks) busyCheck(w amdWatch) error {
 			return &amdUnreadableError{PCI: pci, Path: path, Err: err}
 		}
 		if mib := int(used >> 20); mib > c.BusyMiB {
-			fix := "stop what uses the card"
-			if c.BusyFix != "" {
-				fix = c.BusyFix + ", or " + fix
-			}
-			return fmt.Errorf("%s already has %d MiB in use by something else; fix: %s or select another card; check with cat %s", pci, mib, fix, path)
+			return fmt.Errorf("%s already has %d MiB in use by something else; fix: stop what uses the card or select another card; check with cat %s", pci, mib, path)
 		}
 	}
 	return nil

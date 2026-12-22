@@ -874,14 +874,6 @@ func TestTableWithEmbeddingFallbackPlansAsBeforeWithoutContract(t *testing.T) {
 					if a, b := RefreshRuntimeCachePolicy(amdCards(cards), before, want, opts), RefreshRuntimeCachePolicy(amdCards(cards), now, got, opts); !reflect.DeepEqual(a, b) {
 						t.Errorf("%s: refreshed plan changed", name)
 					}
-					if cards > 1 {
-						argv := []string{"--tensor-split", strings.TrimSuffix(strings.Repeat("1,", cards), ",")}
-						a, errA := ArgvMemoryLayout(before, want, argv, cards)
-						b, errB := ArgvMemoryLayout(now, got, argv, cards)
-						if errA != nil || errB != nil || !reflect.DeepEqual(a, b) {
-							t.Errorf("%s: argv memory changed: %+v (%v), %+v (%v)", name, a, errA, b, errB)
-						}
-					}
 				}
 			}
 		}

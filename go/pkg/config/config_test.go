@@ -3,7 +3,6 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -508,98 +507,6 @@ func TestClaudePenaltiesSettingRoundTripsAndValidates(t *testing.T) {
 	}
 }
 
-func TestMixedVendorKeysDefaultOffAndRoundTrip(t *testing.T) {
-	cfg := Defaults()
-	if cfg.MixedVendorVulkan || cfg.MixedCards != "" || cfg.AMDFanService != "" || cfg.MixedRequireRAMOffline ||
-		cfg.MixedRAMOfflineFix != "" || cfg.MixedRAMWaiverFile != "" || cfg.MixedQueueHoldFile != "" || cfg.AMDPowerCapW != 0 ||
-		cfg.AMDJunctionStopC != 0 || cfg.AMDJunctionCritMarginC != 0 || cfg.AMDMemStopC != 0 {
-		t.Fatalf("mixed keys not off by default: %+v", cfg)
-	}
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config")
-	content := `MIXED_VENDOR_VULKAN=true
-MIXED_CARDS="01:00.0,05:00.0"
-MIXED_FAN_SERVICE=case-fans
-MIXED_REQUIRE_RAM_OFFLINE=true
-MIXED_RAM_OFFLINE_FIX="sudo bash /opt/offline.sh"
-MIXED_RAM_WAIVER_FILE=/var/tmp/waiver
-MIXED_QUEUE_HOLD_FILE=/var/tmp/HOLD
-MIXED_POWER_CAP_W=150
-MIXED_JUNCTION_STOP_C=90
-MIXED_JUNCTION_CRIT_MARGIN_C=12
-MIXED_MEM_STOP_C=80
-`
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := loadFile(path, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if !cfg.MixedVendorVulkan || cfg.MixedCards != "01:00.0,05:00.0" || cfg.AMDFanService != "case-fans" || !cfg.MixedRequireRAMOffline ||
-		cfg.MixedRAMOfflineFix != "sudo bash /opt/offline.sh" || cfg.MixedRAMWaiverFile != "/var/tmp/waiver" || cfg.MixedQueueHoldFile != "/var/tmp/HOLD" || cfg.AMDPowerCapW != 150 ||
-		cfg.AMDJunctionStopC != 90 || cfg.AMDJunctionCritMarginC != 12 || cfg.AMDMemStopC != 80 {
-		t.Fatalf("loaded %+v", cfg)
-	}
-	if err := os.WriteFile(path, []byte("MIXED_POWER_CAP_W=-1\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := loadFile(path, Defaults()); err == nil {
-		t.Fatal("a negative power cap was accepted")
-	}
-	if err := os.WriteFile(path, []byte("MIXED_MEM_STOP_C=hot\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := loadFile(path, Defaults()); err == nil {
-		t.Fatal("a non-numeric memory stop was accepted")
-	}
-}
-
-// The MIXED_ spellings of the AMD keys still work; the AMD_ name wins inside
-// the file in either order and inside the environment, which wins over the
-// file as for every key.
-func TestRenamedAMDKeys(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config")
-	load := func(content string) *Config {
-		t.Helper()
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		cfg := Defaults()
-		if err := loadFile(path, cfg); err != nil {
-			t.Fatal(err)
-		}
-		if err := applyEnvSnapshot(cfg, snapshotEnv()); err != nil {
-			t.Fatal(err)
-		}
-		return cfg
-	}
-	for old, key := range RenamedKeys {
-		if !slices.Contains(DefaultKeys, key) || slices.Contains(DefaultKeys, old) || !slices.Contains(EnvKeys, "LLM_"+key) {
-			t.Fatalf("%s -> %s is not registered as a rename", old, key)
-		}
-		if cfg := load("LLM_" + old + "=77\n"); cfg.sources[key] != "file" || !strings.Contains(cfg.Show(), key+":") || !strings.Contains(cfg.Show(), " 77 ") {
-			t.Errorf("%s in the file was not read as %s", old, key)
-		}
-	}
-	for _, content := range []string{"AMD_MEM_STOP_C=70\nMIXED_MEM_STOP_C=80\n", "LLM_MIXED_MEM_STOP_C=80\nLLM_AMD_MEM_STOP_C=70\n"} {
-		if cfg := load(content); cfg.AMDMemStopC != 70 {
-			t.Errorf("%q gave %d, want the AMD_ name's 70", content, cfg.AMDMemStopC)
-		}
-	}
-	t.Setenv("LLM_MIXED_MEM_STOP_C", "60")
-	if cfg := load("AMD_MEM_STOP_C=70\n"); cfg.AMDMemStopC != 60 {
-		t.Errorf("old name in the environment: %d, want 60", cfg.AMDMemStopC)
-	}
-	t.Setenv("GGRUN_MIXED_MEM_STOP_C", "61")
-	if cfg := load(""); cfg.AMDMemStopC != 61 {
-		t.Errorf("GGRUN_ spelling of the old name: %d, want 61", cfg.AMDMemStopC)
-	}
-	t.Setenv("LLM_AMD_MEM_STOP_C", "50")
-	if cfg := load(""); cfg.AMDMemStopC != 50 {
-		t.Errorf("both names in the environment: %d, want the AMD_ name's 50", cfg.AMDMemStopC)
-	}
-}
-
 func TestSearchKeysDefaultAutoAndValidate(t *testing.T) {
 	cfg := Defaults()
 	if cfg.SearchBackend != "auto" || cfg.SearchSearXNGURL != "" {
@@ -653,10 +560,86 @@ func TestNgramStagingKeysDefaultOffAndValidate(t *testing.T) {
 	}
 }
 
+func TestAMDGuardKeysDefaultOffAndLoad(t *testing.T) {
+	cfg := Defaults()
+	if cfg.AMDFanService != "" || cfg.AMDPowerCapW != 0 || cfg.AMDJunctionStopC != 0 || cfg.AMDJunctionCritMarginC != 0 || cfg.AMDMemStopC != 0 {
+		t.Fatalf("not off by default: %+v", cfg)
+	}
+	path := filepath.Join(t.TempDir(), "config")
+	load := func(content string) error {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return loadFile(path, cfg)
+	}
+	if err := load("AMD_FAN_SERVICE=case-fans\nAMD_POWER_CAP_W=150\nAMD_JUNCTION_STOP_C=90\nAMD_JUNCTION_CRIT_MARGIN_C=12\nAMD_MEM_STOP_C=80\n"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AMDFanService != "case-fans" || cfg.AMDPowerCapW != 150 || cfg.AMDJunctionStopC != 90 || cfg.AMDJunctionCritMarginC != 12 || cfg.AMDMemStopC != 80 {
+		t.Fatalf("loaded %+v", cfg)
+	}
+	for _, bad := range []string{"AMD_POWER_CAP_W=-1\n", "AMD_MEM_STOP_C=hot\n"} {
+		if load(bad) == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+}
+
+// A config or environment that switches the mixed NVIDIA + AMD mode on is
+// refused, naming its branch; the mode's other keys, and the switch set to
+// off, are named in one line and change nothing.
+func TestMixedModeKeysAreRefusedOrNamed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	load := func(content string) (*Config, error) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg := Defaults()
+		if err := loadFile(path, cfg); err != nil {
+			return nil, err
+		}
+		return cfg, applyEnvSnapshot(cfg, snapshotEnv())
+	}
+	refused := func(name string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "MIXED_VENDOR_VULKAN") || !strings.Contains(err.Error(), "branch mixed-nvidia-amd") || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, content := range []string{"MIXED_VENDOR_VULKAN=1\n", "LLM_MIXED_VENDOR_VULKAN=\"true\"\n"} {
+		_, err := load(content)
+		refused(content, err)
+	}
+	for _, name := range []string{"LLM_MIXED_VENDOR_VULKAN", "GGRUN_MIXED_VENDOR_VULKAN"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "1")
+			_, err := load("")
+			refused(name, err)
+		})
+	}
+	if cfg, err := load("AMD_MEM_STOP_C=80\n"); err != nil || cfg.LeftoverNote() != "" {
+		t.Fatalf("no such key: %v %q", err, cfg.LeftoverNote())
+	}
+	t.Setenv("GGRUN_MIXED_POWER_CAP_W", "150")
+	cfg, err := load("MIXED_VENDOR_VULKAN=0\nMIXED_CARDS=01:00.0\nMIXED_MEM_STOP_C=80\nMIXED_MEM_STOP_C=81\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "ignored config keys: MIXED_CARDS, MIXED_MEM_STOP_C (use AMD_MEM_STOP_C), MIXED_POWER_CAP_W (use AMD_POWER_CAP_W), MIXED_VENDOR_VULKAN"
+	if got := cfg.LeftoverNote(); got != want {
+		t.Errorf("note %q, want %q", got, want)
+	}
+	if cfg.AMDMemStopC != 0 || cfg.AMDPowerCapW != 0 {
+		t.Errorf("a leftover key was read: %+v", cfg)
+	}
+}
+
 // A line without a key does not hide the lines after it.
 func TestLoadFileLineWithoutKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config")
-	if err := os.WriteFile(path, []byte("=junk\nAMD_MEM_STOP_C=70\nMIXED_JUNCTION_STOP_C=80\n"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte("=junk\nAMD_MEM_STOP_C=70\nAMD_JUNCTION_STOP_C=80\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cfg := Defaults()

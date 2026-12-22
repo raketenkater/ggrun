@@ -31,10 +31,8 @@ func dryRunFitRefusal(strategy *placement.Strategy) string {
 // re-plans before the load). So the line says which of three things the
 // estimate shows and leaves the decision to admission: a fit (naming the
 // tightest device), known parts that fit with compute buffers unmeasured, or
-// a device the estimate leaves short. overrideArgv is a --mixed-* split
-// override: the ledger then prices the planner's own split, not the argv, and
-// names no device. "" without a ledger.
-func dryRunVerdictLine(strategy *placement.Strategy, device func(int) string, overrideArgv bool) string {
+// a device the estimate leaves short. "" without a ledger.
+func dryRunVerdictLine(strategy *placement.Strategy, device func(int) string) string {
 	if strategy == nil || strategy.ResourceLedger == nil {
 		return ""
 	}
@@ -43,9 +41,6 @@ func dryRunVerdictLine(strategy *placement.Strategy, device func(int) string, ov
 	}
 	ledger := strategy.ResourceLedger
 	const prefix = "[dry-run] verdict: "
-	if overrideArgv {
-		return prefix + "not refused by the plan; the rows above price the planner's own split, not the --mixed-* override in the argv, so memory admission prices the argv at launch"
-	}
 	tightest, found := placement.DeviceResourceLedger{}, false
 	for _, d := range ledger.Devices {
 		// A card the plan leaves unused carries only the overhead reserve.
@@ -96,8 +91,6 @@ func dryRunVerdictLine(strategy *placement.Strategy, device func(int) string, ov
 // dryRunAdmission runs the launch's memory admission
 // (startLaunchWithCUDAOOMRecoveryStateMode) up to its first load.
 type dryRunAdmission struct {
-	// OwnServerHeldMB is the plan's credit for our own running server.
-	OwnServerHeldMB map[string]int
 	// Last is the preflight of the argv the admission ended with.
 	Last preflightOutcome
 }
@@ -159,9 +152,6 @@ func planDryRun(req *launchRequest, in planInputs) (plan *launchPlan, lines []st
 	first := plan
 	defer first.discardScratch()
 	next, err := parseLaunchArgs(req.OriginalArgs)
-	if err == nil {
-		err = activateMixedMode(next)
-	}
 	if err != nil {
 		return nil, nil, nil, &planError{Code: 2, Message: fmt.Sprintf("Error: %v", err), Err: err}
 	}
@@ -202,7 +192,7 @@ func dryRunPreflight(plan *launchPlan, replanned bool) (lines []string, refusal 
 	}
 	defer setPlanEnvironment(plan.EnvPrefix, plan.EnvUnset)()
 	recovery := newLaunchMemoryRecovery()
-	recovery.dryRun = &dryRunAdmission{OwnServerHeldMB: plan.OwnServerHeldMB}
+	recovery.dryRun = &dryRunAdmission{}
 	planned, before := plan.Strategy, formatCommand(plan.ServerArgv)
 	plan.Req.cardSubset.settle(planned, false)
 	_, strategy, args, err := startLaunchWithCUDAOOMRecoveryState(plan.Req, records, plan.Model, planned, plan.Backend, plan.Caps,
