@@ -406,6 +406,46 @@ func TestStartBlockedNamesTheLostCardFirst(t *testing.T) {
 	}
 }
 
+// The release check is what keeps a second backend from starting beside the old
+// one: it runs before every start, and again when a delay lies between.
+func TestRecoveryChecksTheReleaseBeforeEveryStart(t *testing.T) {
+	alive := &backendAliveError{"still there"}
+	for name, tc := range map[string]struct {
+		delay  time.Duration
+		failAt int // which release call fails, 0 for none
+		want   string
+	}{
+		"no delay":                       {0, 0, "release start"},
+		"no delay, old backend alive":    {0, 1, "release"},
+		"delay":                          {time.Millisecond, 0, "release release start"},
+		"delay, old backend alive":       {time.Millisecond, 1, "release"},
+		"delay, refused after the delay": {time.Millisecond, 2, "release release"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			noDelays(t)
+			servingRestartDelays[0] = tc.delay
+			var calls []string
+			releases := 0
+			r := backendRecovery{budget: &restartBudget{}, say: func(string) {},
+				release: func(<-chan struct{}) error {
+					calls = append(calls, "release")
+					if releases++; releases == tc.failAt {
+						return alive
+					}
+					return nil
+				},
+				start: func() error { calls = append(calls, "start"); return nil }}
+			err := r.run(make(chan struct{}), "x")
+			if got := strings.Join(calls, " "); got != tc.want {
+				t.Errorf("calls %q, want %q", got, tc.want)
+			}
+			if (tc.failAt == 0) != (err == nil) || (err != nil && !errors.Is(err, alive)) {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+}
+
 // A start that failed before any process ran fails again next time.
 func TestRecoveryEndsOnARefusedStart(t *testing.T) {
 	noDelays(t)
