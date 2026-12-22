@@ -26,7 +26,8 @@ func TestPreStartCheckRefusesBeforeTheBackendRuns(t *testing.T) {
 	script := writeScript(t, "touch "+marker+"\nexec sleep 30\n")
 	setStartHooks(t, func() error { return errors.New("card too hot") }, nil)
 	_, err := StartWithTimeout([]string{script}, 59985, 5*time.Second)
-	if err == nil || !strings.Contains(err.Error(), "card too hot") {
+	var refused *StartRefused
+	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "card too hot") {
 		t.Fatalf("start: %v", err)
 	}
 	time.Sleep(200 * time.Millisecond)
@@ -52,7 +53,8 @@ func TestStartGuardFailureStopsTheBackend(t *testing.T) {
 		return errors.New("watchdog did not arm")
 	})
 	_, err := StartWithTimeout([]string{script}, 59984, 5*time.Second)
-	if err == nil || !strings.Contains(err.Error(), "watchdog did not arm") {
+	var refused *StartRefused
+	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "watchdog did not arm") {
 		t.Fatalf("start: %v", err)
 	}
 	data, _ := os.ReadFile(pidFile)

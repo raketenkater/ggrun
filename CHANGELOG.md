@@ -29,7 +29,7 @@
 - Mixed-vendor mode: placement flags (`--mixed-tensor-split`, `--mixed-expert-layers`, `--mixed-split-mode layer`, `--mixed-placement dense-fast`) whose argv the fit tool still has to admit. Opt-in and not yet proven on a live load; a watchdog killed after ggrun has exited leaves the server unwatched.
 
 - A backend that dies or hangs while serving, also beside Claude Code, is restarted with the same command, at most 3 times an hour and only after its process and memory are gone; `SERVE_HANG_TIMEOUT` (seconds, default `auto`, 0 = off) sets the hang limit.
-- A GPU that drops off the PCI bus while serving stops the server and is named; ggrun then exits with status 4.
+- A GPU that drops off the PCI bus while serving stops the server and is named; ggrun then exits with status 4, as it does when the restarts are used up or a temperature watchdog stopped the server.
 
 ### Changed
 

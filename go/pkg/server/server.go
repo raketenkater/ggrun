@@ -182,6 +182,13 @@ type StartOptions struct {
 	Background bool
 }
 
+// StartRefused is a start that PreStartCheck or StartGuard did not allow. Trying
+// again would run a backend the launch's own safety check rejects.
+type StartRefused struct{ Err error }
+
+func (e *StartRefused) Error() string { return e.Err.Error() }
+func (e *StartRefused) Unwrap() error { return e.Err }
+
 // ErrStartCanceled is a start ended by StartOptions.Cancel.
 var ErrStartCanceled = errors.New("start canceled")
 
@@ -446,7 +453,7 @@ func StartWithTimeoutToOptions(args []string, port int, timeout time.Duration, t
 	if PreStartCheck != nil {
 		if err := PreStartCheck(); err != nil {
 			cancel()
-			return nil, fmt.Errorf("start server: %w", err)
+			return nil, fmt.Errorf("start server: %w", &StartRefused{err})
 		}
 	}
 	// A shutdown signal from here until the caller's own loop owns it stops
@@ -492,7 +499,7 @@ func StartWithTimeoutToOptions(args []string, port int, timeout time.Duration, t
 		// ends the whole scope, so a server behind the wrapper ends too.
 		if err := StartGuard(p); err != nil {
 			_ = p.Stop()
-			return nil, fmt.Errorf("start server: %w", err)
+			return nil, fmt.Errorf("start server: %w", &StartRefused{err})
 		}
 	}
 	start := time.Now()

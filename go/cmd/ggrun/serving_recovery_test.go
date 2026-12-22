@@ -122,13 +122,71 @@ func TestMonitorKeepsAnIdleServer(t *testing.T) {
 	}
 }
 
-// A main loop stuck outside a decode answers /health but never /slots.
+// A main loop stuck outside a decode answers /health but no longer /slots.
 func TestMonitorReportsSlotsThatStopAnswering(t *testing.T) {
-	s := &slotServer{silent: true}
-	m := fastMonitor(s.start(t))
-	m.probeTimeout = 20 * time.Millisecond
-	if f := monitorFor(m, newFakeBackend(), 5*time.Second); !strings.Contains(f.hang, "no slot progress") {
+	s := &slotServer{}
+	s.set(slotBody(false, 7, 4096, 90))
+	url := s.start(t)
+	time.AfterFunc(50*time.Millisecond, func() { s.mu.Lock(); s.silent = true; s.mu.Unlock() })
+	if f := monitorFor(fastMonitor(url), newFakeBackend(), 5*time.Second); !strings.Contains(f.hang, "no progress") {
 		t.Fatalf("fault = %+v, want a hang", f)
+	}
+}
+
+// An engine that never answered /slots is not judged by its silence.
+func TestMonitorNeedsOneSlotAnswerFirst(t *testing.T) {
+	s := &slotServer{silent: true}
+	if f := monitorFor(fastMonitor(s.start(t)), newFakeBackend(), 700*time.Millisecond); f != (servingFault{}) {
+		t.Fatalf("fault = %+v", f)
+	}
+}
+
+// With /health silent as well, the HTTP side is starved: a process that still
+// computes is kept.
+func TestMonitorKeepsABusyServerWhoseHTTPSideIsSilent(t *testing.T) {
+	m := fastMonitor(strings.TrimSuffix(silentHealth(t), "/health"))
+	m.probeTimeout, m.silentAfter, m.slotsAnswered = 20*time.Millisecond, 100*time.Millisecond, true
+	b := newFakeBackend()
+	b.burning = true
+	if f := monitorFor(m, b, 700*time.Millisecond); f != (servingFault{}) {
+		t.Fatalf("fault = %+v", f)
+	}
+}
+
+// Some engines answer /slots only between two batches. A batch that takes half
+// the hang limit must not look like a hang because polls in between time out.
+func TestMonitorWaitsForAnEngineThatAnswersBetweenBatches(t *testing.T) {
+	const step = 410 * time.Millisecond
+	start := time.Now()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/slots" {
+			return
+		}
+		batch := int(time.Since(start)/step) + 1
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(time.Until(start.Add(time.Duration(batch) * step))):
+		}
+		_, _ = w.Write([]byte(slotBody(true, 7, 8192*batch, 0)))
+	}))
+	defer srv.Close()
+	m := fastMonitor(srv.URL)
+	m.interval, m.probeTimeout, m.hangAfter, m.slotsAnswered = 10*time.Millisecond, 5*time.Millisecond, 2*step-time.Millisecond, true
+	if f := monitorFor(m, newFakeBackend(), 10*step); f != (servingFault{}) {
+		t.Fatalf("a working server was reported: %+v", f)
+	}
+}
+
+func TestMonitorTakesTheLimitOfTheNewArgv(t *testing.T) {
+	m := &servingMonitor{hangAfter: servingHangFloor}
+	m.retime(&config.Config{}, []string{"-b", "8192"})
+	if m.hangAfter != 819*time.Second {
+		t.Fatalf("limit %s", m.hangAfter)
+	}
+	m.hangAfter = 0
+	if m.retime(&config.Config{}, []string{"-b", "8192"}); m.hangAfter != 0 {
+		t.Fatal("a rule without counters came back on")
 	}
 }
 
@@ -279,7 +337,7 @@ func TestRecoveryRetriesAFailedLoadThenGivesUp(t *testing.T) {
 	r := backendRecovery{budget: &restartBudget{}, release: released, say: func(s string) { said = append(said, s) },
 		start: func() error { starts++; return &server.StartupFailure{Err: errors.New("exited during startup")} }}
 	err := r.run(make(chan struct{}), "the server died")
-	if starts != maxServingRestarts || err == nil || !strings.Contains(err.Error(), "gives up") || recoveryExitStatus(err) != 1 {
+	if starts != maxServingRestarts || err == nil || !strings.Contains(err.Error(), "gives up") || recoveryExitStatus(err) != exitNoRestart {
 		t.Fatalf("starts=%d err=%v", starts, err)
 	}
 	if len(said) != maxServingRestarts || !strings.Contains(said[0], "the server died. Restarting it with the same command (restart 1 of at most 3 an hour)") {
@@ -291,7 +349,62 @@ func TestRecoveryRetriesAFailedLoadThenGivesUp(t *testing.T) {
 	}
 }
 
-// A start that was refused before any process ran is refused again next time.
+func setPreStartCheck(t *testing.T, check func() error) {
+	old := server.PreStartCheck
+	server.PreStartCheck = check
+	t.Cleanup(func() { server.PreStartCheck = old })
+}
+
+// A watchdog that stopped a hot card's backend must not be answered with a
+// restart, by ggrun or by a service manager.
+func TestSafetyCheckEndsARecovery(t *testing.T) {
+	noDelays(t)
+	tripped := false
+	setPreStartCheck(t, func() error {
+		if tripped {
+			return errors.New("card too hot")
+		}
+		return nil
+	})
+	starts, said := 0, 0
+	r := backendRecovery{budget: &restartBudget{}, release: released, say: func(string) { said++ }, start: func() error {
+		starts++
+		tripped = true // the watchdog ends this load
+		return &server.StartupFailure{Err: errors.New("exited during startup")}
+	}}
+	for i := 0; i < 2; i++ { // the second run finds the trip before any start
+		err := r.run(make(chan struct{}), "x")
+		if err == nil || !strings.Contains(err.Error(), "card too hot") || recoveryExitStatus(err) != exitNoRestart || starts != 1 || said != 1 {
+			t.Fatalf("run %d: err=%v starts=%d said=%d", i, err, starts, said)
+		}
+	}
+	refusedStart := fmt.Errorf("start server: %w", &server.StartRefused{Err: errors.New("watchdog did not arm")})
+	if recoveryExitStatus(refusedStart) != exitNoRestart {
+		t.Fatal("a refused start must not be tried again by a service manager")
+	}
+}
+
+func TestStartBlockedNamesTheLostCardFirst(t *testing.T) {
+	root := t.TempDir()
+	busCard(t, root, cardA, 10, true)
+	busCard(t, root, cardB, 10, true)
+	w := fakeRelease(root)
+	wait := func() error { return w.run(make(chan struct{})) }
+	if err := startBlocked(w.watch, wait); err != nil {
+		t.Fatalf("nothing is wrong: %v", err)
+	}
+	setPreStartCheck(t, func() error { return errors.New("sensors unreadable") })
+	if err := startBlocked(w.watch, wait); err == nil || !strings.Contains(err.Error(), "sensors unreadable") || recoveryExitStatus(err) != exitNoRestart {
+		t.Fatalf("refusal: %v", err)
+	}
+	busCard(t, root, cardB, 10, false)
+	var lost *cardLostError
+	if err := startBlocked(w.watch, wait); !errors.As(err, &lost) || lost.card.Address != cardB {
+		t.Fatalf("lost card: %v", err)
+	}
+}
+
+// A start that failed before any process ran fails again next time.
 func TestRecoveryEndsOnARefusedStart(t *testing.T) {
 	noDelays(t)
 	starts := 0

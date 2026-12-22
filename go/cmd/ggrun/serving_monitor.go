@@ -38,6 +38,9 @@ type servingMonitor struct {
 	// hangAfter is how long a request may be processed without any slot counter
 	// moving; zero turns the rule off.
 	hangAfter time.Duration
+	// slotsAnswered says this backend gave a usable /slots answer before. Only
+	// then does a missing answer mean anything.
+	slotsAnswered bool
 	// silentAfter bounds a backend whose HTTP server is silent while the process
 	// uses no CPU; zero turns the rule off.
 	silentAfter time.Duration
@@ -68,9 +71,11 @@ func newServingMonitor(cfg *config.Config, baseURL string, serverArgs []string, 
 		// A /slots request counts as work: polling it would keep the server awake.
 		m.stopHangRule("--sleep-idle-seconds is set and asking for slot progress would keep the server awake")
 	default:
-		if r := m.readSlots(context.Background()); r.unsupported != "" {
+		r := m.readSlots(context.Background(), m.probeTimeout)
+		if r.unsupported != "" {
 			m.stopHangRule(r.unsupported)
 		}
+		m.slotsAnswered = r.answered
 	}
 	return m
 }
@@ -110,26 +115,50 @@ func lastArg(args []string, name string) string {
 	return value
 }
 
+// retime takes the limits of the argv that serves now: a re-planned one can use
+// another batch size. A rule that was turned off stays off.
+func (m *servingMonitor) retime(cfg *config.Config, serverArgs []string) {
+	if m.hangAfter > 0 {
+		m.hangAfter, _ = servingHangLimits(cfg, serverArgs)
+	}
+}
+
 // run watches b until a fault or until ctx ends, which returns no fault.
 func (m *servingMonitor) run(ctx context.Context, b servingBackend) servingFault {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	readings := make(chan slotReading)
+	if m.hangAfter > 0 {
+		go m.pollSlots(ctx, m.hangAfter, readings)
+	}
 	ticker := time.NewTicker(m.interval)
 	defer ticker.Stop()
-	lastMoved := time.Now()
-	lastCounters := ""
+	// lastMoved is the last sign of progress, moved on by the time that says
+	// nothing about it.
+	lastMoved, lastTick := time.Now(), time.Now()
+	last := slotReading{}
 	var silentSince time.Time
 	lastTicks, ticksOK := b.CPUTicks()
+	answered := false // /slots answered since the last tick
 	for {
 		select {
 		case <-ctx.Done():
 			return servingFault{}
+		case r := <-readings:
+			if r.unsupported != "" {
+				m.stopHangRule(r.unsupported) // the poll has ended
+				continue
+			}
+			answered, m.slotsAnswered = true, true
+			if !r.processing || r.counters != last.counters {
+				lastMoved = time.Now()
+			}
+			last = r
+			continue
 		case <-ticker.C:
 		}
 		if card := m.cards.lost(); card != nil {
 			return servingFault{lost: card}
-		}
-		slots := slotReading{}
-		if m.hangAfter > 0 {
-			slots = m.readSlots(ctx)
 		}
 		healthy := m.answers(ctx)
 		if ctx.Err() != nil {
@@ -137,37 +166,59 @@ func (m *servingMonitor) run(ctx context.Context, b servingBackend) servingFault
 		}
 		now := time.Now()
 
-		if slots.unsupported != "" {
-			m.stopHangRule(slots.unsupported)
-		}
 		if m.hangAfter > 0 {
-			if slots.answered && (!slots.processing || slots.counters != lastCounters) {
-				lastMoved, lastCounters = now, slots.counters
+			if !answered && (!healthy || !m.slotsAnswered) {
+				// Nothing answers: the HTTP side is starved or the process is
+				// stuck, which the silence rule tells apart. And an engine that
+				// never answered /slots cannot be judged by it.
+				lastMoved = lastMoved.Add(now.Sub(lastTick))
 			}
 			if now.Sub(lastMoved) >= m.hangAfter {
-				if slots.answered {
-					return servingFault{hang: fmt.Sprintf("the backend hangs: a request made no progress for %s", m.hangAfter)}
-				}
-				return servingFault{hang: fmt.Sprintf("the backend hangs: it gave no slot progress for %s", m.hangAfter)}
+				return servingFault{hang: fmt.Sprintf("the backend hangs: a request made no progress for %s", m.hangAfter)}
 			}
 		}
+		lastTick = now
 
 		ticks, ok := b.CPUTicks()
 		idle := ok && ticksOK && ticks == lastTicks
 		lastTicks, ticksOK = ticks, ok
 		switch {
-		case healthy || slots.answered || !idle || m.silentAfter <= 0:
+		case healthy || answered || !idle || m.silentAfter <= 0:
 			silentSince = time.Time{}
 		case silentSince.IsZero():
 			silentSince = now
 		case now.Sub(silentSince) >= m.silentAfter:
 			return servingFault{hang: fmt.Sprintf("the backend hangs: it stopped answering and used no CPU for %s", m.silentAfter)}
 		}
+		answered = false
 	}
 }
 
-func (m *servingMonitor) get(ctx context.Context, url string) (status int, body []byte, err error) {
-	ctx, cancel := context.WithTimeout(ctx, m.probeTimeout)
+// pollSlots sends every /slots answer until ctx ends or the backend turns out to
+// have no usable counters. Some engines answer only between two batches, which
+// can take minutes, so one request stays open until its answer or the hang limit.
+func (m *servingMonitor) pollSlots(ctx context.Context, wait time.Duration, readings chan<- slotReading) {
+	for {
+		if r := m.readSlots(ctx, wait); r.answered || r.unsupported != "" {
+			select {
+			case readings <- r:
+			case <-ctx.Done():
+				return
+			}
+			if r.unsupported != "" {
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(m.interval):
+		}
+	}
+}
+
+func (m *servingMonitor) get(ctx context.Context, url string, wait time.Duration) (status int, body []byte, err error) {
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -187,7 +238,7 @@ func (m *servingMonitor) get(ctx context.Context, url string) (status int, body 
 
 // answers reports whether the HTTP server answered /health at all.
 func (m *servingMonitor) answers(ctx context.Context) bool {
-	_, _, err := m.get(ctx, m.healthURL)
+	_, _, err := m.get(ctx, m.healthURL, m.probeTimeout)
 	return err == nil
 }
 
@@ -199,8 +250,8 @@ type slotReading struct {
 	counters    string // the task and token counters of every slot
 }
 
-func (m *servingMonitor) readSlots(ctx context.Context) slotReading {
-	status, body, err := m.get(ctx, m.slotsURL)
+func (m *servingMonitor) readSlots(ctx context.Context, wait time.Duration) slotReading {
+	status, body, err := m.get(ctx, m.slotsURL, wait)
 	switch {
 	case err != nil:
 		return slotReading{}

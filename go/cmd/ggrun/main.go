@@ -7951,11 +7951,24 @@ func cmdLaunch(args []string) {
 			return recoveryExitStatus(err), false
 		}
 
+		blocked := func() error {
+			return startBlocked(monitor.cards, func() error { return release(stop, false) })
+		}
+		// relaunchFailed ends serving; what blocks the next start explains the
+		// failure better than the load's own error.
+		relaunchFailed := func(err error) (status int, serving bool) {
+			if why := blocked(); why != nil {
+				return recoveryFailed(why)
+			}
+			return recoveryExitStatus(err), false
+		}
+
 		// adopt makes a ready backend the serving one.
 		adopt := func(newP *server.Process, newStrategy *placement.Strategy, newArgs []string) (status int, serving bool) {
 			p, strategy, serverArgs = newP, newStrategy, newArgs
 			cards = servingCards(strategy, runtimeCaps, visibleToPhysical, resourceBaseline)
 			monitor.cards = newCardWatch("/", cards, cardLostAfter)
+			monitor.retime(cfg, serverArgs)
 			family = familyOf(p)
 			progressLog.set(p)
 			if !besideClaude {
@@ -7997,6 +8010,7 @@ func cmdLaunch(args []string) {
 			}
 			restoreMemoryLimits(p, highMB, maxMB)
 			noteBackendLoadedVRAM(serverProcessPID(p))
+			amdProfileEvidenceSettled(req, os.Stderr) // says so when a GPU reset dropped COMPUTE
 			return adopt(p, strategy, serverArgs)
 		}
 
@@ -8036,7 +8050,7 @@ func cmdLaunch(args []string) {
 				}
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "[launch] relaunch failed: %v\n", err)
-					return 1, false
+					return relaunchFailed(err)
 				}
 				if newP.LogBuf != nil {
 					recordMeasuredLaunchProbes(req, cfg, model, newStrategy, be, runtimeCaps, newP.LogBuf.String(), baselineVRAM, serverProcessPID(newP))
@@ -8061,6 +8075,9 @@ func cmdLaunch(args []string) {
 							learned = recorded
 						}
 					}
+					if why := blocked(); why != nil {
+						return recoveryFailed(why)
+					}
 					if !besideClaude { // a relaunch replaces this process, and Claude Code with it
 						claudeAuto.stop()
 						relaunchAfterVerificationOOM(req, learned, newP, resourceBaseline, func() {
@@ -8082,6 +8099,18 @@ func cmdLaunch(args []string) {
 
 			if fault.lost != nil {
 				status, _ := recoveryFailed(&cardLostError{*fault.lost})
+				return status
+			}
+			// Before the exit status is read: a watchdog that stopped the backend
+			// leaves a clean one.
+			if err := blocked(); err != nil {
+				if p.LogBuf != nil { // an out-of-memory error still counts for the next launch
+					logData := p.LogBuf.String()
+					if _, hostOOM, _, _ := recordRuntimeHostCgroupOOM(req, cfg, model, strategy, be, runtimeCaps, serverArgs, p, logData, markerPath); !hostOOM {
+						_, _, _, _, _, _, _ = recordRuntimeOOMLog(req, cfg, model, strategy, be, runtimeGrowthCaps(caps, runtimeCaps), logData, markerPath, failedFree)
+					}
+				}
+				status, _ := recoveryFailed(err)
 				return status
 			}
 			cause := fault.hang

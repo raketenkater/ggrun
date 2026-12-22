@@ -24,8 +24,10 @@ const (
 	// host-memory image returns slowly.
 	servingReleaseWait = 5 * time.Minute
 	// exitNoRestart is ggrun's exit status when starting again would be wrong: a
-	// card is gone, or an unkillable backend may still hold the cards. A service
-	// manager can keep it down (RestartPreventExitStatus).
+	// card is gone, an unkillable backend may still hold the cards, the launch's
+	// safety check refuses a start, or the restarts are used up (a new ggrun would
+	// begin with a fresh budget). A service manager can keep it down
+	// (RestartPreventExitStatus).
 	exitNoRestart = 4
 )
 
@@ -77,8 +79,8 @@ func awaitExitCode(p *server.Process) (int, bool) {
 // to stop.
 var errServingStopped = errors.New("stop requested")
 
-// cardLostError and backendAliveError are the two states in which no backend may
-// start: neither goes away by trying again.
+// The errors below, and server.StartRefused, are the states in which no backend
+// may start: none goes away by trying again.
 type cardLostError struct{ card servingCard }
 
 func (e *cardLostError) Error() string {
@@ -91,10 +93,42 @@ func (e *backendAliveError) Error() string {
 	return fmt.Sprintf("the old backend process could not be ended (%s). It may still hold GPU memory, so ggrun does not start a second one; restarting the machine clears it", e.detail)
 }
 
+type restartsUsedUpError struct{ cause string }
+
+func (e *restartsUsedUpError) Error() string {
+	return fmt.Sprintf("%s. ggrun already restarted the backend %d times within an hour and gives up", e.cause, maxServingRestarts)
+}
+
+// startRefusal is why the launch's own safety check (a temperature watchdog that
+// stopped the backend, for example) allows no further start, or nil.
+func startRefusal() error {
+	if server.PreStartCheck == nil {
+		return nil
+	}
+	if err := server.PreStartCheck(); err != nil {
+		return fmt.Errorf("the server is down and is not restarted: %w", &server.StartRefused{Err: err})
+	}
+	return nil
+}
+
+// startBlocked is why no backend may start now: a card is gone, or the safety
+// check refuses. The card comes first, because a watchdog that lost its sensors
+// only knows that it stopped the backend. A card away for a moment is waited for.
+func startBlocked(cards *cardWatch, waitForCards func() error) error {
+	if cards.lost(); cards.away() {
+		if err := waitForCards(); err != nil {
+			return err
+		}
+	}
+	return startRefusal()
+}
+
 func recoveryExitStatus(err error) int {
 	var lost *cardLostError
 	var alive *backendAliveError
-	if errors.As(err, &lost) || errors.As(err, &alive) {
+	var refused *server.StartRefused
+	var usedUp *restartsUsedUpError
+	if errors.As(err, &lost) || errors.As(err, &alive) || errors.As(err, &refused) || errors.As(err, &usedUp) {
 		return exitNoRestart
 	}
 	return 1
@@ -117,9 +151,13 @@ func (r *backendRecovery) run(stop <-chan struct{}, cause string) error {
 		if stopRequested(stop) {
 			return errServingStopped
 		}
+		// Also after a failed attempt: the check may have ended that load.
+		if err := startRefusal(); err != nil {
+			return err
+		}
 		number, delay, ok := r.budget.take(time.Now())
 		if !ok || attempt > maxServingRestarts {
-			return fmt.Errorf("%s. ggrun already restarted the backend %d times within an hour and gives up", cause, maxServingRestarts)
+			return &restartsUsedUpError{cause}
 		}
 		when := ""
 		if delay > 0 {

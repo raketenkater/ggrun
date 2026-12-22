@@ -382,12 +382,16 @@ backend's `/slots` moves for 10 minutes, or longer with a very large batch size.
 `SERVE_HANG_TIMEOUT` in the config file sets that limit in seconds; `0` turns hang
 detection off. A server that stops answering altogether and uses no CPU for 3 minutes
 counts as hung as well. A backend without usable `/slots` counters (ik_llama.cpp) and one
-started with `--sleep-idle-seconds` get only this second check; the launch says so.
+started with `--sleep-idle-seconds` get only this second check; the launch says so. Set
+`SERVE_HANG_TIMEOUT=0` when you use live audio sessions (`/v1/realtime`): one in which
+nobody speaks looks like a request without progress.
 
 ggrun does not restart the backend when you stop ggrun (Ctrl+C, `kill`, leaving Claude
 Code) or stop the backend yourself with SIGINT or SIGTERM. When a GPU has dropped off the
 PCI bus, ggrun names it, stops the server and exits with status 4 instead of loading the
-model on fewer cards. It uses the same status when the old backend cannot be killed.
+model on fewer cards. It uses the same status when the old backend cannot be killed,
+when a temperature watchdog stopped the server, and when the 3 restarts are used up. The
+example systemd unit does not start ggrun again after status 4.
 
 ## Tuning
 
