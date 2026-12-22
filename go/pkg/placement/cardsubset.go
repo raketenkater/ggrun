@@ -101,9 +101,20 @@ type subsetRequest struct {
 	priceOnly          bool        // the cold price of the given cut, without a fit check
 }
 
-var (
-	errSubsetNoFit   = errors.New("no card set holds the model at this context")
-	errSubsetForeign = errors.New("the plan needs memory this planner does not price")
+var errSubsetNoFit = errors.New("no card set holds the model at this context")
+
+// subsetForeignError says why a request belongs to the default planner.
+type subsetForeignError string
+
+func (e subsetForeignError) Error() string { return string(e) }
+
+const (
+	subsetForeignDraft     = subsetForeignError("the plan uses a draft model or MTP head (--spec off drops it)")
+	subsetForeignProjector = subsetForeignError("a vision projector also needs card memory")
+	subsetForeignCompanion = subsetForeignError("a companion model also needs card memory")
+	subsetForeignKV        = subsetForeignError("the KV cache is not on the cards")
+	subsetForeignPlaced    = subsetForeignError("the command line places the layers")
+	subsetForeignSizes     = subsetForeignError("this model or backend does not place layers by known sizes")
 )
 
 // computeCardSubset plans the request with this planner when it is one of its
@@ -126,24 +137,36 @@ func computeCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Opti
 	return s, nil
 }
 
-// cardSubsetRequestIsMine is the class gate on everything known before a plan.
-func cardSubsetRequestIsMine(gpus []detect.GPU, model *ModelProfile, opts Options) bool {
-	if model == nil || !model.IsMoE || model.ByteWeightedLayerSplit || len(gpus) == 0 {
-		return false
-	}
-	if n := model.NumLayers; n <= 0 || len(model.NonExpertLayerBytes) < n || len(model.ExpertLayerBytes) < n {
-		return false
-	}
-	if opts.CardSubset.UserPlaced || opts.CPUMode || opts.MMProjPath != "" || len(opts.Companions) > 0 ||
-		strings.EqualFold(strings.TrimSpace(opts.KVPlacement), "cpu") {
-		return false
+// cardSubsetClass checks everything known before a plan. Only MoE models on AMD
+// cards concern this planner; a request among them that it leaves to the default
+// planner comes back with the reason.
+func cardSubsetClass(gpus []detect.GPU, model *ModelProfile, opts Options) (concerned bool, why error) {
+	if model == nil || !model.IsMoE || len(gpus) == 0 || opts.CPUMode {
+		return false, nil
 	}
 	for i, g := range gpus {
 		if g.Driver != "amdgpu" || g.Index != i {
-			return false
+			return false, nil
 		}
 	}
-	return true
+	n := model.NumLayers
+	switch {
+	case opts.CardSubset.UserPlaced:
+		return true, subsetForeignPlaced
+	case strings.EqualFold(strings.TrimSpace(opts.KVPlacement), "cpu"):
+		return true, subsetForeignKV
+	case opts.MMProjPath != "":
+		return true, subsetForeignProjector
+	case len(opts.Companions) > 0:
+		return true, subsetForeignCompanion
+	case model.ByteWeightedLayerSplit || n <= 0 || len(model.NonExpertLayerBytes) < n || len(model.ExpertLayerBytes) < n:
+		return true, subsetForeignSizes
+	}
+	return true, nil
+}
+
+func subsetForeignNote(why error) string {
+	return fmt.Sprintf("layout: %v, so the default planner runs", why)
 }
 
 type subsetPlanner struct {
@@ -163,7 +186,12 @@ type subsetPlanner struct {
 // planner must run; note then says why, if the user should know.
 func planCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Strategy, string) {
 	view, err := restrictGPUs(caps, opts.GPUs)
-	if err != nil || view == nil || !cardSubsetRequestIsMine(view.GPUs, model, opts) {
+	if err != nil || view == nil {
+		return nil, ""
+	}
+	if concerned, why := cardSubsetClass(view.GPUs, model, opts); why != nil {
+		return nil, subsetForeignNote(why)
+	} else if !concerned {
 		return nil, ""
 	}
 	cs := opts.CardSubset
@@ -184,16 +212,20 @@ func planCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options
 		unlimited := opts
 		unlimited.AutoContextMax = 0
 		p.floor = min(cardSubsetContextFloor, autoContextCapForSlots(model, unlimited, 1))
-		if p.cap(p.slots()) < p.floor {
-			return nil, "" // the request limits the context below the floor
+		if limit := p.cap(p.slots()); limit < p.floor {
+			return nil, subsetForeignNote(fmt.Errorf("the context is limited to %d tokens, below the %d the cards are chosen for", limit, p.floor))
 		}
 	}
 
 	s, why, err := p.choose()
 	if s == nil {
 		// Anything but a lack of card memory is the default planner's to report.
-		if errors.Is(err, errSubsetNoFit) {
+		var foreign subsetForeignError
+		switch {
+		case errors.Is(err, errSubsetNoFit):
 			return nil, p.noFitNote()
+		case errors.As(err, &foreign):
+			return nil, subsetForeignNote(foreign)
 		}
 		return nil, ""
 	}
@@ -465,8 +497,15 @@ func (p *subsetPlanner) noFitNote() string {
 // or the first fitting card set into s.
 func planCardSubsetLayout(s *Strategy, caps *detect.Capabilities, model *ModelProfile, totalSizeMB, kvTotalMB int, opts Options) error {
 	req := opts.subset
-	if (s.Draft != nil && s.Draft.Type != DraftNone) || s.MMProjPath != "" || len(s.CompanionPlacements) > 0 || s.KVPlacement != "gpu" {
-		return errSubsetForeign
+	switch {
+	case s.Draft != nil && s.Draft.Type != DraftNone:
+		return subsetForeignDraft
+	case s.MMProjPath != "":
+		return subsetForeignProjector
+	case len(s.CompanionPlacements) > 0:
+		return subsetForeignCompanion
+	case s.KVPlacement != "gpu":
+		return subsetForeignKV
 	}
 	shape := kvShapeForStrategy(s, opts.SWAFull)
 	slotMB := residentSlotKVMB(model, shape, kvTotalMB)
@@ -590,8 +629,9 @@ func cardLink(g detect.GPU) (gen, width int) {
 	return g.PCIGen, g.PCILanes
 }
 
-// rankCards orders the cards by preference: link bandwidth, then free memory in
-// whole GiB (a few MiB of jitter must not swap equal cards), then address.
+// rankCards orders the cards by preference: link bandwidth, then free memory,
+// then address. Free memory counts in whole GiB, so a few MiB of jitter swap
+// equal cards only across a GiB boundary.
 func rankCards(gpus []detect.GPU) []int {
 	order := make([]int, len(gpus))
 	for i := range order {
@@ -662,12 +702,10 @@ func onDevices(s *Strategy, values []int, n int) []int {
 	return out
 }
 
-// sameCardLayout reports whether a saved strategy has the layout this pass just
-// decided. Passes of the default planner decide none before they read a record.
-func sameCardLayout(saved, decided *Strategy, opts Options) bool {
-	if opts.subset == nil {
-		return len(saved.Devices) == 0
-	}
+// sameCardLayout reports whether a saved strategy has the layout this planner
+// just decided. The default planner never meets such a record: it is stored under
+// a key of its own (VerifiedScopeKeyFor).
+func sameCardLayout(saved, decided *Strategy) bool {
 	return slices.Equal(saved.Devices, decided.Devices) && saved.SplitMode == decided.SplitMode &&
 		splitCompactKey(saved.TensorSplit) == splitCompactKey(decided.TensorSplit) &&
 		saved.ContextSize == decided.ContextSize && saved.Parallel == decided.Parallel &&

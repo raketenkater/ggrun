@@ -168,35 +168,53 @@ func TestCardSubsetPlanProperties(t *testing.T) {
 }
 
 // The class gate: every other request gets exactly the default planner's plan.
+// An MoE model on AMD cards is told why.
 func TestCardSubsetLeavesOtherRequestsAlone(t *testing.T) {
-	moe := func() *ModelProfile { return subsetTestModel(48, 1200) }
-	for name, change := range map[string]func(*detect.Capabilities, *ModelProfile, *Options){
-		"dense": func(_ *detect.Capabilities, m *ModelProfile, _ *Options) {
+	for _, c := range []struct {
+		name, note string
+		change     func(*detect.Capabilities, *ModelProfile, *Options)
+	}{
+		{"dense", "", func(_ *detect.Capabilities, m *ModelProfile, _ *Options) {
 			m.IsMoE, m.ExpertBytes, m.ExpertLayerBytes, m.RoutedExpertLayerBytes = false, 0, nil, nil
 			m.SizeBytes, m.TotalSizeMB = m.NonExpertBytes, int(m.NonExpertBytes>>20)
-		},
-		"another vendor":  func(c *detect.Capabilities, _ *ModelProfile, _ *Options) { c.GPUs[2].Driver = "nvidia" },
-		"typed placement": func(_ *detect.Capabilities, _ *ModelProfile, o *Options) { o.CardSubset.UserPlaced = true },
-		"KV on the CPU":   func(_ *detect.Capabilities, _ *ModelProfile, o *Options) { o.KVPlacement = "cpu" },
-		"companion": func(_ *detect.Capabilities, _ *ModelProfile, o *Options) {
+		}},
+		{"another vendor", "", func(c *detect.Capabilities, _ *ModelProfile, _ *Options) { c.GPUs[2].Driver = "nvidia" }},
+		{"typed placement", "the command line places the layers", func(_ *detect.Capabilities, _ *ModelProfile, o *Options) { o.CardSubset.UserPlaced = true }},
+		{"KV on the CPU", "the KV cache is not on the cards", func(_ *detect.Capabilities, _ *ModelProfile, o *Options) { o.KVPlacement = "cpu" }},
+		{"companion", "a companion model", func(_ *detect.Capabilities, _ *ModelProfile, o *Options) {
 			o.Companions = []CompanionReservation{{Name: "reviewer", VRAMMB: 2000}}
-		},
-		"tensor split": func(_ *detect.Capabilities, _ *ModelProfile, o *Options) {
+		}},
+		{"an MTP head found in the model", "a draft model or MTP head (--spec off drops it)", func(_ *detect.Capabilities, m *ModelProfile, o *Options) {
+			m.NextNPredictLayers = 1
+			o.SpecMode, o.BackendHelp = "mtp", "--spec-type draft-mtp --spec-draft-model"
+		}},
+		{"unknown layer sizes", "known sizes", func(_ *detect.Capabilities, m *ModelProfile, _ *Options) { m.NonExpertLayerBytes = nil }},
+		{"context ceiling", "limited to 131072 tokens, below the 204800", func(_ *detect.Capabilities, _ *ModelProfile, o *Options) { o.AutoContextMax = 131072 }},
+		{"tensor split", "tensor split is not usable yet", func(_ *detect.Capabilities, _ *ModelProfile, o *Options) {
 			o.CardSubset.Mode, o.CardSubset.Cards = "tensor", 3
-		},
-		"does not fit": func(c *detect.Capabilities, _ *ModelProfile, _ *Options) { c.GPUs = c.GPUs[:2] },
+		}},
+		{"does not fit", "do not hold 204800 tokens", func(c *detect.Capabilities, _ *ModelProfile, _ *Options) { c.GPUs = c.GPUs[:2] }},
 	} {
-		t.Run(name, func(t *testing.T) {
-			caps, model, opts := subsetTestCaps(8, 8, 4, 16), moe(), subsetTestOptions(t)
-			change(caps, model, &opts)
+		t.Run(c.name, func(t *testing.T) {
+			caps, model, opts := subsetTestCaps(8, 8, 4, 16), subsetTestModel(48, 1200), subsetTestOptions(t)
+			c.change(caps, model, &opts)
 			got := mustCompute(t, caps, model, opts)
 			opts.CardSubset = nil
 			want := mustCompute(t, caps, model, opts)
+			note := got.LayoutNote
+			if (note == "") != (c.note == "") || !strings.Contains(note, c.note) || note != "" && !strings.Contains(note, "the default planner runs") {
+				t.Errorf("note %q, want %q", note, c.note)
+			}
 			got.LayoutNote = ""
 			if len(got.Devices) != 0 || !reflect.DeepEqual(got, want) {
 				t.Fatalf("got  %+v\nwant %+v", got, want)
 			}
 		})
+	}
+	opts := subsetTestOptions(t)
+	opts.MMProjPath = "mmproj.gguf" // decided before the file is read
+	if s, note := planCardSubset(subsetTestCaps(8, 8, 4, 16), subsetTestModel(48, 1200), opts); s != nil || !strings.Contains(note, "a vision projector") {
+		t.Fatalf("projector: plan %v, note %q", s, note)
 	}
 }
 
@@ -258,9 +276,16 @@ func TestCardSubsetAnswersRefusals(t *testing.T) {
 		if low := slices.Min(contexts[:len(contexts)-1]); low < cardSubsetContextFloor {
 			t.Fatalf("went below the floor: %v", contexts)
 		}
+		// One context step for the learnt shortage, one halfway, one at the floor.
+		if cards[3] != 3 || cards[4] == 3 || contexts[1] != 261120 || contexts[3] != cardSubsetContextFloor {
+			t.Fatalf("cards %v contexts %v", cards, contexts)
+		}
 	})
 	t.Run("nothing known about the shortage", func(t *testing.T) {
-		if cards, contexts := run(subsetTestOptions(t), -1, 0); cards[1] != 3 || cards[len(cards)-1] != 0 {
+		cards, contexts := run(subsetTestOptions(t), -1, 0)
+		steps := []int{262144, 233472, 219136, 204800}
+		want := append(append(append([]int{}, steps...), steps...), steps...)
+		if !slices.Equal(cards, []int{3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0}) || !slices.Equal(contexts[:12], want) {
 			t.Fatalf("cards %v contexts %v", cards, contexts)
 		}
 	})

@@ -2083,7 +2083,7 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 						restored = nil
 					}
 				}
-				if restored != nil && !sameCardLayout(restored, s, opts) {
+				if restored != nil && opts.subset != nil && !sameCardLayout(restored, s) {
 					fmt.Fprintln(os.Stderr, "[verified] saved config has another card layout than this plan; re-planning")
 					restored = nil
 				}
@@ -8740,11 +8740,6 @@ func computeBuffersFromVRAMDelta(
 	if model == nil || strategy == nil || model.NumLayers <= 0 || len(gpus) == 0 {
 		return nil
 	}
-	var cardWeightMB []int // whole blocks with their experts
-	if len(strategy.Devices) > 0 {
-		strategy, gpus = deviceView(strategy, gpus)
-		cardWeightMB, _ = residentDeviceWeightMB(model, kvShapeForStrategy(strategy, false), strategy.TensorSplit)
-	}
 	// Partial gate+up pins do not expose their byte size in the OT string. A
 	// guessed model subtraction would turn this fallback into poisoned compute
 	// data, so rely on fit/log probes for those placements.
@@ -8817,9 +8812,6 @@ func computeBuffersFromVRAMDelta(
 		}
 		if gi == outputDev {
 			modelMB += outputMB
-		}
-		if gi < len(cardWeightMB) {
-			modelMB = cardWeightMB[gi]
 		}
 		kvShareMB := kvLayerShareMB(model, kvShape, kvTotalMB, strategy.TensorSplit, owned, gi)
 		bufMB := usedMB - baselineMB - overheadMB - modelMB - kvShareMB
