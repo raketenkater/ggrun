@@ -6175,7 +6175,7 @@ func startupLogCUDAOOMDetailed(logData string) (device int, allocMB int, isCompu
 	return 0, 0, false, false
 }
 
-var backendBufferOOMPattern = regexp.MustCompile(`failed to allocate (?:CUDA|Vulkan)(\d+) buffer of size (\d+)`)
+var backendBufferOOMPattern = regexp.MustCompile(`failed to allocate (?:CUDA|ROCm|Vulkan)(\d+) buffer of size (\d+)`)
 
 const unknownRuntimeCUDAOOMReserveMinMB = 2048
 
@@ -6271,7 +6271,7 @@ func runtimeLogCUDAOOM(logData string, caps *detect.Capabilities, model *placeme
 		isOOM := false
 		for j := i - 1; j >= 0 && j >= i-3; j-- {
 			lower := strings.ToLower(lines[j])
-			if strings.Contains(lower, "cuda error: out of memory") {
+			if sizelessOOMLine(lower) {
 				isOOM = true
 				break
 			}
@@ -6287,6 +6287,13 @@ func runtimeLogCUDAOOM(logData string, caps *detect.Capabilities, model *placeme
 		return device, sizelessCUDAOOMReserveMB(caps, model, device, prior), true, suspect, true
 	}
 	return 0, 0, false, "", false
+}
+
+// sizelessOOMLine recognizes ggml's out-of-memory line without a size, in the
+// name of the CUDA backend or of its HIP build. The device number after it is
+// the backend's own ordinal, whatever the order of --device.
+func sizelessOOMLine(lower string) bool {
+	return strings.Contains(lower, "cuda error: out of memory") || strings.Contains(lower, "rocm error: out of memory")
 }
 
 // cublasCeilingFreeMB is how little VRAM a device may have left, sampled after
@@ -6440,7 +6447,7 @@ func warmupCUDAOOM(logData string) (int, bool) {
 		return 0, false
 	}
 	for i := start + 1; i < len(lines); i++ {
-		if !strings.Contains(strings.ToLower(lines[i]), "cuda error: out of memory") {
+		if !sizelessOOMLine(strings.ToLower(lines[i])) {
 			continue
 		}
 		for j := i + 1; j < len(lines) && j <= i+3; j++ {
