@@ -321,6 +321,12 @@ type servingCard struct {
 	Index   int    // physical index, as nvidia-smi counts
 	// BaselineMB is the card's memory use before the main backend started.
 	BaselineMB int
+	// TotalMB is what programs can use of the card, 0 when unknown.
+	TotalMB int
+	// HeldMB is what the backend held here while it served; Measured says it was
+	// read at all.
+	HeldMB   int
+	Measured bool
 	// MemoryFile says the card's memory is read from amdgpu's sysfs file.
 	MemoryFile bool
 }

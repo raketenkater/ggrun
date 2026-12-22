@@ -28,7 +28,7 @@
 - Temperature stop on every launch that selects AMD cards (Linux): each card stops at its own critical junction and memory temperature, or lower with `AMD_JUNCTION_STOP_C`, `AMD_JUNCTION_CRIT_MARGIN_C` and `AMD_MEM_STOP_C`; a card that cannot be read or is in use is refused; `AMD_POWER_CAP_W` and `AMD_FAN_SERVICE` add checks. After a stop ggrun exits with status 4. The `MIXED_` names of these keys still work.
 - Mixed-vendor mode: placement flags (`--mixed-tensor-split`, `--mixed-expert-layers`, `--mixed-split-mode layer`, `--mixed-placement dense-fast`) whose argv the fit tool still has to admit. Opt-in and not yet proven on a live load; a watchdog killed after ggrun has exited leaves the server unwatched.
 
-- A backend that dies or hangs while serving, also beside Claude Code, is restarted with the same command, at most 3 times an hour and only after its process and memory are gone; `SERVE_HANG_TIMEOUT` (seconds, default `auto`, 0 = off) sets the hang limit.
+- A backend that dies or hangs while serving, also beside Claude Code, is restarted with the same command, at most 3 times an hour and only after its process is gone and its cards have room for it; `SERVE_HANG_TIMEOUT` (seconds, default `auto`, 0 = off) sets the hang limit.
 - A GPU that drops off the PCI bus while serving stops the server and is named; ggrun then exits with status 4, as it does when the restarts are used up or a temperature watchdog stopped the server.
 
 ### Changed

@@ -25,8 +25,8 @@ ExecStart=%h/.local/bin/ggrun ${GGRUN_MODEL} $GGRUN_ARGS
 Restart=on-failure
 RestartSec=10
 # ggrun restarts a dead or hung backend itself, at most 3 times an hour. It exits
-# with 4 when that is used up, a GPU is gone from the bus, the old backend cannot
-# be ended, or a temperature watchdog stopped the server: a person should look
+# with 4 when that is used up, a GPU is gone from the bus or full, the old backend
+# cannot be ended, or a temperature watchdog stopped the server: a person should look
 # first, and a new ggrun would start with a fresh budget.
 RestartPreventExitStatus=4
 # A first launch of a large model can measure for a long time; stopping

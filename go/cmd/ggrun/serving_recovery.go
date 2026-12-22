@@ -24,10 +24,10 @@ const (
 	// host-memory image returns slowly.
 	servingReleaseWait = 5 * time.Minute
 	// exitNoRestart is ggrun's exit status when starting again would be wrong: a
-	// card is gone, an unkillable backend may still hold the cards, the launch's
-	// safety check refuses a start, or the restarts are used up (a new ggrun would
-	// begin with a fresh budget). A service manager can keep it down
-	// (RestartPreventExitStatus).
+	// card is gone or has no room for the same server, an unkillable backend may
+	// still hold the cards, the launch's safety check refuses a start, or the
+	// restarts are used up (a new ggrun would begin with a fresh budget). A service
+	// manager can keep it down (RestartPreventExitStatus).
 	exitNoRestart = 4
 )
 
@@ -93,6 +93,10 @@ func (e *backendAliveError) Error() string {
 	return fmt.Sprintf("the old backend process could not be ended (%s). It may still hold GPU memory, so ggrun does not start a second one; restarting the machine clears it", e.detail)
 }
 
+type cardFullError struct{ detail string }
+
+func (e *cardFullError) Error() string { return e.detail }
+
 type restartsUsedUpError struct{ cause string }
 
 func (e *restartsUsedUpError) Error() string {
@@ -128,7 +132,8 @@ func recoveryExitStatus(err error) int {
 	var alive *backendAliveError
 	var refused *server.StartRefused
 	var usedUp *restartsUsedUpError
-	if errors.As(err, &lost) || errors.As(err, &alive) || errors.As(err, &refused) || errors.As(err, &usedUp) {
+	var full *cardFullError
+	if errors.As(err, &lost) || errors.As(err, &alive) || errors.As(err, &refused) || errors.As(err, &usedUp) || errors.As(err, &full) {
 		return exitNoRestart
 	}
 	return 1
@@ -222,19 +227,31 @@ func servingCards(strategy *placement.Strategy, runtimeCaps *detect.Capabilities
 		}
 		index := physicalGPUIndex(g.Index, visibleToPhysical)
 		address, _ := detect.CanonicalPCIAddress(g.PCIBusID)
-		cards = append(cards, servingCard{Name: g.Name, Address: address, Index: index, BaselineMB: used[index]})
+		cards = append(cards, servingCard{Name: g.Name, Address: address, Index: index, BaselineMB: used[index],
+			TotalMB: g.VRAMTotalMB + g.VRAMHeldBackMB - g.VRAMReservedMB})
 		_, cards[len(cards)-1].MemoryFile = cardMemoryFileMB("/", address)
 	}
 	return cards
 }
 
-// servingCardUsedMB is the card's used memory now; ok is false when a card that
-// had amdgpu's memory file no longer has one.
+// servingCardUsedMB is the card's used memory now.
 func servingCardUsedMB(c servingCard) (int, bool) {
 	if c.MemoryFile {
 		return cardMemoryFileMB("/", c.Address)
 	}
-	return placement.QueryVRAMUsed(c.Index), true
+	return placement.ReadVRAMUsed(c.Index)
+}
+
+// measureHeld records what a backend that serves holds on each card. The use
+// before the launch is taken from the first launch, so after a re-plan the
+// growth of another program counts as held: that can only ask for too much.
+func measureHeld(cards []servingCard, usedMB func(servingCard) (int, bool)) []servingCard {
+	for i, c := range cards {
+		if used, ok := usedMB(c); ok {
+			cards[i].HeldMB, cards[i].Measured = max(0, used-c.BaselineMB), true
+		}
+	}
+	return cards
 }
 
 // gpuUsedMB is a card's used memory: amdgpu's own file by PCI address, because
@@ -307,7 +324,10 @@ type releaseWait struct {
 	// gone reports that the old process no longer exists.
 	gone func() bool
 	// hostReady reports that the host memory is back; nil means it is.
-	hostReady   func() bool
+	hostReady func() bool
+	// flatFor is how long a card's reading must have stopped falling before the
+	// free memory counts.
+	flatFor     time.Duration
 	poll, limit time.Duration
 	say         func(string)
 }
@@ -315,6 +335,7 @@ type releaseWait struct {
 func (w releaseWait) run(stop <-chan struct{}) error {
 	start := time.Now()
 	told := false
+	readings := map[int]*steadyFree{}
 	for {
 		if stopRequested(stop) {
 			return errServingStopped
@@ -323,6 +344,7 @@ func (w releaseWait) run(stop <-chan struct{}) error {
 			return &cardLostError{*card}
 		}
 		alive, holder := !w.gone(), ""
+		var held error // set while a card is what the restart waits for
 		switch {
 		case alive:
 			holder = "the old backend process is still ending"
@@ -330,14 +352,12 @@ func (w releaseWait) run(stop <-chan struct{}) error {
 			holder = "a card does not answer on the PCI bus"
 		default:
 			for _, c := range w.cards {
-				used, ok := w.usedMB(c)
-				if !ok {
-					holder = fmt.Sprintf("the memory use of %s cannot be read", c)
-					break
+				if readings[c.Index] == nil {
+					readings[c.Index] = &steadyFree{}
 				}
-				if used > c.BaselineMB+failedLaunchGPUReleaseToleranceMB {
-					holder = fmt.Sprintf("%s still holds %d MiB, %d MiB before the launch", c, used, c.BaselineMB)
-					break
+				// Every card is read every time, so their readings settle together.
+				if err := w.cardReady(c, readings[c.Index]); err != nil && held == nil {
+					held, holder = err, err.Error()
 				}
 			}
 			if holder == "" && w.hostReady != nil && !w.hostReady() {
@@ -352,6 +372,9 @@ func (w releaseWait) run(stop <-chan struct{}) error {
 			if alive {
 				return &backendAliveError{fmt.Sprintf("still there %s after it was killed", w.limit)}
 			}
+			if held != nil {
+				return &cardFullError{fmt.Sprintf("%v after %s, so ggrun does not load the model again", held, w.limit)}
+			}
 			return fmt.Errorf("the old backend's memory did not come back within %s (%s), so ggrun does not load the model again", w.limit, holder)
 		}
 		if !told && waited >= 10*w.poll {
@@ -365,21 +388,61 @@ func (w releaseWait) run(stop <-chan struct{}) error {
 	}
 }
 
+// cardReady is nil when the same server fits on c again: the card is back at its
+// use before the launch, or its reading is steady and leaves what the server held
+// there. Another program may have grown on the card meanwhile.
+func (w releaseWait) cardReady(c servingCard, reading *steadyFree) error {
+	used, ok := w.usedMB(c)
+	if !ok {
+		if !c.Measured && !c.MemoryFile {
+			return nil // this card's use could never be read on this machine
+		}
+		return fmt.Errorf("the memory use of %s cannot be read", c)
+	}
+	if used <= c.BaselineMB+failedLaunchGPUReleaseToleranceMB {
+		return nil
+	}
+	if !c.Measured || c.TotalMB <= 0 {
+		return fmt.Errorf("%s still holds %d MiB, %d MiB before the launch", c, used, c.BaselineMB)
+	}
+	free, need := c.TotalMB-used, c.HeldMB+failedLaunchGPUReleaseToleranceMB
+	steady := reading.flat(free, failedLaunchGPUReleaseToleranceMB, w.flatFor)
+	if free < need {
+		return fmt.Errorf("%s has %d MiB free and the same server needs %d MiB there; another program or memory that was not released holds the rest", c, free, need)
+	}
+	if !steady {
+		return fmt.Errorf("the memory of %s is still settling", c)
+	}
+	return nil
+}
+
+// steadyFree tells when a free-memory reading has stopped rising.
+type steadyFree struct {
+	best  int
+	since time.Time
+}
+
+// flat takes the next reading and reports whether none in the last flatFor rose
+// by more than margin above the best one before it.
+func (s *steadyFree) flat(free, margin int, flatFor time.Duration) bool {
+	if s.since.IsZero() || free > s.best+margin {
+		s.best, s.since = free, time.Now()
+		return false
+	}
+	return time.Since(s.since) >= flatFor
+}
+
 // hostMemoryBack reports whether host memory has returned. Other programs may
 // have taken some of it while the server ran, so once the reading stops rising
 // it is enough that the plan still fits into what is free now.
 func hostMemoryBack(baselineMB int, available func() int, fits func() bool, flatFor time.Duration) func() bool {
-	best, flatSince := 0, time.Time{}
+	reading := &steadyFree{}
 	return func() bool {
 		now := available()
 		if now <= 0 || now >= baselineMB-failedLaunchRAMReleaseToleranceMB {
 			return true
 		}
-		if flatSince.IsZero() || now > best+256 {
-			best, flatSince = now, time.Now()
-			return false
-		}
-		return time.Since(flatSince) >= flatFor && fits()
+		return reading.flat(now, 256, flatFor) && fits()
 	}
 }
 

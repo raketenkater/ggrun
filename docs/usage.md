@@ -372,10 +372,11 @@ ggrun watches the backend it serves, also while Claude Code runs. When the backe
 crashes, is killed, or hangs, ggrun starts it again with the same command: at once the
 first time, then after 30 seconds, then after 5 minutes, and at most 3 times within an
 hour. The request that was running fails and can be sent again. Before each restart the
-old process must be gone and the memory of its cards must be back where it was before
-the launch; ggrun waits up to 5 minutes for that and otherwise gives up. A GPU
-out-of-memory error while serving is planned again with more reserve instead, at most
-twice.
+old process must be gone and each of its cards must have room for the same server again,
+also when another program has taken memory there meanwhile. ggrun waits up to 5 minutes
+for that; otherwise it gives up and names the card, the memory it needs and what is free.
+A GPU out-of-memory error while serving is planned again with more reserve instead, at
+most twice.
 
 A hang means that a request is being processed and none of its token counters in the
 backend's `/slots` moves for 10 minutes, or longer with a very large batch size.
@@ -389,9 +390,10 @@ nobody speaks looks like a request without progress.
 ggrun does not restart the backend when you stop ggrun (Ctrl+C, `kill`, leaving Claude
 Code) or stop the backend yourself with SIGINT or SIGTERM. When a GPU has dropped off the
 PCI bus, ggrun names it, stops the server and exits with status 4 instead of loading the
-model on fewer cards. It uses the same status when the old backend cannot be killed,
-when a temperature watchdog stopped the server, and when the 3 restarts are used up. The
-example systemd unit does not start ggrun again after status 4.
+model on fewer cards. It uses the same status when a card has no room for the same
+server, when the old backend cannot be killed, when a temperature watchdog stopped the
+server, and when the 3 restarts are used up. The example systemd unit does not start
+ggrun again after status 4.
 
 ## Tuning
 

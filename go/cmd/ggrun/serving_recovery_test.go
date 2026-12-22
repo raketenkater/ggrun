@@ -107,7 +107,9 @@ func TestMonitorKeepsASlowRequestThatMoves(t *testing.T) {
 					}
 				}
 			}()
-			if f := monitorFor(fastMonitor(s.start(t)), newFakeBackend(), 700*time.Millisecond); f != (servingFault{}) {
+			m := fastMonitor(s.start(t))
+			m.hangAfter = 600 * time.Millisecond
+			if f := monitorFor(m, newFakeBackend(), 1500*time.Millisecond); f != (servingFault{}) {
 				t.Fatalf("a moving request was reported: %+v", f)
 			}
 		})
@@ -508,30 +510,145 @@ func busCard(t *testing.T, root, address string, usedMB int, present bool) {
 	}
 }
 
+// later runs f after d; the test does not end before f has.
+func later(t *testing.T, d time.Duration, f func()) {
+	done := make(chan struct{})
+	time.AfterFunc(d, func() { defer close(done); f() })
+	t.Cleanup(func() { <-done })
+}
+
 const (
 	cardA = "0000:01:00.0"
 	cardB = "0000:02:00.0"
 )
 
 func fakeRelease(root string) releaseWait {
-	cards := []servingCard{{Name: "A", Address: cardA, BaselineMB: 10}, {Name: "B", Address: cardB, BaselineMB: 10}}
+	cards := []servingCard{{Name: "A", Address: cardA, Index: 0, BaselineMB: 10, TotalMB: 32000, MemoryFile: true},
+		{Name: "B", Address: cardB, Index: 1, BaselineMB: 10, TotalMB: 32000, MemoryFile: true}}
 	return releaseWait{cards: cards, watch: newCardWatch(root, cards, 50*time.Millisecond),
 		usedMB: func(c servingCard) (int, bool) { return cardMemoryFileMB(root, c.Address) },
-		gone:   func() bool { return true }, poll: 5 * time.Millisecond, limit: 300 * time.Millisecond, say: func(string) {}}
+		gone:   func() bool { return true }, poll: 5 * time.Millisecond, limit: 300 * time.Millisecond, flatFor: 60 * time.Millisecond, say: func(string) {}}
 }
 
+// Without a reading from the time it served, only the use before the launch says
+// that the memory is back.
 func TestReleaseWaitsForEveryCard(t *testing.T) {
 	root := t.TempDir()
 	busCard(t, root, cardA, 12, true)
 	busCard(t, root, cardB, 30000, true)
 	w := fakeRelease(root)
 	err := w.run(make(chan struct{}))
-	if err == nil || !strings.Contains(err.Error(), cardB+" (B) still holds 30000 MiB, 10 MiB before the launch") || recoveryExitStatus(err) != 1 {
+	if err == nil || !strings.Contains(err.Error(), cardB+" (B) still holds 30000 MiB, 10 MiB before the launch") || recoveryExitStatus(err) != exitNoRestart {
 		t.Fatalf("held memory: %v", err)
 	}
-	time.AfterFunc(50*time.Millisecond, func() { busCard(t, root, cardB, 10+failedLaunchGPUReleaseToleranceMB, true) })
+	w.limit = 20 * time.Second
+	later(t, 50*time.Millisecond, func() { busCard(t, root, cardB, 10+failedLaunchGPUReleaseToleranceMB, true) })
 	if err := w.run(make(chan struct{})); err != nil {
 		t.Fatalf("memory came back: %v", err)
+	}
+}
+
+// servedRelease is fakeRelease after a server that held 20000 MiB on each card.
+func servedRelease(t *testing.T, root string) releaseWait {
+	busCard(t, root, cardA, 20010, true)
+	busCard(t, root, cardB, 20010, true)
+	w := fakeRelease(root)
+	measureHeld(w.cards, w.usedMB)
+	if c := w.cards[1]; !c.Measured || c.HeldMB != 20000 {
+		t.Fatalf("card = %+v", c)
+	}
+	busCard(t, root, cardA, 10, true)
+	return w
+}
+
+// Another program that grew on a card does not keep the server down while the
+// same server still fits.
+func TestReleaseAcceptsAnotherProgramWithRoomLeft(t *testing.T) {
+	root := t.TempDir()
+	w := servedRelease(t, root)
+	busCard(t, root, cardB, 10+200, true)
+	w.limit = 20 * time.Second
+	begin := time.Now()
+	if err := w.run(make(chan struct{})); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(begin) < w.flatFor {
+		t.Fatal("accepted before the reading was steady")
+	}
+}
+
+func TestReleaseNamesACardWithoutRoom(t *testing.T) {
+	root := t.TempDir()
+	w := servedRelease(t, root)
+	busCard(t, root, cardB, 15000, true)
+	err := w.run(make(chan struct{}))
+	if err == nil || recoveryExitStatus(err) != exitNoRestart {
+		t.Fatalf("err = %v", err)
+	}
+	for _, want := range []string{cardB, "17000 MiB free", "needs 20064 MiB", "another program or memory that was not released"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%q does not say %q", err, want)
+		}
+	}
+	// The limit is exact: what it held plus the tolerance.
+	limit := w.limit
+	w.limit = 20 * time.Second
+	busCard(t, root, cardB, 32000-20064, true)
+	if err := w.run(make(chan struct{})); err != nil {
+		t.Fatalf("exactly enough: %v", err)
+	}
+	w.limit = limit
+	busCard(t, root, cardB, 32000-20063, true)
+	if err := w.run(make(chan struct{})); err == nil {
+		t.Fatal("1 MiB too little was accepted")
+	}
+}
+
+// Memory that is still coming back is waited for although enough is free.
+func TestReleaseWaitsWhileACardIsStillReleasing(t *testing.T) {
+	root := t.TempDir()
+	w := servedRelease(t, root)
+	busCard(t, root, cardB, 11000, true)
+	w.limit = 20 * time.Second
+	begin, used := time.Now(), 11000
+	var fallingUntil time.Time
+	read := w.usedMB
+	w.usedMB = func(c servingCard) (int, bool) {
+		if c.Address != cardB {
+			return read(c)
+		}
+		if used > 1000 {
+			used -= 100 // every poll finds less in use
+			fallingUntil = time.Now()
+		}
+		return used, true
+	}
+	if err := w.run(make(chan struct{})); err != nil {
+		t.Fatal(err)
+	}
+	if used != 1000 || time.Since(fallingUntil) < w.flatFor {
+		t.Fatalf("went on after %s at %d MiB", time.Since(begin), used)
+	}
+}
+
+// NVIDIA cards take the same rule through their own reading; a reading that
+// fails is not an empty card, unless this machine never gave one.
+func TestReleaseReadsACardWithoutMemoryFile(t *testing.T) {
+	used, ok := 20010, true
+	w := releaseWait{cards: []servingCard{{Name: "N", BaselineMB: 10, TotalMB: 24000}}, usedMB: func(servingCard) (int, bool) { return used, ok },
+		gone: func() bool { return true }, poll: 5 * time.Millisecond, limit: 20 * time.Second, flatFor: 30 * time.Millisecond, say: func(string) {}}
+	measureHeld(w.cards, w.usedMB)
+	used = 210
+	if err := w.run(make(chan struct{})); err != nil {
+		t.Fatalf("room left: %v", err)
+	}
+	used, ok, w.limit = 0, false, 200*time.Millisecond
+	if err := w.run(make(chan struct{})); err == nil || !strings.Contains(err.Error(), "cannot be read") {
+		t.Fatalf("a failed reading passed: %v", err)
+	}
+	w.cards[0].Measured = false
+	if err := w.run(make(chan struct{})); err != nil {
+		t.Fatalf("a card without any reading blocks the restart: %v", err)
 	}
 }
 
@@ -627,8 +744,9 @@ func TestCardThatComesBackIsNotLost(t *testing.T) {
 	busCard(t, root, cardA, 10, true)
 	busCard(t, root, cardB, 10, true)
 	w := fakeRelease(root)
+	w.watch.lostAfter, w.limit = 10*time.Second, 20*time.Second
 	busCard(t, root, cardB, 10, false)
-	time.AfterFunc(20*time.Millisecond, func() { busCard(t, root, cardB, 10, true) })
+	later(t, 20*time.Millisecond, func() { busCard(t, root, cardB, 10, true) })
 	if err := w.run(make(chan struct{})); err != nil {
 		t.Fatal(err)
 	}
@@ -645,11 +763,11 @@ func TestCardWatchIgnoresCardsItNeverSaw(t *testing.T) {
 }
 
 func TestServingCardsAreTheCardsOfThePlan(t *testing.T) {
-	caps := &detect.Capabilities{GPUs: []detect.GPU{{Index: 0, Name: "A", PCIBusID: "00000000:01:00.0"}, {Index: 1, Name: "B", PCIBusID: "00000000:02:00.0"}}}
+	caps := &detect.Capabilities{GPUs: []detect.GPU{{Index: 0, Name: "A", PCIBusID: "00000000:01:00.0", VRAMTotalMB: 23000, VRAMHeldBackMB: 1000, VRAMReservedMB: 400}, {Index: 1, Name: "B", PCIBusID: "00000000:02:00.0"}}}
 	baseline := &detect.Capabilities{GPUs: []detect.GPU{{Index: 3, VRAMUsedMB: 300}, {Index: 5, VRAMUsedMB: 500}}}
 	physical := map[int]int{0: 3, 1: 5}
 	got := servingCards(&placement.Strategy{Type: placement.MoEOffload}, caps, physical, baseline)
-	if len(got) != 2 || got[0].Address != cardA || got[1].Index != 5 || got[1].BaselineMB != 500 {
+	if len(got) != 2 || got[0].Address != cardA || got[1].Index != 5 || got[1].BaselineMB != 500 || got[0].TotalMB != 23600 {
 		t.Fatalf("cards = %+v", got)
 	}
 	if got := servingCards(&placement.Strategy{TensorSplit: []float64{0, 1}}, caps, physical, baseline); len(got) != 1 || got[0].Address != cardB {

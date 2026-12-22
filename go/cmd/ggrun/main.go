@@ -7892,7 +7892,7 @@ func cmdLaunch(args []string) {
 		os.Exit(1)
 	}
 	say := func(line string) { fmt.Fprintf(os.Stderr, "[launch] %s\n", line) }
-	cards := servingCards(strategy, runtimeCaps, visibleToPhysical, resourceBaseline)
+	cards := measureHeld(servingCards(strategy, runtimeCaps, visibleToPhysical, resourceBaseline), servingCardUsedMB)
 	monitor := newServingMonitor(cfg, backendBaseURL(req), serverArgs, newCardWatch("/", cards, cardLostAfter), say)
 	family := familyOf(p)
 	progressLog := &swapLog{}
@@ -7928,14 +7928,14 @@ func cmdLaunch(args []string) {
 		}
 
 		// release waits until the process of the backend that just ended is gone
-		// and, with memory set, its memory on the cards and on the host is back.
+		// and, with memory set, the cards and the host have room for it again.
 		release := func(stop <-chan struct{}, memory bool) error {
 			old, stopped := p, make(chan struct{})
 			go func() {
 				defer close(stopped)
 				_ = old.Stop()
 			}()
-			wait := releaseWait{watch: monitor.cards, usedMB: servingCardUsedMB, poll: time.Second, limit: servingReleaseWait, say: say,
+			wait := releaseWait{watch: monitor.cards, usedMB: servingCardUsedMB, poll: time.Second, limit: servingReleaseWait, flatFor: defaultHostMemorySettle.flatFor, say: say,
 				gone: func() bool { return stopRequested(stopped) && !old.IsRunning() && family.gone() }}
 			if memory {
 				wait.cards = cards
@@ -7966,7 +7966,6 @@ func cmdLaunch(args []string) {
 		// adopt makes a ready backend the serving one.
 		adopt := func(newP *server.Process, newStrategy *placement.Strategy, newArgs []string) (status int, serving bool) {
 			p, strategy, serverArgs = newP, newStrategy, newArgs
-			cards = servingCards(strategy, runtimeCaps, visibleToPhysical, resourceBaseline)
 			monitor.cards = newCardWatch("/", cards, cardLostAfter)
 			monitor.retime(cfg, serverArgs)
 			family = familyOf(p)
@@ -8094,6 +8093,7 @@ func cmdLaunch(args []string) {
 					}
 				}
 				resizeScopeToMeasuredFootprint(req, runtimeCaps, newStrategy, newP)
+				cards = measureHeld(servingCards(newStrategy, runtimeCaps, visibleToPhysical, resourceBaseline), servingCardUsedMB)
 				return adopt(newP, newStrategy, newArgs)
 			}
 
