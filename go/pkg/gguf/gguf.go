@@ -95,6 +95,9 @@ type Info struct {
 	SparseLookupLayerBytes []int64 `json:"sparse_lookup_layer_bytes,omitempty"`
 	SparseLookupKind       string  `json:"sparse_lookup_kind,omitempty"`
 	SparseLookupLayerIDs   []int   `json:"sparse_lookup_layer_ids,omitempty"`
+	// SparseLookupEmbedFallback marks a global table that is planned as a
+	// host-held input embedding on a backend without a reviewed lazy loader.
+	SparseLookupEmbedFallback int `json:"sparse_lookup_embedding_fallback,omitempty"`
 	// SparseLookupRanges are the tables' absolute byte ranges per shard file,
 	// present only when the shard's tensor offsets were usable.
 	SparseLookupRanges []SparseLookupRange `json:"sparse_lookup_ranges,omitempty"`
@@ -307,9 +310,20 @@ type SparseLookupRange struct {
 }
 
 // sparseLookupArchitectures mirrors SPARSE_LOOKUP_ADAPTERS in parse_gguf.py:
-// the architectures whose sparse lookup tables the parser classifies, and the
-// kind it reports. A tier for any other architecture is a parser mismatch.
-var sparseLookupArchitectures = map[string]string{"deepseek41": "engram"}
+// the architectures whose sparse lookup tables the parser classifies, the kind
+// it reports and the oldest tensor accounting schema that prices them safely.
+// A tier for any other architecture is a parser mismatch.
+var sparseLookupArchitectures = map[string]struct {
+	kind      string
+	minSchema int
+}{
+	// ~195 GiB of Engram tables; a schema-2 helper folds them into the
+	// per-layer backbone.
+	"deepseek41": {"engram", 3},
+	// A helper without this adapter reports the n-gram table as a host-held
+	// embedding, which is safe since schema 2.
+	"qwen4exp": {"ngram", 2},
+}
 
 func validateParserOutput(script, modelPath string, info *Info) error {
 	if info == nil {
@@ -326,14 +340,11 @@ func validateParserOutput(script, modelPath string, info *Info) error {
 				script, filepath.Base(modelPath))
 		}
 	}
-	// Sparse lookup tables can be hundreds of GiB (DeepSeek-V4.1 Engram:
-	// ~195 GiB). A schema-2 helper folds them into the per-layer backbone, so
-	// an adapter architecture needs schema 3.
-	adapterKind, adapted := sparseLookupArchitectures[strings.ToLower(info.Architecture)]
-	if adapted && info.TensorAccountingSchema < 3 {
+	adapter, adapted := sparseLookupArchitectures[strings.ToLower(info.Architecture)]
+	if adapted && info.TensorAccountingSchema < adapter.minSchema {
 		return fmt.Errorf(
-			"parse_gguf.py at %s lacks tensor accounting schema 3 (sparse lookup tables) for %s; reinstall ggrun or set LLM_SCRIPT_DIR to the repo tools/gguf directory",
-			script, filepath.Base(modelPath))
+			"parse_gguf.py at %s lacks tensor accounting schema %d (sparse lookup tables) for %s; reinstall ggrun or set LLM_SCRIPT_DIR to the repo tools/gguf directory",
+			script, adapter.minSchema, filepath.Base(modelPath))
 	}
 	var layerSum, rangeSum int64
 	for _, b := range info.SparseLookupLayerBytes {
@@ -347,28 +358,21 @@ func validateParserOutput(script, modelPath string, info *Info) error {
 		rangeSum += r.Bytes
 	}
 	if info.SparseLookupBytes < 0 || info.SparseLookupBytes > info.NonExpertBytes ||
-		(info.SparseLookupBytes > 0 && (!adapted || info.SparseLookupKind != adapterKind)) ||
-		(len(info.SparseLookupLayerBytes) > 0 && layerSum != info.SparseLookupBytes) ||
+		(info.SparseLookupBytes > 0 && (!adapted || info.SparseLookupKind != adapter.kind)) ||
+		(len(info.SparseLookupLayerBytes) > 0 && (layerSum != info.SparseLookupBytes || info.SparseLookupEmbedFallback != 0)) ||
 		(len(info.SparseLookupRanges) > 0 && rangeSum != info.SparseLookupBytes) {
 		return fmt.Errorf(
 			"parse_gguf.py at %s reported an inconsistent sparse lookup tier for %s (%d of %d non-expert bytes, %d by layer, kind %q, architecture %q)",
 			script, filepath.Base(modelPath), info.SparseLookupBytes, info.NonExpertBytes, layerSum, info.SparseLookupKind, info.Architecture)
 	}
-	// qwen4exp may legitimately omit the optional n-gram PLE table. Require a
-	// parser contract new enough to report tensor presence separately, then
-	// reject only an internally inconsistent result. This still catches the
-	// dangerous stale-helper case without rejecting valid no-PLE fixtures.
-	if strings.EqualFold(info.Architecture, "qwen4exp") {
-		if info.TensorAccountingSchema < 2 {
-			return fmt.Errorf(
-				"parse_gguf.py at %s lacks tensor accounting schema 2 for %s; reinstall ggrun or set LLM_SCRIPT_DIR to the repo tools/gguf directory",
-				script, filepath.Base(modelPath))
-		}
-		if info.HasPerLayerTokenEmbd != 0 && info.PerLayerTokenEmbdBytes <= 0 {
-			return fmt.Errorf(
-				"parse_gguf.py at %s reports per_layer_token_embd in %s but did not account its host-resident bytes",
-				script, filepath.Base(modelPath))
-		}
+	// qwen4exp may legitimately omit the optional n-gram PLE table. The schema
+	// check above requires a parser that reports tensor presence separately;
+	// reject here only an internally inconsistent result. This still catches
+	// the dangerous stale-helper case without rejecting valid no-PLE fixtures.
+	if strings.EqualFold(info.Architecture, "qwen4exp") && info.HasPerLayerTokenEmbd != 0 && info.PerLayerTokenEmbdBytes <= 0 {
+		return fmt.Errorf(
+			"parse_gguf.py at %s reports per_layer_token_embd in %s but did not account its host-resident bytes",
+			script, filepath.Base(modelPath))
 	}
 	return nil
 }

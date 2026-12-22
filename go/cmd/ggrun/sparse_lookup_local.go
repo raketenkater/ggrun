@@ -51,7 +51,10 @@ type localSparseLookupLoader struct {
 	Platforms []string                     `json:"platforms"`
 	Flag      string                       `json:"flag"`
 	Oracle    sparseLookupOracleAccounting `json:"oracle"`
-	Review    string                       `json:"review"`
+	// Prefer "paged" keeps the tables on storage even where they would fit in
+	// host RAM; absent, a resident tier is tried first.
+	Prefer placement.SparseLookupPolicy `json:"prefer,omitempty"`
+	Review string                       `json:"review"`
 }
 
 func localSparseLookupLoadersPath() string {
@@ -122,6 +125,9 @@ func parseLocalSparseLookupLoaders(path string, data []byte) ([]localSparseLooku
 			}
 		default:
 			return nil, fail("%s: unknown oracle accounting %q", at, c.Oracle)
+		}
+		if c.Prefer != "" && c.Prefer != placement.SparseLookupPaged {
+			return nil, fail("%s: prefer %q is not %q", at, c.Prefer, placement.SparseLookupPaged)
 		}
 		if strings.TrimSpace(c.Review) == "" {
 			return nil, fail("%s: review is empty", at)
@@ -303,7 +309,7 @@ func matchLocalSparseLookupLoaders(path string, entries []localSparseLookupLoade
 		}
 		out = append(out, sparseLookupLoaderContract{
 			ID: e.ID, Kinds: e.Kinds, Platforms: e.Platforms, Flag: e.Flag,
-			Oracle: oracle, Review: e.Review, Local: path,
+			Oracle: oracle, Prefer: e.Prefer, Review: e.Review, Local: path,
 		})
 	}
 	return out
@@ -359,29 +365,41 @@ func localSparseLookupLoadersFor(be *backendInfo) ([]sparseLookupLoaderContract,
 
 // checkLocalSparseLookupLoaders runs at launch before placement: a malformed
 // contract file refuses every launch, and a local contract that covers this
-// model's lookup tables on this backend is named once.
+// model's lookup tables on this backend is named once. So is a contract for
+// these tables that is not in use, since the plan is then a different one.
 func checkLocalSparseLookupLoaders(be *backendInfo, model *placement.ModelProfile) error {
-	if _, _, err := loadLocalSparseLookupLoaders(); err != nil {
+	path, entries, err := loadLocalSparseLookupLoaders()
+	if err != nil {
 		return err
 	}
 	if be == nil || model == nil || model.SparseLookupBytes <= 0 {
 		return nil
 	}
-	if placement.NormalizeSparseLookupCapability(string(be.SparseLookupCapability)) == placement.SparseLookupAnonymous {
+	capability, evidence, _ := sparseLookupCapabilityFor(be, model)
+	if capability != placement.SparseLookupFileBacked {
+		for _, e := range entries {
+			if containsFold(e.Kinds, model.SparseLookupKind) && containsFold(e.Platforms, runtime.GOOS) {
+				printLocalSparseLookupOnce(path+"\x00"+model.SparseLookupKind+"\x00"+be.Path, fmt.Sprintf(
+					"[sparse] warning: %s has a loader contract for %s tables, but it is not in use for %s; the %d MiB of tables are planned without it (%s)",
+					path, model.SparseLookupKind, be.Path, model.SparseLookupBytes>>20, evidence))
+				break
+			}
+		}
 		return nil
 	}
-	c, _ := sparseLookupLoaderFor(be, model.SparseLookupKind, runtime.GOOS)
-	if c == nil || c.Local == "" {
-		return nil
+	if c, _ := sparseLookupLoaderFor(be, model.SparseLookupKind, runtime.GOOS); c != nil && c.Local != "" {
+		printLocalSparseLookupOnce(c.Local+"\x00"+c.ID+"\x00"+be.Path, fmt.Sprintf(
+			"[sparse] local reviewed loader contract %s from %s covers %s (lookup accounting %s)", c.ID, c.Local, be.Path, c.Oracle))
 	}
-	key := c.Local + "\x00" + c.ID + "\x00" + be.Path
+	return nil
+}
+
+func printLocalSparseLookupOnce(key, line string) {
 	localSparseLookupMu.Lock()
 	printed := localSparseLookupPrinted[key]
 	localSparseLookupPrinted[key] = true
 	localSparseLookupMu.Unlock()
 	if !printed {
-		fmt.Fprintf(os.Stderr, "[sparse] local reviewed loader contract %s from %s covers %s (lookup accounting %s)\n",
-			c.ID, c.Local, be.Path, c.Oracle)
+		fmt.Fprintln(os.Stderr, line)
 	}
-	return nil
 }

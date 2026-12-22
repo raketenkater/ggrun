@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,6 +45,7 @@ type amdPlanCase struct {
 	cards int  // AMD cards selected; 0 is the NVIDIA inventory case
 	lazy  bool // the backend has a reviewed lazy lookup-table loader
 	args  []string
+	local bool // a local loader contract covers the backend and prefers paged tables
 }
 
 type amdPlanRecord struct {
@@ -63,6 +67,12 @@ func amdPlanCases() []amdPlanCase {
 	add("amd1/moe-ngram", amdPlanMoENgram, 1, false)
 	add("amd2/moe-ngram", amdPlanMoENgram, 2, false)
 	add("amd3/moe-ngram", amdPlanMoENgram, 3, false)
+	for _, cards := range []int{3, 6} {
+		name := fmt.Sprintf("amd%d/moe-ngram/local-contract", cards)
+		cases = append(cases,
+			amdPlanCase{name: name + "/auto", model: amdPlanMoENgram, cards: cards, local: true},
+			amdPlanCase{name: name + "/ctx-204800", model: amdPlanMoENgram, cards: cards, local: true, args: []string{"--ctx-size", "204800"}})
+	}
 	// A long hand-typed argv: the pass-through flags and the plan must not move.
 	cases = append(cases, amdPlanCase{name: "nvidia24/dense-30b/typed-argv", model: amdPlanDense30B, args: strings.Fields(
 		"--gpus 0 --spec off --no-swa-full -ctx 262144 --kv-quality q8_0 --calibrate off --spec-type draft-dflash " +
@@ -109,6 +119,10 @@ func amdPlanDense30B() *placement.ModelProfile {
 	return m
 }
 
+// amdPlanNgramTableBytes is the model's one n-gram table. The parser reports
+// it as a lookup tier; without a loader contract it plans as embedding weights.
+const amdPlanNgramTableBytes = 54400261120
+
 func amdPlanMoENgram() *placement.ModelProfile {
 	return &placement.ModelProfile{
 		Path: "synthetic/moe-ngram.gguf", Basename: "moe-ngram",
@@ -128,8 +142,8 @@ func amdPlanMoENgram() *placement.ModelProfile {
 		TokenizerModel: "gpt2",
 		TokenizerPre:   "qwen35",
 		ExpertBytes:    60598737920,
-		NonExpertBytes: 58662720000,
-		TokenEmbdBytes: 54737976320,
+		NonExpertBytes: 58662720000 - amdPlanNgramTableBytes,
+		TokenEmbdBytes: 54737976320 - amdPlanNgramTableBytes,
 		OutputBytes:    521472000,
 		ShexpBytes:     213867520,
 		ExpertAuxBytes: 251658240,
@@ -172,6 +186,10 @@ func amdPlanMoENgram() *placement.ModelProfile {
 		SSMInnerSize:              6144,
 		SSMTimeStepRank:           48,
 		RecurrentState:            1,
+		SparseLookupBytes:         amdPlanNgramTableBytes,
+		SparseLookupKind:          "ngram",
+		SparseLookupEmbedFallback: true,
+		SparseLookupRanges:        []placement.SparseLookupRange{{Shard: "moe-ngram-00004-of-00004.gguf", Offset: 192, Bytes: amdPlanNgramTableBytes}},
 	}
 }
 
@@ -315,6 +333,41 @@ func amdPlanHost(t *testing.T, in *planInputs, selected int, root string) {
 	}
 }
 
+// amdPlanLocalContract gives be a build on disk and a local contract that
+// matches it. The paths are relative, so the plan names no temporary folder.
+func amdPlanLocalContract(t *testing.T, be *backendInfo) {
+	t.Helper()
+	be.Path = filepath.Join("engine", "llama-server")
+	t.Setenv("LLM_CONFIG", filepath.Join("config", "config"))
+	sums := map[string]string{}
+	for _, name := range []string{"llama-server", "llama-fit-params"} {
+		sum := sha256.Sum256([]byte(name))
+		sums[name] = hex.EncodeToString(sum[:])
+		amdPlanWrite(t, filepath.Join("engine", name), name, 0o755)
+	}
+	amdPlanWrite(t, filepath.Join("config", localSparseLookupLoadersFile), localContractsJSON(t, map[string]any{
+		"id":        "golden-lazy/v1",
+		"server":    map[string]string{"llama-server": sums["llama-server"]},
+		"fit":       map[string]string{"llama-fit-params": sums["llama-fit-params"]},
+		"kinds":     []string{"ngram"},
+		"platforms": []string{"linux"},
+		"flag":      placement.SparseLookupLazyFlag,
+		"oracle":    string(sparseLookupOracleInclusiveV1),
+		"prefer":    "paged",
+		"review":    "synthetic",
+	}), 0o644)
+}
+
+func amdPlanWrite(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // amdPlanDryRun plans one case the way cmdDryRun does.
 func amdPlanDryRun(t *testing.T, c amdPlanCase) amdPlanRecord {
 	t.Helper()
@@ -357,6 +410,9 @@ func amdPlanDryRun(t *testing.T, c amdPlanCase) amdPlanRecord {
 	if c.lazy {
 		be.Version = amdPlanLazyVersion
 	}
+	if c.local {
+		amdPlanLocalContract(t, be)
+	}
 	in := goldenPlanInputs(t, c.name, model, be, nil)
 	in.Inventory = planLaunchSilentInventory
 	if c.cards > 0 {
@@ -375,6 +431,9 @@ func amdPlanDryRun(t *testing.T, c amdPlanCase) amdPlanRecord {
 		record.Outcome = "plan"
 		record.Plan = goldenPlanJSONOf(plan)
 		record.EnvUnset = plan.EnvUnset
+		if got := plan.Strategy.SparseLookupPolicy; c.local && got != placement.SparseLookupPaged {
+			t.Errorf("%s: lookup policy %q, want paged", c.name, got)
+		}
 	}
 	return record
 }

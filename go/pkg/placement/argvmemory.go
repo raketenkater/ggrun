@@ -57,6 +57,9 @@ func ArgvMemoryLayout(model *ModelProfile, s *Strategy, argv []string, numDevice
 	if mode := strings.ToLower(argvValue(argv, "--split-mode", "-sm")); mode != "" && mode != "layer" {
 		return ArgvMemory{}, fmt.Errorf("split mode %s does not place whole layers", mode)
 	}
+	if s.SparseLookupPolicy == "" {
+		model, _ = strategyAccounting(model, s, Options{})
+	}
 	split := parseTensorSplit(argvValue(argv, "--tensor-split", "-ts"))
 	if len(split) == 0 {
 		return ArgvMemory{}, fmt.Errorf("the argv has no --tensor-split")

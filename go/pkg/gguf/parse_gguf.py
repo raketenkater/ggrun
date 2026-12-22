@@ -94,9 +94,15 @@ _LAYER_ARRAYS = {
 #   Other DeepSeek-V4.1 loaders keep all Engram tables in one input tensor,
 #   per_layer_token_embd, created when the ple.layers list is present (the
 #   global form: no per-layer split, held on the host like the token embedding).
+#   qwen4exp: llama.cpp src/models/qwen4exp.cpp reads ple.layers and creates the
+#   n-gram table in the global form only. embedding_fallback: on a backend
+#   without a reviewed lazy loader the table is planned as the host-held input
+#   embedding it is, and the backend keeps its own lazy-read default.
 SPARSE_LOOKUP_ADAPTERS = {
     'deepseek41': {'kind': 'engram', 'layer_key': 'engram.layer_ids', 'tensor': 'blk.{layer}.engram_embd.weight',
                    'global_key': 'ple.layers', 'global_tensor': 'per_layer_token_embd.weight'},
+    'qwen4exp': {'kind': 'ngram', 'global_key': 'ple.layers', 'global_tensor': 'per_layer_token_embd.weight',
+                 'embedding_fallback': True},
 }
 
 # Metadata of an embedded draft/MTP block (DeepSeek-V4.1 "dspark") repeats
@@ -340,7 +346,7 @@ def _sparse_lookup_layers(r):
     Only an adapter for the model's own architecture, with its layer list under
     that architecture's prefix, proves this (SPARSE_LOOKUP_ADAPTERS)."""
     adapter = SPARSE_LOOKUP_ADAPTERS.get(r.get('arch'))
-    if not adapter:
+    if not adapter or not adapter.get('layer_key'):
         return None, frozenset()
     ids = r.get('_lookup_layer_ids', {}).get(f"{r.get('arch')}.{adapter['layer_key']}")
     if not ids:
@@ -408,6 +414,8 @@ def _account_tensors(r, tensors, header_end, file_size, align, shard=None):
             r['non_expert_bytes'] = r.get('non_expert_bytes', 0) + nbytes
             r['sparse_lookup_bytes'] = r.get('sparse_lookup_bytes', 0) + nbytes
             r['sparse_lookup_kind'] = global_adapter['kind']
+            if global_adapter.get('embedding_fallback'):
+                r['sparse_lookup_embedding_fallback'] = 1
             if shard and header_end > 0:
                 r.setdefault('sparse_lookup_ranges', []).append(
                     {'shard': os.path.basename(shard), 'offset': data_start + toff, 'bytes': nbytes})
@@ -455,8 +463,9 @@ def _account_tensors(r, tensors, header_end, file_size, align, shard=None):
             else:
                 add_layer_bytes('_non_expert_layer_bytes', layer, nbytes)
             if tname == 'token_embd.weight' or tname == 'per_layer_token_embd.weight':
-                # Input embeddings and qwen4exp's per-layer/n-gram PLE table stay
-                # in host memory (llama.cpp never tensor-splits them onto CUDA).
+                # Input embeddings and a per-layer/n-gram PLE table no adapter
+                # above claimed stay in host memory (llama.cpp never
+                # tensor-splits them onto CUDA).
                 # Charging per_layer_token_embd (~27 GiB at Q3) as GPU backbone
                 # makes every card look over-full and the model "not fit".
                 r['token_embd_bytes'] = r.get('token_embd_bytes', 0) + nbytes

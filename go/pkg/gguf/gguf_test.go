@@ -356,6 +356,28 @@ func TestValidateParserOutputAcceptsQwen4ExpWithoutPLE(t *testing.T) {
 	}
 }
 
+// The n-gram table is a lookup tier of its own kind. An older helper reports it
+// as a host-held embedding, which stays accepted.
+func TestValidateParserOutputQwen4ExpLookupTable(t *testing.T) {
+	tier := Info{Architecture: "qwen4exp", TensorAccountingSchema: 3, NonExpertBytes: 10,
+		SparseLookupBytes: 8, SparseLookupKind: "ngram", SparseLookupEmbedFallback: 1}
+	older := Info{Architecture: "qwen4exp", TensorAccountingSchema: 2, NonExpertBytes: 10,
+		TokenEmbdBytes: 9, HasPerLayerTokenEmbd: 1, PerLayerTokenEmbdBytes: 8}
+	for _, ok := range []Info{tier, older} {
+		if err := validateParserOutput("/x/parse_gguf.py", "/models/ple.gguf", &ok); err != nil {
+			t.Errorf("rejected %+v: %v", ok, err)
+		}
+	}
+	otherKind, perLayer := tier, tier
+	otherKind.SparseLookupKind = "engram"
+	perLayer.SparseLookupLayerBytes = []int64{0, 8} // the fallback is for a global table only
+	for _, bad := range []Info{otherKind, perLayer} {
+		if err := validateParserOutput("/x/parse_gguf.py", "/models/ple.gguf", &bad); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+}
+
 func TestValidateParserOutputRejectsPresentButUnaccountedPLE(t *testing.T) {
 	info := &Info{
 		TensorAccountingSchema: 2,

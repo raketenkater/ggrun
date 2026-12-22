@@ -3268,6 +3268,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 	// Sparse lookup tables: the verified loader contract (never a help line),
 	// the advertised lazy flag, and the user's explicit lazy choice.
 	opts.SparseLookupCapability, opts.SparseLookupEvidence, opts.SparseLookupFlag = sparseLookupCapabilityFor(be, model)
+	opts.SparseLookupPrefer = sparseLookupPreferenceFor(be, model)
 	opts.SparseLookupLazy = req.SparseLookupLazy
 	// Where host-resident experts execute follows the backend's effective
 	// op-offload switch and threshold, which the child process inherits.
@@ -9773,6 +9774,7 @@ func computeServerArgs(modelPath string, port int) ([]string, error) {
 		SpecMode:                cfg.Spec,
 	}
 	opts.SparseLookupCapability, opts.SparseLookupEvidence, opts.SparseLookupFlag = sparseLookupCapabilityFor(be, model)
+	opts.SparseLookupPrefer = sparseLookupPreferenceFor(be, model)
 	strategy, err := placement.Compute(caps, model, opts)
 	if err != nil {
 		return nil, fmt.Errorf("compute placement: %w", err)
@@ -10289,6 +10291,7 @@ func infoToProfile(info *gguf.Info, path string) *placement.ModelProfile {
 		SparseLookupBytes:         info.SparseLookupBytes,
 		SparseLookupKind:          info.SparseLookupKind,
 		SparseLookupLayerBytes:    info.SparseLookupLayerBytes,
+		SparseLookupEmbedFallback: info.SparseLookupEmbedFallback != 0,
 		SparseLookupRanges:        sparseLookupRangesFromInfo(info.SparseLookupRanges),
 		TokenEmbdBytes:            info.TokenEmbdBytes,
 		OutputBytes:               info.OutputBytes,

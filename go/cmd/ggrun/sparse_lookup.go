@@ -56,6 +56,7 @@ type sparseLookupLoaderContract struct {
 	Platforms []string // runtime.GOOS values the review covered
 	Flag      string
 	Oracle    sparseLookupOracleAccounting
+	Prefer    placement.SparseLookupPolicy // policy to try first; empty for the default order
 	Review    string
 	Synthetic bool // test fixture only; never a support claim
 }
@@ -175,6 +176,19 @@ func sparseLookupOracleFor(be *backendInfo, model *placement.ModelProfile) spars
 		return sparseLookupOracleUnknown
 	}
 	return contract.Oracle
+}
+
+// sparseLookupPreferenceFor returns the policy the model's loader contract asks
+// placement to try first; empty without a contract or a stated preference.
+func sparseLookupPreferenceFor(be *backendInfo, model *placement.ModelProfile) placement.SparseLookupPolicy {
+	if model == nil || model.SparseLookupBytes <= 0 {
+		return ""
+	}
+	contract, _ := sparseLookupLoaderFor(be, model.SparseLookupKind, runtime.GOOS)
+	if contract == nil {
+		return ""
+	}
+	return contract.Prefer
 }
 
 // backendReviewedLazyLoader reports whether any reviewed contract covers this
