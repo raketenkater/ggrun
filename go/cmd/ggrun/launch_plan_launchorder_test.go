@@ -254,8 +254,12 @@ func launchOrderReplay(t *testing.T, c launchOrderCase, launch bool, prepare lau
 		// first-plan divergence.
 		run.firstPlan = launchOrderFingerprint(plan.Strategy, req)
 		run.strategy = plan.Strategy
-		if plan.Refusal != nil {
-			run.record.Outcome, run.record.Error = "fit-refusal", plan.Refusal.Message
+		if refusal := plan.Refusal; refusal != nil {
+			run.record.Outcome, run.record.Error = "fit-refusal", refusal.Message
+			if errors.Is(refusal.Err, errMMapUnapproved) {
+				run.record.Outcome, run.record.Error = "mmap-refusal", refusal.Err.Error()
+				run.record.Strategy = launchOrderProjection(plan.Strategy, req)
+			}
 			return run
 		}
 		run.record.Outcome = "plan"
@@ -354,7 +358,6 @@ func launchOrderReplay(t *testing.T, c launchOrderCase, launch bool, prepare lau
 				t.Fatalf("%s: a non-interactive mmap consent declined instead of refusing", c.name)
 			}
 			run.strategy = strategy
-			run.steps = append(run.steps, "mmap-consent")
 			run.record.Outcome, run.record.Error = "mmap-refusal", err.Error()
 			run.record.Strategy = launchOrderProjection(strategy, req)
 			return run
@@ -403,13 +406,12 @@ func launchOrderReplay(t *testing.T, c launchOrderCase, launch bool, prepare lau
 
 // launchOrderDivergence is the divergence table: for each case, the launch-only
 // steps that changed or refused the plan (in launch order), then which of the
-// first plan, outcome, argv and environment differ from the dry-run order.
+// first plan, outcome (or its error text), strategy, argv and environment differ
+// from the dry-run order.
 // "first-plan" means the plan differed before any launch-only step ran
 // (caps-aware placement options, the dense-offload hook, calibration's slot
 // adjustment order).
 var launchOrderDivergence = []string{
-	"gpu12-ram32/moe/auto: mmap-consent",
-	"gpu12-ram32/moe/auto: outcome",
 	"gpu12-ram32/moe/no-mmap: placement-fallback",
 	"gpu12-ram32/moe/claude-code-mmap: placement-fallback",
 }
@@ -424,9 +426,12 @@ func launchOrderDivergenceOf(dry, launch launchOrderRun) []string {
 	if dry.firstPlan != "" && launch.firstPlan != "" && dry.firstPlan != launch.firstPlan {
 		add("first-plan")
 	}
-	if dry.record.Outcome != launch.record.Outcome {
+	if dry.record.Outcome != launch.record.Outcome || dry.record.Error != launch.record.Error {
 		add("outcome")
 		return out
+	}
+	if !reflect.DeepEqual(dry.record.Strategy, launch.record.Strategy) {
+		add("strategy")
 	}
 	if dry.record.Plan != nil && launch.record.Plan != nil {
 		if !reflect.DeepEqual(dry.record.Plan.ServerArgv, launch.record.Plan.ServerArgv) {

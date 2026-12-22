@@ -82,13 +82,14 @@ python3 "$ROOT/tests/build_synthetic_gguf.py" \
 
 # Make the apparent file size larger than the RAM budget without consuming disk.
 # This exercises the large-MoE mmap path used by Kimi-class user reports.
+# Such a plan needs --mmap: without it a dry run refuses, as a launch does.
 truncate -s 512G "$TMP/models/Kimi-K2.6-IQ3_K.gguf"
 
 if ! out=$(PATH="$TMP/bin:$PATH" LLAMA_SERVER="$TMP/llama-server" \
     LLM_CONFIG="$TMP/empty.conf" \
     LLM_ASSUME_YES=1 LLM_SERVER_UPDATE_CHECKED=1 \
     LLM_CACHE_DIR="$TMP/cache" LLM_MODEL_DIR="$TMP/models" \
-    "$GO_BIN" --dry-run --server-bin "$TMP/llama-server" --ram-budget 64000 \
+    "$GO_BIN" --dry-run --server-bin "$TMP/llama-server" --ram-budget 64000 --mmap \
     "$TMP/models/Kimi-K2.6-IQ3_K.gguf" 2>&1); then
     echo "Kimi-style MoE dry-run failed"
     echo "$out"

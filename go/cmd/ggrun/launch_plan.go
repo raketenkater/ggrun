@@ -226,6 +226,9 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	if unread {
 		note(planNote{Stream: planStderr, Text: fmt.Sprintf("[dry-run] could not read the size of Claude session %s on this machine; a launch plans the same context without it, and stops with an error after the server starts if no resumable record of the session exists here\n", req.ClaudeResume)})
 	}
+	// The launch's mmap consent: a plan that pages weights from disk needs
+	// --mmap or a yes at the terminal.
+	mmapErr := confirmRequiredMMap(req, strategy, in.Answers.input(), stderr, in.Answers.Terminal)
 	strategy = explainServingOptimization(req, cfg, model, be, caps, strategy, in.Policy.FullFrontier)
 
 	if os.Getenv("GGRUN_TRACE_PLACEMENT") != "" {
@@ -233,6 +236,10 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		note(planNote{Stream: planStdout, Text: fmt.Sprintf("[trace] NCPUMoE=%d OT=%s\n", strategy.NCPUMoE, strategy.OTString)})
 	}
 	plan := &launchPlan{Req: req, Config: cfg, Caps: caps, Model: model, Backend: be, Strategy: strategy, OwnServerHeldMB: ownServerHeldMB}
+	if mmapErr != nil {
+		plan.Refusal = &planError{Code: 1, Message: fmt.Sprintf("Error: %v", mmapErr), Err: mmapErr}
+		return plan, nil
+	}
 	if in.Policy.FitRefusal {
 		if plan.Refusal = planFitRefusal(strategy); plan.Refusal != nil {
 			return plan, nil
@@ -354,7 +361,8 @@ type launchPlan struct {
 	Model    *placement.ModelProfile
 	Backend  *backendInfo
 	Strategy *placement.Strategy
-	// Refusal is the dry run's fit refusal. When set, the plan stops at the
+	// Refusal is a plan the launch would not start: the mmap consent it does
+	// not have, or the dry run's fit refusal. When set, the plan stops at the
 	// strategy: no argv, environment, memory limits or scope is computed.
 	Refusal      *planError
 	ServerArgv   []string

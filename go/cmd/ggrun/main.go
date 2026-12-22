@@ -4049,6 +4049,9 @@ func validateHostMemoryContainment(req *launchRequest, caps *detect.Capabilities
 	return nil
 }
 
+// errMMapUnapproved is confirmRequiredMMap's refusal where nobody can answer.
+var errMMapUnapproved = errors.New("placement requires file-backed mmap; rerun with --mmap to approve it explicitly")
+
 var errMMapDeclined = errors.New("mmap declined; use --no-mmap with a placement that fits resident RAM")
 
 func confirmRequiredMMap(req *launchRequest, strategy *placement.Strategy, input io.Reader, output io.Writer, interactive bool) error {
@@ -4056,7 +4059,7 @@ func confirmRequiredMMap(req *launchRequest, strategy *placement.Strategy, input
 		return nil
 	}
 	if !interactive {
-		return fmt.Errorf("placement requires file-backed mmap; rerun with --mmap to approve it explicitly")
+		return errMMapUnapproved
 	}
 	fmt.Fprint(output, "Placement requires file-backed mmap and may page model weights from disk. Use mmap? [y/N] ")
 	answer, err := bufio.NewReader(input).ReadString('\n')
