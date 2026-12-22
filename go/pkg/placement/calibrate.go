@@ -510,6 +510,11 @@ type batchPair struct {
 // candidate whose KV placement differs from the request is returned, whichever
 // generator produced it.
 func CalibrationCandidates(caps *detect.Capabilities, model *ModelProfile, base *Strategy, opts Options) []CalibrationCandidate {
+	if base != nil && len(base.Devices) > 0 {
+		// The card-subset planner's layouts are measured on purpose, not swept.
+		return []CalibrationCandidate{{Name: "default", Strategy: base}}
+	}
+	opts.CardSubset = nil
 	return holdExplicitKVPlacement(generateCalibrationCandidates(caps, model, base, opts), opts)
 }
 

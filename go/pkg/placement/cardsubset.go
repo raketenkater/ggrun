@@ -1,0 +1,675 @@
+package placement
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/raketenkater/ggrun/pkg/detect"
+)
+
+// The card-subset planner (experimental, GGRUN_PLANNER=subset).
+//
+// For an MoE whose weights and KV fit in the memory of the selected AMD cards
+// it decides which cards carry the model and how the layers are split, instead
+// of spreading the model over every selected card. A saved measurement of this
+// model, engine build and kind of cards wins; without one the rule is a layer
+// split on the fewest cards that hold the context floor, best links first.
+// Every other request is "not mine" and keeps the default planner.
+//
+// The planner only chooses the layout. Each candidate is priced by one ordinary
+// exact-context pass (computeResolvedStrategyCore calls planCardSubsetLayout),
+// so headroom, KV type, batch and host policy are the ones of every other plan.
+
+// cardSubsetContextFloor is the least automatic context the planner accepts.
+const cardSubsetContextFloor = 204800
+
+// cardSubsetTag scopes evidence measured under a card-subset plan. Another set
+// of cards and a split without overrides size buffers differently, so these
+// records and the default planner's must not price or replay each other.
+const cardSubsetTag = "|layout=subset-v1"
+
+// CardSubsetOptions switches the planner on for one launch.
+type CardSubsetOptions struct {
+	// UserPlaced marks a request with its own placement flags (tensor split,
+	// overrides, devices, CPU experts); it is never the planner's.
+	UserPlaced bool
+	// Mode and Cards restrict the candidates to one split mode and card count
+	// (GGRUN_PLANNER_LAYOUT); empty and 0 leave the choice open.
+	Mode  string
+	Cards int
+	// Results are the saved layout measurements.
+	Results []LayoutResult
+	// Refused lists this launch's plans that a memory check or an allocation
+	// turned down, oldest first.
+	Refused []CardSubsetRefusal
+}
+
+// CardSubsetRefusal is one refused plan and the card that was short.
+type CardSubsetRefusal struct {
+	Plan      *Strategy
+	Device    int // index into the selected GPUs; negative when unknown
+	DeficitMB int
+}
+
+// ParseCardSubsetLayout reads a "MODE:CARDS" restriction such as "layer:3".
+func ParseCardSubsetLayout(value string) (mode string, cards int, err error) {
+	mode, count, ok := strings.Cut(strings.ToLower(strings.TrimSpace(value)), ":")
+	cards, convErr := strconv.Atoi(count)
+	if !ok || convErr != nil || cards < 1 || !slices.Contains(layoutSplitModes, mode) {
+		return "", 0, fmt.Errorf("%q is not a layout; use MODE:CARDS with mode %s, such as layer:3", value, strings.Join(layoutSplitModes, ", "))
+	}
+	return mode, cards, nil
+}
+
+// CardSubsetScopedTag adds the planner's scope to an evidence tag.
+func CardSubsetScopedTag(tag string, subset bool) string {
+	if !subset || strings.Contains(tag, cardSubsetTag) {
+		return tag
+	}
+	return tag + cardSubsetTag
+}
+
+// VerifiedScopeKeyFor is the verified-config key a plan is stored under: the
+// launch's own, or one derived from it for a card-subset plan, so neither
+// planner replays or overwrites the other's record.
+func VerifiedScopeKeyFor(scopeKey string, s *Strategy) string {
+	if scopeKey == "" || s == nil || len(s.Devices) == 0 {
+		return scopeKey
+	}
+	return cardSubsetScopeKey(scopeKey)
+}
+
+func cardSubsetScopeKey(scopeKey string) string {
+	if scopeKey == "" {
+		return ""
+	}
+	return specHash(scopeKey, cardSubsetTag)
+}
+
+// subsetRequest is what one exact-context pass must place.
+type subsetRequest struct {
+	devices            []int // the card set in split order; nil lets the rule choose
+	bounds             []int // a measured cut to keep; nil cuts anew
+	minCards, maxCards int
+	shortMB            map[int]int // per card: what refused plans needed beyond the cold price
+	priceOnly          bool        // the cold price of the given cut, without a fit check
+}
+
+var (
+	errSubsetNoFit   = errors.New("no card set holds the model at this context")
+	errSubsetForeign = errors.New("the plan needs memory this planner does not price")
+)
+
+// computeCardSubset plans the request with this planner when it is one of its
+// class, otherwise with the default one.
+func computeCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Strategy, error) {
+	s, note := planCardSubset(caps, model, opts)
+	if s != nil {
+		s.LayoutNote = note
+		return s, nil
+	}
+	opts.CardSubset = nil
+	s, err := Compute(caps, model, opts)
+	if note == "" {
+		return s, err
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w\n%s", err, note)
+	}
+	s.LayoutNote = note
+	return s, nil
+}
+
+// cardSubsetRequestIsMine is the class gate on everything known before a plan.
+func cardSubsetRequestIsMine(gpus []detect.GPU, model *ModelProfile, opts Options) bool {
+	if model == nil || !model.IsMoE || model.ByteWeightedLayerSplit || len(gpus) == 0 {
+		return false
+	}
+	if n := model.NumLayers; n <= 0 || len(model.NonExpertLayerBytes) < n || len(model.ExpertLayerBytes) < n {
+		return false
+	}
+	if opts.CardSubset.UserPlaced || opts.CPUMode || opts.MMProjPath != "" || len(opts.Companions) > 0 ||
+		strings.EqualFold(strings.TrimSpace(opts.KVPlacement), "cpu") {
+		return false
+	}
+	for i, g := range gpus {
+		if g.Driver != "amdgpu" || g.Index != i {
+			return false
+		}
+	}
+	return true
+}
+
+type subsetPlanner struct {
+	caps    *detect.Capabilities
+	model   *ModelProfile
+	opts    Options
+	gpus    []detect.GPU
+	quality string
+	auto    bool
+	floor   int // the context the cards are chosen at
+	shortMB map[int]int
+	minCard int
+	maxCard int
+}
+
+// planCardSubset returns the plan with its reason line, or nil when the default
+// planner must run; note then says why, if the user should know.
+func planCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Strategy, string) {
+	view, err := restrictGPUs(caps, opts.GPUs)
+	if err != nil || view == nil || !cardSubsetRequestIsMine(view.GPUs, model, opts) {
+		return nil, ""
+	}
+	cs := opts.CardSubset
+	p := &subsetPlanner{caps: caps, model: model, opts: opts, gpus: view.GPUs, quality: opts.KVQuality,
+		auto: opts.ContextSize <= 0, floor: opts.ContextSize, minCard: 1, maxCard: len(view.GPUs)}
+	if cs.Mode != "" && cs.Mode != layoutSplitLayer {
+		return nil, fmt.Sprintf("layout: %s split is not usable yet; the default planner runs", cs.Mode)
+	}
+	if cs.Cards > 0 {
+		p.minCard, p.maxCard = cs.Cards, min(cs.Cards, p.maxCard)
+	}
+	if p.auto {
+		qualities, err := autoContextQualityCandidates(model, opts)
+		if err != nil {
+			return nil, ""
+		}
+		p.quality = qualities[0]
+		unlimited := opts
+		unlimited.AutoContextMax = 0
+		p.floor = min(cardSubsetContextFloor, autoContextCapForSlots(model, unlimited, 1))
+		if p.cap(p.slots()) < p.floor {
+			return nil, "" // the request limits the context below the floor
+		}
+	}
+
+	s, why, err := p.choose()
+	if s == nil {
+		// Anything but a lack of card memory is the default planner's to report.
+		if errors.Is(err, errSubsetNoFit) {
+			return nil, p.noFitNote()
+		}
+		return nil, ""
+	}
+	if p.auto {
+		s.ContextAuto, s.ContextFitTier = true, "gpu-resident"
+		s.ContextFitEvidence = "the chosen cards hold no larger context"
+		if s.ContextSize >= p.cap(max(1, s.Parallel)) {
+			s.ContextFitEvidence = "model/policy context cap reached"
+		}
+	}
+	return s, p.note(s, why)
+}
+
+// slots is the slot count the cards are chosen with. An automatic count is a
+// wish, so it does not cost a card.
+func (p *subsetPlanner) slots() int {
+	if p.auto && p.opts.AutoParallel {
+		return 1
+	}
+	return p.opts.Parallel
+}
+
+func (p *subsetPlanner) cap(slots int) int {
+	return autoContextCapForSlots(p.model, p.opts, max(1, slots))
+}
+
+// choose applies the choice rules in order: a refused plan's own cards with
+// less context, the fastest saved result that fits, the rule.
+func (p *subsetPlanner) choose() (s *Strategy, why string, err error) {
+	if refused := p.opts.CardSubset.Refused; len(refused) > 0 {
+		last := refused[len(refused)-1].Plan
+		learned, repeats := false, 0
+		for _, r := range refused {
+			learned = p.learnShortage(r)
+			if slices.Equal(r.Plan.Devices, last.Devices) {
+				repeats++
+			}
+		}
+		if p.auto {
+			limit := last.ContextSize - 1
+			if repeats > 2 {
+				limit = min(limit, p.floor) // last try of these cards
+			} else if !learned || repeats > 1 {
+				// The sizes do not settle it: halfway to the floor.
+				limit = min(limit, (last.ContextSize+p.floor)/2)
+			}
+			if s := p.raise(subsetRequest{devices: last.Devices}, nil, limit); s != nil {
+				return p.final(s, nil), "less context on the same cards after a memory refusal", nil
+			}
+		}
+		p.minCard = max(p.minCard, len(last.Devices)+1)
+		why = "after a memory refusal: "
+	}
+	if s, r := p.fastestResult(); s != nil {
+		return s, fmt.Sprintf("%ssaved result of %s, %.0f s for a turn at 30k plus one at 100k depth", why, r.day(), r.turnSeconds()), nil
+	}
+	s, err = p.try(p.floor, p.slots(), subsetRequest{}, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	why += fmt.Sprintf("fewest cards that hold %d tokens, best links first", p.floor)
+	if p.opts.CardSubset.Cards > 0 {
+		why = fmt.Sprintf("restricted to %s:%d", layoutSplitLayer, p.opts.CardSubset.Cards)
+	}
+	if raised := p.raise(subsetRequest{devices: s.Devices}, nil, math.MaxInt); raised != nil {
+		s = raised
+	}
+	return p.final(s, nil), why, nil
+}
+
+// learnShortage records what a refused plan's card needs beyond its cold price,
+// which is what a pass at another context charges it. It reports whether the
+// refusal said anything the price did not.
+func (p *subsetPlanner) learnShortage(r CardSubsetRefusal) bool {
+	if r.Device < 0 || r.DeficitMB <= 0 {
+		return false
+	}
+	view, _ := deviceView(r.Plan, nil)
+	bounds, ok := residentCutOfSplit(view.TensorSplit, p.model.NumLayers)
+	if !ok {
+		return false
+	}
+	priced, err := p.try(r.Plan.ContextSize, r.Plan.Parallel,
+		subsetRequest{devices: r.Plan.Devices, bounds: bounds, priceOnly: true}, r.Plan)
+	if err != nil {
+		return false
+	}
+	short := r.DeficitMB + priced.PlanFreeVRAM[r.Device] - priced.subsetNeedMB[r.Device]
+	if short <= p.shortMB[r.Device] {
+		return false
+	}
+	if p.shortMB == nil {
+		p.shortMB = map[int]int{}
+	}
+	p.shortMB[r.Device] = short
+	return true
+}
+
+// try prices one context. batch, when set, supplies the batch pair; otherwise
+// the automatic search's pinned pair applies.
+func (p *subsetPlanner) try(context, parallel int, req subsetRequest, batch *Strategy) (*Strategy, error) {
+	return computeResolvedStrategy(p.caps, p.model, p.options(context, parallel, req, batch))
+}
+
+func (p *subsetPlanner) options(context, parallel int, req subsetRequest, batch *Strategy) Options {
+	if req.minCards == 0 {
+		req.minCards, req.maxCards = p.minCard, p.maxCard
+	}
+	if !req.priceOnly {
+		req.shortMB = p.shortMB
+	}
+	o := automaticContextCandidateOptions(p.opts, context, p.quality, "gpu", parallel)
+	o.CardSubset, o.subset = nil, &req
+	if batch != nil {
+		o.BatchSize, o.UBatchSize = batch.BatchSize, batch.UBatchSize
+	}
+	return o
+}
+
+// raise returns the plan with the largest context below limit that the given
+// cards hold, or nil. A typed context has nothing to raise. Under an automatic
+// slot count the most slots whose own minimum context fits win.
+func (p *subsetPlanner) raise(req subsetRequest, batch *Strategy, limit int) *Strategy {
+	if !p.auto {
+		s, err := p.try(p.floor, p.slots(), req, batch)
+		if err != nil {
+			return nil
+		}
+		return s
+	}
+	for _, shape := range autoContextParallelShapes(p.opts, p.floor, p.cap(p.opts.Parallel)) {
+		top := min(limit, p.cap(shape.slots))
+		if top < shape.minContext {
+			continue
+		}
+		best, err := p.try(shape.minContext, shape.value, req, batch)
+		if err != nil {
+			continue
+		}
+		for low, high := shape.minContext/contextGranularity+1, top/contextGranularity; low <= high; {
+			mid := low + (high-low)/2
+			if s, err := p.try(mid*contextGranularity, shape.value, req, batch); err == nil {
+				best, low = s, mid+1
+			} else {
+				high = mid - 1
+			}
+		}
+		return best
+	}
+	return nil
+}
+
+// final re-enters the chosen point the way a launch of it would: with the
+// ordinary batch rule if the same cards still hold it, and with the planner's
+// own verified record. A measured result keeps its cut and its batch pair.
+func (p *subsetPlanner) final(s *Strategy, result *Strategy) *Strategy {
+	req := subsetRequest{devices: s.Devices}
+	if result != nil {
+		view, _ := deviceView(s, nil)
+		req.bounds, _ = residentCutOfSplit(view.TensorSplit, p.model.NumLayers)
+	}
+	o := p.options(s.ContextSize, s.Parallel, req, s)
+	o.VerifiedConfigScopeKey = cardSubsetScopeKey(p.opts.VerifiedConfigScopeKey)
+	if result == nil && p.opts.RuntimePolicy == nil {
+		natural := o
+		natural.BatchSize, natural.UBatchSize = p.opts.BatchSize, p.opts.UBatchSize
+		if final, err := computeResolvedStrategy(p.caps, p.model, natural); err == nil {
+			return final
+		}
+	}
+	if final, err := computeResolvedStrategy(p.caps, p.model, o); err == nil {
+		return final
+	}
+	return s
+}
+
+// fastestResult plans the fastest saved result that matches the launch and
+// fits.
+func (p *subsetPlanner) fastestResult() (*Strategy, *LayoutResult) {
+	engine := strings.TrimSpace(p.opts.BackendIdentity)
+	if engine == "" || p.opts.SkipCachedConfig {
+		return nil, nil
+	}
+	model := SpecTargetIdentity(p.model)
+	var usable []*LayoutResult
+	for i := range p.opts.CardSubset.Results {
+		r := &p.opts.CardSubset.Results[i]
+		if r.Model == model && r.Engine == engine && r.usable() && r.turnSeconds() > 0 &&
+			len(r.Cards) >= p.minCard && len(r.Cards) <= p.maxCard {
+			usable = append(usable, r)
+		}
+	}
+	slices.SortStableFunc(usable, func(a, b *LayoutResult) int { return cmp.Compare(a.turnSeconds(), b.turnSeconds()) })
+	for _, r := range usable {
+		devices, ok := matchLayoutCards(r.Cards, p.gpus)
+		bounds, cut := residentCutOfSplit(r.LayerSplit, p.model.NumLayers)
+		if !ok || !cut {
+			continue
+		}
+		batch := &Strategy{BatchSize: r.BatchSize, UBatchSize: r.UBatchSize}
+		if (p.opts.BatchSizeExplicit && p.opts.BatchSize != r.BatchSize) || (p.opts.UBatchSizeExplicit && p.opts.UBatchSize != r.UBatchSize) {
+			continue
+		}
+		s := p.raise(subsetRequest{devices: devices, bounds: bounds}, batch, math.MaxInt)
+		// The measured speed belongs to its KV type and batch pair; a launch
+		// policy that sets others runs something else.
+		if s == nil || !strings.EqualFold(s.KVType, r.KVType) || s.BatchSize != r.BatchSize || s.UBatchSize != r.UBatchSize {
+			continue
+		}
+		return p.final(s, s), r
+	}
+	return nil, nil
+}
+
+func (p *subsetPlanner) note(s *Strategy, why string) string {
+	names := make([]string, len(s.Devices))
+	for i, dev := range s.Devices {
+		names[i] = deviceName(s.BackendTag, dev)
+	}
+	free := len(p.gpus) - len(s.Devices)
+	cards := "cards stay"
+	if free == 1 {
+		cards = "card stays"
+	}
+	return fmt.Sprintf("layout: %s split on %d of %d cards (%s), %d tokens; %s; %d %s free%s",
+		s.SplitMode, len(s.Devices), len(p.gpus), strings.Join(names, ", "), s.ContextSize, why, free, cards, p.unusableNote(s))
+}
+
+// unusableNote names a faster saved result whose split mode cannot be planned
+// yet.
+func (p *subsetPlanner) unusableNote(chosen *Strategy) string {
+	model, engine := SpecTargetIdentity(p.model), strings.TrimSpace(p.opts.BackendIdentity)
+	for _, r := range p.opts.CardSubset.Results {
+		if _, ok := matchLayoutCards(r.Cards, p.gpus); ok && r.Model == model && r.Engine == engine && !r.usable() && strings.EqualFold(r.KVType, chosen.KVType) {
+			return fmt.Sprintf("; the saved %s-split result of %s is not usable yet", r.SplitMode, r.day())
+		}
+	}
+	return ""
+}
+
+// noFitNote states the largest context the selected cards would hold.
+func (p *subsetPlanner) noFitNote() string {
+	p.minCard = max(1, p.opts.CardSubset.Cards)
+	best := 0
+	for low, high := 1, (p.floor-1)/contextGranularity; low <= high; {
+		mid := low + (high-low)/2
+		if _, err := p.try(mid*contextGranularity, p.slots(), subsetRequest{}, nil); err == nil {
+			best, low = mid*contextGranularity, mid+1
+		} else {
+			high = mid - 1
+		}
+	}
+	largest := "no context stays"
+	if best > 0 {
+		largest = fmt.Sprintf("%d tokens is the largest context that stays", best)
+	}
+	basis := "by estimate"
+	if len(p.opts.CardSubset.Refused) > 0 {
+		basis = "after a memory refusal"
+	}
+	if n := p.opts.CardSubset.Cards; n > 0 {
+		return fmt.Sprintf("layout: %s %s:%d does not hold %d tokens, so the default planner runs; %s fully in the memory of %d cards", basis, layoutSplitLayer, n, p.floor, largest, n)
+	}
+	return fmt.Sprintf("layout: %s the selected cards do not hold %d tokens, so the default planner runs; %s fully in card memory", basis, p.floor, largest)
+}
+
+// planCardSubsetLayout is the planner's part of one exact-context pass: it
+// prices the blocks and the cards and writes the layer split of the requested
+// or the first fitting card set into s.
+func planCardSubsetLayout(s *Strategy, caps *detect.Capabilities, model *ModelProfile, totalSizeMB, kvTotalMB int, opts Options) error {
+	req := opts.subset
+	if (s.Draft != nil && s.Draft.Type != DraftNone) || s.MMProjPath != "" || len(s.CompanionPlacements) > 0 || s.KVPlacement != "gpu" {
+		return errSubsetForeign
+	}
+	shape := kvShapeForStrategy(s, opts.SWAFull)
+	slotMB := residentSlotKVMB(model, shape, kvTotalMB)
+	totalMB := 0.0
+	for i, b := range residentSlotBytes(model, shape) {
+		slotMB[i] += float64(b) / 1048576
+		totalMB += slotMB[i]
+	}
+	cards := cardSubsetBudgets(s, caps, model, opts)
+
+	var devices, bounds []int
+	take := func(set []int) bool {
+		budgets, freeMB := make([]residentCard, len(set)), 0
+		for i, dev := range set {
+			budgets[i] = cards[dev]
+			freeMB += cards[dev].FreeMB - cards[dev].FixedMB
+		}
+		cut, ok := req.bounds, true
+		switch {
+		case req.priceOnly:
+		case cut != nil:
+			ok = residentCutFits(slotMB, budgets, cut)
+		case float64(freeMB) < totalMB:
+			ok = false
+		default:
+			cut, ok = planResidentCut(slotMB, budgets)
+		}
+		if ok {
+			devices, bounds = append([]int(nil), set...), cut
+		}
+		return ok
+	}
+	if req.devices != nil {
+		take(req.devices)
+	} else {
+		order := rankCards(caps.GPUs)
+		for n := req.minCards; n <= req.maxCards && devices == nil; n++ {
+			eachCardSet(order, n, take)
+		}
+	}
+	if devices == nil {
+		return errSubsetNoFit
+	}
+
+	s.Type, s.SplitMode, s.MainGPU = MultiGPUDense, layoutSplitLayer, devices[0]
+	s.Devices, s.TensorSplit = devices, make([]float64, len(caps.GPUs))
+	s.subsetNeedMB = make([]int, len(caps.GPUs))
+	for i, share := range residentTensorSplit(bounds) {
+		need := float64(cards[devices[i]].FixedMB)
+		for _, mb := range slotMB[bounds[i]:bounds[i+1]] {
+			need += mb
+		}
+		s.TensorSplit[devices[i]], s.subsetNeedMB[devices[i]] = share, int(math.Ceil(need))
+	}
+	if view, _ := deviceView(s, nil); !req.priceOnly {
+		// The backend must cut the emitted split where the prices were taken.
+		if emitted, ok := residentCutOfSplit(view.TensorSplit, model.NumLayers); !ok || !slices.Equal(emitted, bounds) {
+			return errSubsetNoFit
+		}
+	}
+	// Every weight but the input embeddings (and a host lookup table) is copied
+	// to the cards, so the file is read once: load it, unless mmap was asked for
+	// or the host part does not fit in free RAM.
+	s.PlannedHostFootprintMB = residentHostFootprintMB(model, s.UBatchSize, totalSizeMB, 0, s.MaxCheckpoints, s.Parallel, s.ContextSize, s.MeasuredCheckpointMB)
+	s.MMap = opts.ForceMMap || (!opts.NoMMap && s.PlannedHostFootprintMB > caps.RAM.FreeMB)
+	if os.Getenv("GGRUN_TRACE_PLACEMENT") != "" {
+		for i, dev := range devices {
+			fmt.Fprintf(os.Stderr, "[trace] card subset ctx=%d gpu%d: slots %d-%d free=%d fixed=%d need=%d\n",
+				s.ContextSize, dev, bounds[i], bounds[i+1]-1, cards[dev].FreeMB, cards[dev].FixedMB, s.subsetNeedMB[dev])
+		}
+	}
+	return nil
+}
+
+// cardSubsetBudgets prices what every selected card needs beside its blocks: the
+// runtime overhead, the runtime growth and the compute buffer. The buffer is the
+// one measured while the card owned layers, otherwise the cold estimate or a
+// larger measured peer; never less than the cold price plus a refused plan's
+// shortage.
+func cardSubsetBudgets(s *Strategy, caps *detect.Capabilities, model *ModelProfile, opts Options) []residentCard {
+	overhead := PlanningCUDAOverheadByGPU(opts.CacheDir, caps.GPUs)
+	pc := opts.loadProbeCacheForStrategy(model, s, caps.GPUs)
+	var related, newer map[int]int
+	if !opts.SkipCachedConfig {
+		related = RelatedModelRuntimeGraphGrowth(opts.CacheDir, model, caps.GPUs, s.Parallel, opts.BackendTag)
+		if pc != nil {
+			newer = newerAbortEstimates(opts.CacheDir, model, caps.GPUs, s.Parallel, pc.ModTime)
+		}
+	}
+	order := orderGPUsByBandwidth(caps.GPUs)
+	cards := make([]residentCard, len(caps.GPUs))
+	for i, g := range caps.GPUs {
+		compute := firstLaunchComputeBufMBForGPUParallelAtContext(model, s.UBatchSize, max(1, s.Parallel), s.ContextSize, i, order)
+		growth := related[g.Index]
+		cold := compute + growth
+		if pc != nil && !opts.subset.priceOnly {
+			if mb, ok := pc.layerOwnerComputeMB(g.Index); ok && mb > 0 {
+				compute = mb
+			} else {
+				compute = max(compute, pc.ComputeBufMB)
+			}
+			if mb, ok := pc.RuntimeGraphGrowthByGPU[g.Index]; ok {
+				growth = max(mb, newer[g.Index])
+			}
+		}
+		need := compute + growth
+		if short := opts.subset.shortMB[g.Index]; short > 0 {
+			need = max(need, cold+short)
+		}
+		cards[i] = residentCard{FreeMB: g.VRAMFreeMB(), FixedMB: overhead[g.Index] + need + 1} // 1: weights and KV round up
+	}
+	return cards
+}
+
+// cardLink is the narrowest link between a card and the root complex, or the
+// slot link when the way to the root is unknown.
+func cardLink(g detect.GPU) (gen, width int) {
+	if g.RootLinkGen > 0 && g.RootLinkWidth > 0 {
+		return g.RootLinkGen, g.RootLinkWidth
+	}
+	return g.PCIGen, g.PCILanes
+}
+
+// rankCards orders the cards by preference: link bandwidth, then free memory in
+// whole GiB (a few MiB of jitter must not swap equal cards), then address.
+func rankCards(gpus []detect.GPU) []int {
+	order := make([]int, len(gpus))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		x, y := gpus[a], gpus[b]
+		return cmp.Or(
+			cmp.Compare(detect.PCIeLinkMBps(cardLink(y)), detect.PCIeLinkMBps(cardLink(x))),
+			cmp.Compare(y.VRAMFreeMB()/1024, x.VRAMFreeMB()/1024),
+			cmp.Compare(x.PCIBusID, y.PCIBusID),
+		)
+	})
+	return order
+}
+
+// eachCardSet offers the n-card sets of a ranking, best first, each in device
+// order, until take accepts one.
+func eachCardSet(order []int, n int, take func([]int) bool) bool {
+	set := make([]int, 0, n)
+	var walk func(from int) bool
+	walk = func(from int) bool {
+		if len(set) == n {
+			sorted := append([]int(nil), set...)
+			slices.Sort(sorted)
+			return take(sorted)
+		}
+		for i := from; i <= len(order)-(n-len(set)); i++ {
+			set = append(set, order[i])
+			if walk(i + 1) {
+				return true
+			}
+			set = set[:len(set)-1]
+		}
+		return false
+	}
+	return n > 0 && walk(0)
+}
+
+// deviceView is a card-subset strategy as its backend sees it: only the cards in
+// use, in split order. Any other strategy is returned as it is.
+func deviceView(s *Strategy, gpus []detect.GPU) (*Strategy, []detect.GPU) {
+	if s == nil || len(s.Devices) == 0 {
+		return s, gpus
+	}
+	view := *s
+	view.Devices, view.TensorSplit = nil, make([]float64, len(s.Devices))
+	var used []detect.GPU
+	for i, dev := range s.Devices {
+		if dev >= 0 && dev < len(s.TensorSplit) {
+			view.TensorSplit[i] = s.TensorSplit[dev]
+		}
+		if dev >= 0 && dev < len(gpus) {
+			used = append(used, gpus[dev])
+		}
+	}
+	return &view, used
+}
+
+// onDevices puts a deviceView's per-card values back on the n selected GPUs.
+func onDevices(s *Strategy, values []int, n int) []int {
+	out := make([]int, n)
+	for i, dev := range s.Devices {
+		if dev >= 0 && dev < n && i < len(values) {
+			out[dev] = values[i]
+		}
+	}
+	return out
+}
+
+// sameCardLayout reports whether a saved strategy has the layout this pass just
+// decided. Passes of the default planner decide none before they read a record.
+func sameCardLayout(saved, decided *Strategy, opts Options) bool {
+	if opts.subset == nil {
+		return len(saved.Devices) == 0
+	}
+	return slices.Equal(saved.Devices, decided.Devices) && saved.SplitMode == decided.SplitMode &&
+		splitCompactKey(saved.TensorSplit) == splitCompactKey(decided.TensorSplit) &&
+		saved.ContextSize == decided.ContextSize && saved.Parallel == decided.Parallel &&
+		saved.BatchSize == decided.BatchSize && saved.UBatchSize == decided.UBatchSize
+}

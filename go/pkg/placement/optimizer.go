@@ -228,6 +228,10 @@ func BuildResourceLedger(caps *detect.Capabilities, model *ModelProfile, s *Stra
 	contextShares := estimatedModelContextShares(model, s, gpus, kvMB)
 	order := orderGPUsByBandwidth(gpus)
 	for i, gpu := range gpus {
+		if len(s.Devices) > 0 && !strategyUsesGPUAt(s, i, gpu.Index) {
+			ledger.Devices[i].Role = "unused"
+			continue // the backend opens no context on it
+		}
 		computeMB := 0
 		computeKnown := false
 		runtimeMB := 0
@@ -381,6 +385,12 @@ func estimatedModelShares(model *ModelProfile, s *Strategy, gpus []detect.GPU, t
 		}
 		return out
 	}
+	if len(s.Devices) > 0 {
+		view, _ := deviceView(s, gpus)
+		if mb, ok := residentDeviceWeightMB(model, kvShapeForStrategy(s, false), view.TensorSplit); ok {
+			return onDevices(s, mb, n)
+		}
+	}
 	shares := normalizedStrategySplit(s, n)
 	if s.Type == MultiGPUDense && model != nil && model.ByteWeightedLayerSplit &&
 		(s.SplitMode == "" || strings.EqualFold(s.SplitMode, "layer")) {
@@ -443,6 +453,22 @@ func estimatedContextShares(s *Strategy, gpus []detect.GPU, totalMB int) []int {
 // split-fraction estimate. Row and graph split modes do not place whole layers
 // by the split, so they keep it too.
 func estimatedModelContextShares(model *ModelProfile, s *Strategy, gpus []detect.GPU, totalMB int) []int {
+	if s != nil && len(s.Devices) > 0 && model != nil {
+		// Whole blocks, as the card-subset planner priced them.
+		view, _ := deviceView(s, gpus)
+		if bounds, ok := residentCutOfSplit(view.TensorSplit, model.NumLayers); ok {
+			slotMB := residentSlotKVMB(model, kvShapeForStrategy(s, false), totalMB)
+			shares := make([]int, len(s.Devices))
+			for i := range shares {
+				mb := 0.0
+				for _, slot := range slotMB[bounds[i]:bounds[i+1]] {
+					mb += slot
+				}
+				shares[i] = int(math.Ceil(mb))
+			}
+			return onDevices(s, shares, len(gpus))
+		}
+	}
 	out := estimatedContextShares(s, gpus, totalMB)
 	if s == nil || totalMB <= 0 || s.KVPlacement == "cpu" || s.Type == CPUOnly || s.Type == SingleGPU ||
 		(s.SplitMode != "" && !strings.EqualFold(s.SplitMode, "layer")) {

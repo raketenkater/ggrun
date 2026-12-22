@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,6 +41,7 @@ type VerifiedConfig struct {
 	OTString       string          `json:"ot_string,omitempty"`       // MoEOffload
 	NCPUMoE        int             `json:"n_cpu_moe,omitempty"`       // MoEOffload
 	TensorSplit    []float64       `json:"tensor_split,omitempty"`    // MultiGPUDense (+ MoE)
+	Devices        []int           `json:"devices,omitempty"`         // card-subset plan
 	SplitMode      string          `json:"split_mode,omitempty"`
 	MainGPU        int             `json:"main_gpu,omitempty"` // SingleGPU/MultiGPUDense
 
@@ -246,6 +248,7 @@ func VerifiedToStrategy(vc *VerifiedConfig, opts Options, caps *detect.Capabilit
 	if vc.TensorSplit != nil {
 		s.TensorSplit = append([]float64(nil), vc.TensorSplit...)
 	}
+	s.Devices = append([]int(nil), vc.Devices...)
 	if vc.Draft != nil {
 		d := *vc.Draft
 		s.Draft = &d
@@ -402,6 +405,7 @@ func VerifiedConfigToRecord(scopeKey, modelBasename string, s *Strategy, backend
 	if s.TensorSplit != nil {
 		vc.TensorSplit = append([]float64(nil), s.TensorSplit...)
 	}
+	vc.Devices = append([]int(nil), s.Devices...)
 	if s.Draft != nil {
 		d := *s.Draft
 		vc.Draft = &d
@@ -440,6 +444,9 @@ func verifiedConfigFreeVRAMStale(vc *VerifiedConfig, caps *detect.Capabilities) 
 		return "", false
 	}
 	for idx, plannedFree := range vc.PlanFreeVRAM {
+		if len(vc.Devices) > 0 && !slices.Contains(vc.Devices, idx) {
+			continue
+		}
 		for _, g := range caps.GPUs {
 			if g.Index == idx && g.VRAMFreeMB() > plannedFree+planFreeVRAMSlackMB {
 				return fmt.Sprintf(
