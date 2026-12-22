@@ -255,11 +255,17 @@ func launchOrderReplay(t *testing.T, c launchOrderCase, launch bool, prepare lau
 		run.firstPlan = launchOrderFingerprint(plan.Strategy, req)
 		run.strategy = plan.Strategy
 		if refusal := plan.Refusal; refusal != nil {
-			run.record.Outcome, run.record.Error = "fit-refusal", refusal.Message
-			if errors.Is(refusal.Err, errMMapUnapproved) {
-				run.record.Outcome, run.record.Error = "mmap-refusal", refusal.Err.Error()
-				run.record.Strategy = launchOrderProjection(plan.Strategy, req)
+			switch {
+			case refusal.Err == nil:
+				run.record.Outcome, run.record.Error = "fit-refusal", refusal.Message
+				return run
+			case errors.Is(refusal.Err, errMMapUnapproved):
+				run.record.Outcome = "mmap-refusal"
+			default:
+				run.record.Outcome = "containment-refusal"
 			}
+			run.record.Error = refusal.Err.Error()
+			run.record.Strategy = launchOrderProjection(plan.Strategy, req)
 			return run
 		}
 		run.record.Outcome = "plan"

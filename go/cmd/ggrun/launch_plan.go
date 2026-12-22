@@ -184,16 +184,20 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	req.ReviewerReservation = claudeReviewerReservation(req, caps, cfg.CacheDir)
 
 	stdout, stderr := planNoteWriter{stream: planStdout, note: note}, planNoteWriter{stream: planStderr, note: note}
-	// The dry run's plan for one request: placement (the saved verified config
-	// when this scope has one), the Claude slot adjustment and a calibration
-	// decision for that exact scope. The first plan and the
-	// resume re-plan below both use it.
+	// A dense model that cannot fit on GPU even at reduced context asks before
+	// it goes to system RAM; without a terminal it goes there silently. The hook
+	// rides the request so every Compute path — first plan and every re-plan —
+	// asks the same question.
+	req.DenseOffloadPrompt = confirmDenseCPUOffloadWith(cfg.AssumeYes, in.Answers.input(), stderr, in.Answers.Terminal)
+	// The plan for one request: placement (the saved verified config when this
+	// scope has one), then a prior calibration decision for that exact scope,
+	// which already measured the fastest placement. The first plan and every
+	// re-plan below use it.
 	computeStrategy := func(candidate *launchRequest) (*placement.Strategy, error) {
 		next, computeErr := placement.Compute(caps, model, dryRunPlacementOptions(candidate, model, be, cfg.CacheDir, caps))
 		if computeErr != nil {
 			return nil, computeErr
 		}
-		claudeCodeSlotAdjust(next, model, candidate.ClaudeCode, candidate.ParallelSet, candidate.BatchSizeSet, candidate.UBatchSizeSet)
 		return applyCalibrationDecision(candidate, cfg, model, be, caps, next), nil
 	}
 	strategy, err := computeStrategy(req)
@@ -225,7 +229,15 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	}
 	// The launch's mmap consent: a plan that pages weights from disk needs
 	// --mmap or a yes at the terminal.
-	mmapErr := confirmRequiredMMap(req, strategy, in.Answers.input(), stderr, in.Answers.Terminal)
+	refused := confirmRequiredMMap(req, strategy, in.Answers.input(), stderr, in.Answers.Terminal)
+	if refused == nil {
+		// Host-memory containment: the launch re-plans once with the gate's
+		// reserve held back, or refuses.
+		strategy, refused = containHostMemory(req, caps, strategy, computeStrategy, validateHostMemoryContainment)
+	}
+	if refused == nil {
+		claudeCodeSlotAdjust(strategy, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
+	}
 	strategy = explainServingOptimization(req, cfg, model, be, caps, strategy, in.Policy.FullFrontier)
 
 	if os.Getenv("GGRUN_TRACE_PLACEMENT") != "" {
@@ -233,8 +245,8 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		note(planNote{Stream: planStdout, Text: fmt.Sprintf("[trace] NCPUMoE=%d OT=%s\n", strategy.NCPUMoE, strategy.OTString)})
 	}
 	plan := &launchPlan{Req: req, Config: cfg, Caps: caps, Model: model, Backend: be, Strategy: strategy, OwnServerHeldMB: ownServerHeldMB}
-	if mmapErr != nil {
-		plan.Refusal = &planError{Code: 1, Message: fmt.Sprintf("Error: %v", mmapErr), Err: mmapErr}
+	if refused != nil {
+		plan.Refusal = &planError{Code: 1, Message: fmt.Sprintf("Error: %v", refused), Err: refused}
 		return plan, nil
 	}
 	if in.Policy.FitRefusal {
@@ -397,7 +409,7 @@ type launchPlan struct {
 	Backend  *backendInfo
 	Strategy *placement.Strategy
 	// Refusal is a plan the launch would not start: the mmap consent it does
-	// not have, or the dry run's fit refusal. When set, the plan stops at the
+	// not have, host-memory containment, or the dry run's fit refusal. When set, the plan stops at the
 	// strategy: no argv, environment, memory limits or scope is computed.
 	Refusal      *planError
 	ServerArgv   []string
