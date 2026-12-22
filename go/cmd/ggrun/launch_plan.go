@@ -125,6 +125,11 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	if err != nil {
 		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error parsing model: %v", err), Err: err}
 	}
+	if req.reservedDefault && req.ProfilePolicyIdentity != "" {
+		// cmdLaunch froze it before the default cards were known. With them it
+		// is the identity of the launch that names them with --gpus.
+		req.ProfilePolicyIdentity = requestedLaunchPolicyIdentity(req, model)
+	}
 	if in.Policy.Launch {
 		req.stagedModelPath = in.Staged
 	} else {

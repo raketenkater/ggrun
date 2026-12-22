@@ -650,6 +650,67 @@ func TestReservedGPUsRefuseAHIPBuildWithVulkan(t *testing.T) {
 	}
 }
 
+// What a launch saves is found by the same launch again, however its cards were
+// chosen: every key of the default selection is the typed launch's.
+func TestReservedGPUsDefaultHasTheTypedLaunchsKeys(t *testing.T) {
+	launchOrderTestEnv(t)
+	goldenPlanStubLiveVRAM(t)
+	model := amdPlanDense27B()
+	keys := func(h *reservedHost, args ...string) map[string]string {
+		t.Helper()
+		keepHIPLaunch(t)
+		goldenPlanUnsetenv(t, "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL")
+		var prefix string
+		got := h.plan(t, func(req *launchRequest, in *planInputs) {
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.ProfilePolicyIdentity = requestedLaunchPolicyIdentity(req, model) // as cmdLaunch does
+			in.AMDHost = nil
+			*in = launchOrderInputs(t, t.Name(), *in, req, cfg, &prefix)
+		}, args...)
+		if got.err != "" {
+			t.Fatalf("%v: %s", args, got.err)
+		}
+		if len(got.cards) > 0 {
+			defer detect.EnableAMD()() // stays on in a launch; h.plan switched it off
+		}
+		runtimeCaps, _ := runtimeGPUCapabilities(got.Caps, got.Req)
+		return map[string]string{
+			"policy identity": got.Req.ProfilePolicyIdentity,
+			"profile scope":   launchProfileScope(got.Req, got.Model, got.Backend, runtimeCaps),
+			"verified config": verifiedConfigScopeKey(got.Req, got.Model, got.Backend, got.Caps),
+			"calibration":     calibrationScopeKey(got.Req, got.Model, got.Backend, got.Caps, got.Strategy),
+			"log":             claudeLaunchLogScope(got.Req, got.Model, got.Backend, got.ServerArgv),
+			"argv":            strings.Join(got.ServerArgv, " "),
+			// The parts of the measured buffers' file name (probeCachePath).
+			"measured buffers": fmt.Sprint(got.Strategy.ContextSize, got.Strategy.UBatchSize, got.Strategy.KVQuality, got.Strategy.KVPlacement, got.Strategy.Parallel, got.Backend.Tag, runtimeCaps.GPUs),
+			"visible devices":  prefix,
+		}
+	}
+	compare := func(name string, byDefault, typed map[string]string) {
+		t.Helper()
+		for key, want := range typed {
+			if want == "" || byDefault[key] != want {
+				t.Errorf("%s, %s:\n%s\ntyped:\n%s", name, key, byDefault[key], want)
+			}
+		}
+	}
+	h := newReservedHost(t, map[string]string{synthNV0: reservedUUID})
+	byDefault := keys(h)
+	t.Run("AMD", func(t *testing.T) {
+		selectorsOn(t)
+		compare("AMD cards", byDefault, keys(h, "--gpus", "pci:"+strings.Join(allMI50Addresses(), ",pci:"), "--server-bin", h.server))
+	})
+	h = newReservedHost(t, map[string]string{synthNV0: reservedUUID, synthNV1: otherUUID})
+	compare("NVIDIA cards", keys(h), keys(h, "--gpus", "1"))
+	t.Setenv("LLM_RESERVED_GPUS", "")
+	if every := keys(h); every["policy identity"] == keys(h, "--gpus", "1")["policy identity"] {
+		t.Error("without a reservation the identity names cards")
+	}
+}
+
 // Without the key, and with typed cards, nothing is read and nothing changes.
 func TestReservedGPUsLeavesOtherLaunchesAlone(t *testing.T) {
 	launchOrderTestEnv(t)
