@@ -1869,7 +1869,7 @@
       "model_path": "synthetic/dense-small.gguf",
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
-      "launch_scope": "83a37bd2cba51c7852843b96",
+      "launch_scope": "634739f830d4bf653f7c3462",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -1884,7 +1884,7 @@
         "--port",
         "8081",
         "--ctx-size",
-        "131072",
+        "65536",
         "--flash-attn",
         "on",
         "-b",
@@ -1928,10 +1928,10 @@
             "role": "model",
             "free_mb": 24276,
             "model_mb": 4723,
-            "context_mb": 8704,
+            "context_mb": 4352,
             "graph_mb": 1024,
-            "required_mb": 14451,
-            "slack_mb": 9825,
+            "required_mb": 10099,
+            "slack_mb": 14177,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 1008000
@@ -1953,20 +1953,21 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 28,
+        "candidate_count": 26,
         "feasible_count": 0,
-        "unmeasured_count": 28,
+        "unmeasured_count": 26,
         "min_batch": 64,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 4,
+        "max_parallel": 2,
         "topologies": [
+          "single_gpu:gpu-0",
           "single_gpu:link:gpu-0"
         ],
         "device_slack_mb": {
-          "0": 9825
+          "0": 14177
         },
         "host_slack_mb": 119373,
         "evidence": "incomplete-compute-evidence"
@@ -1974,8 +1975,9 @@
     },
     "strategy": {
       "type": "single_gpu",
-      "context_size": 131072,
-      "parallel": 1
+      "context_size": 65536,
+      "parallel": 1,
+      "verified_config_reused": true
     }
   },
   {

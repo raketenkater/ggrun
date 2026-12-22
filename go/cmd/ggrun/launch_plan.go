@@ -183,11 +183,12 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	applyRememberedClaudeSelfClassify(req, cfg.CacheDir, model, caps, planNoteWriter{stream: planStderr, note: note})
 	req.ReviewerReservation = claudeReviewerReservation(req, caps, cfg.CacheDir)
 
-	// The dry run's plan for one request: placement, the Claude slot adjustment
-	// and a calibration decision for that exact scope. The first plan and the
+	// The dry run's plan for one request: placement (the saved verified config
+	// when this scope has one), the Claude slot adjustment and a calibration
+	// decision for that exact scope. The first plan and the
 	// resume re-plan below both use it.
 	computeStrategy := func(candidate *launchRequest) (*placement.Strategy, error) {
-		next, computeErr := placement.Compute(caps, model, placementOptionsFromRequest(candidate, model, be, cfg.CacheDir))
+		next, computeErr := placement.Compute(caps, model, dryRunPlacementOptions(candidate, model, be, cfg.CacheDir, caps))
 		if computeErr != nil {
 			return nil, computeErr
 		}
@@ -316,6 +317,20 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	// way to see why is to compare this between two runs.
 	plan.LaunchScope = claudeLaunchLogScope(req, model, be, plan.ServerArgv)
 	return plan, nil
+}
+
+// dryRunPlacementOptions are the launch's options (placementOptionsFromRequestCaps)
+// without its console lines: a launch says when its scope has no verified
+// config and compares an explicit context with the one that fits. The scope key
+// is the launch's, memoized on req like the launch's, so a saved config the
+// launch would replay is replayed here.
+func dryRunPlacementOptions(req *launchRequest, model *placement.ModelProfile, be *backendInfo, cacheDir string, caps *detect.Capabilities) placement.Options {
+	opts := placementOptionsFromRequest(req, model, be, cacheDir)
+	attachVerifiedScopeKey(&opts, req, model, be, caps)
+	if _, err := os.Stat(placement.VerifiedConfigPath(cacheDir, opts.VerifiedConfigScopeKey)); os.IsNotExist(err) {
+		opts.VerifiedConfigScopeKey = ""
+	}
+	return opts
 }
 
 // requestedGPUsPlanError is validateRequestedGPUs as a planError, with the text

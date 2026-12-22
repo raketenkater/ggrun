@@ -333,9 +333,6 @@ func launchOrderReplay(t *testing.T, c launchOrderCase, launch bool, prepare lau
 			}
 		}
 		run.firstPlan = launchOrderFingerprint(strategy, req)
-		if strategy.VerifiedConfigReused {
-			run.steps = append(run.steps, "verified-replay")
-		}
 		firstSteps := len(run.steps)
 		// step records name when next differs from the current strategy, or
 		// when the step rewrote the request.
@@ -416,9 +413,6 @@ func launchOrderReplay(t *testing.T, c launchOrderCase, launch bool, prepare lau
 // (caps-aware placement options, the dense-offload hook, calibration's slot
 // adjustment order).
 var launchOrderDivergence = []string{
-	"gpu24/dense-small/auto+verified-config: verified-replay",
-	"gpu24/dense-small/auto+verified-config: first-plan",
-	"gpu24/dense-small/auto+verified-config: argv",
 	"gpu24/dense-small/claude-code+self-review-on: reviewer-drop",
 	"gpu24/dense-small/claude-code+self-review-on: argv",
 	"gpu12-ram32/moe/auto: mmap-consent",
@@ -759,8 +753,10 @@ func TestGoldenPlanExtendedCases(t *testing.T) {
 		// A seed must bite, or the case witnesses nothing.
 		switch c.seed {
 		case "verified-config":
-			if launch.record.Strategy == nil || !launch.record.Strategy.VerifiedConfigReused {
-				t.Errorf("%s: the launch did not replay the seeded verified config: %+v", c.name, launch.record.Strategy)
+			for _, r := range []launchOrderRun{dry, launch} {
+				if r.record.Strategy == nil || !r.record.Strategy.VerifiedConfigReused {
+					t.Errorf("%s (%s): the seeded verified config was not replayed: %+v", c.name, r.record.Order, r.record.Strategy)
+				}
 			}
 		case "self-classify-choice":
 			for _, r := range []launchOrderRun{dry, launch} {

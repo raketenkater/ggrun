@@ -3304,18 +3304,24 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		}
 	}
 	warnIfContextForcesOffload(caps, model, req, opts, userSetCtx)
-	// Derive the strategy-free verified-config scope key from the finalized opts.
-	// It is what the reuse lookup in placement.Compute hashes against, and the
-	// save path uses the same computation, so save and load can never disagree.
-	if caps != nil && !req.NoCachedConfig {
-		shape := verifiedScopeShape(model, be, caps)
-		if req.verifiedScopeKey == "" || req.verifiedScopeShape != shape {
-			req.verifiedScopeKey = verifiedScopeKeyString(model, be, caps, opts, amdPowerProfileScope(req))
-			req.verifiedScopeShape = shape
-		}
-		opts.VerifiedConfigScopeKey = req.verifiedScopeKey
-	}
+	attachVerifiedScopeKey(&opts, req, model, be, caps)
 	return opts
+}
+
+// attachVerifiedScopeKey derives the strategy-free verified-config scope key
+// from the finalized opts. It is what the reuse lookup in placement.Compute
+// hashes against, and the save path uses the same computation, so save and load
+// can never disagree.
+func attachVerifiedScopeKey(opts *placement.Options, req *launchRequest, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) {
+	if caps == nil || req.NoCachedConfig {
+		return
+	}
+	shape := verifiedScopeShape(model, be, caps)
+	if req.verifiedScopeKey == "" || req.verifiedScopeShape != shape {
+		req.verifiedScopeKey = verifiedScopeKeyString(model, be, caps, *opts, amdPowerProfileScope(req))
+		req.verifiedScopeShape = shape
+	}
+	opts.VerifiedConfigScopeKey = req.verifiedScopeKey
 }
 
 // claudeCodeSlotsForPlacement applies the same context-driven slot clamp that
