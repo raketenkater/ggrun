@@ -130,6 +130,16 @@ func calibrationNote(plan *launchPlan, records *config.Config, recovery *launchM
 // memory admission (dryRunPreflight), with its lines and its refusal. When a
 // launch would start over once from what the admission measured, so does this.
 func planDryRun(req *launchRequest, in planInputs) (plan *launchPlan, lines []string, refusal, planErr *planError) {
+	defer func() {
+		if plan == nil || plan.Req.cardSubset == nil || in.Note == nil {
+			return
+		}
+		// Which layout was chosen and why: once, for the plan shown.
+		plan.Req.cardSubset.settle(plan.Strategy, false)
+		if line := plan.Req.cardSubset.note; line != "" {
+			in.Note(planNote{Stream: planStderr, Text: "[dry-run] " + line + "\n"})
+		}
+	}()
 	plan, planErr = planLaunch(req, in)
 	if planErr != nil || plan.Refusal != nil {
 		return plan, nil, nil, planErr
@@ -193,6 +203,7 @@ func dryRunPreflight(plan *launchPlan, replanned bool) (lines []string, refusal 
 	recovery := newLaunchMemoryRecovery()
 	recovery.dryRun = &dryRunAdmission{OwnServerHeldMB: plan.OwnServerHeldMB}
 	planned, before := plan.Strategy, formatCommand(plan.ServerArgv)
+	plan.Req.cardSubset.settle(planned, false)
 	_, strategy, args, err := startLaunchWithCUDAOOMRecoveryState(plan.Req, records, plan.Model, planned, plan.Backend, plan.Caps,
 		plan.ServerArgv, startupAdmissionWindow(plan.Model), recovery)
 	if err != nil {

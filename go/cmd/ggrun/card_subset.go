@@ -1,0 +1,204 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/raketenkater/ggrun/pkg/config"
+	"github.com/raketenkater/ggrun/pkg/detect"
+	"github.com/raketenkater/ggrun/pkg/placement"
+)
+
+// The launch side of the experimental card-subset planner
+// (placement.CardSubsetOptions): the environment switch, the plans this launch
+// saw refused, and the store of measured layouts.
+//
+//	GGRUN_PLANNER=subset          switch it on
+//	GGRUN_PLANNER_LAYOUT=layer:3  consider only this split mode and card count
+
+type cardSubsetState struct {
+	mode    string
+	cards   int
+	refused []placement.CardSubsetRefusal
+	results []placement.LayoutResult
+	loaded  bool
+	// off ends the planner for this launch: once the default planner's plan is
+	// the one to run, recovery must not switch planners in between.
+	off  bool
+	note string // the last layout line of this launch's plans
+}
+
+// cardSubsetFromEnv reads the switch; nil when the planner is off.
+func cardSubsetFromEnv(getenv func(string) string) (*cardSubsetState, error) {
+	switch planner := strings.TrimSpace(getenv("GGRUN_PLANNER")); planner {
+	case "":
+		return nil, nil
+	case "subset":
+	default:
+		return nil, fmt.Errorf("GGRUN_PLANNER=%q: the only planner to name is subset", planner)
+	}
+	st := &cardSubsetState{}
+	if layout := getenv("GGRUN_PLANNER_LAYOUT"); layout != "" {
+		var err error
+		if st.mode, st.cards, err = placement.ParseCardSubsetLayout(layout); err != nil {
+			return nil, fmt.Errorf("GGRUN_PLANNER_LAYOUT: %w", err)
+		}
+	}
+	return st, nil
+}
+
+// options is the planner's part of the placement options; nil leaves the plan
+// to the default planner.
+func (st *cardSubsetState) options(req *launchRequest, cacheDir string) *placement.CardSubsetOptions {
+	if st == nil || st.off {
+		return nil
+	}
+	if !st.loaded && cacheDir != "" && !req.NoCachedConfig {
+		st.loaded = true
+		results, err := placement.LoadLayoutResults(cacheDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[planner] saved layout results ignored: %v\n", err)
+		}
+		st.results = results
+	}
+	return &placement.CardSubsetOptions{UserPlaced: userPlacedLayers(req), Mode: st.mode, Cards: st.cards, Results: st.results, Refused: st.refused}
+}
+
+// settle fixes which planner this launch uses and, with show, prints the plan's
+// layout line. A dry run prints only the last one, at its end (planDryRun).
+func (st *cardSubsetState) settle(strategy *placement.Strategy, show bool) {
+	if st == nil || strategy == nil {
+		return
+	}
+	if note := strategy.LayoutNote; note != "" && note != st.note {
+		st.note = note
+		if show {
+			fmt.Fprintf(os.Stderr, "[planner] %s\n", note)
+		}
+	}
+	st.off = !usesCardSubset(strategy)
+}
+
+// withoutPlannedDevices drops the --device list the planner wrote: like the
+// split it is a placement decision, not part of the launch a crash log is
+// filed under. The default planner names a device only without a split.
+func (st *cardSubsetState) withoutPlannedDevices(req *launchRequest, args []string) []string {
+	if st == nil || userPlacedLayers(req) || !slices.Contains(args, "--tensor-split") {
+		return args
+	}
+	var out []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--device" {
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return out
+}
+
+func usesCardSubset(strategy *placement.Strategy) bool {
+	return strategy != nil && len(strategy.Devices) > 0
+}
+
+// userPlacedLayers reports a placement the user typed.
+func userPlacedLayers(req *launchRequest) bool {
+	for _, arg := range req.ExtraArgs {
+		flag, _, _ := strings.Cut(arg, "=")
+		switch flag {
+		case "-ot", "--override-tensor", "-ts", "--tensor-split", "-sm", "--split-mode", "-dev", "--device",
+			"-ncmoe", "--n-cpu-moe", "-cmoe", "--cpu-moe", "-ngl", "--n-gpu-layers", "--gpu-layers", "-mg", "--main-gpu",
+			"-nkvo", "--no-kv-offload":
+			return true
+		}
+	}
+	return req.mixedSplitFlags().any() || req.mixedSplit != nil
+}
+
+// replanCardSubset answers a refused card-subset plan: less context on the same
+// cards, then a larger set, then the default planner. device indexes the
+// launch's GPUs. It never returns an argv this launch refused.
+func replanCardSubset(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities,
+	failed *placement.Strategy, failedArgs []string, device, deficitMB int, recovery *launchMemoryRecovery,
+) (*placement.Strategy, []string, error) {
+	st := req.cardSubset
+	if st == nil {
+		return nil, nil, errors.New("the card-subset planner is off")
+	}
+	if recovery != nil {
+		recovery.reject(failedArgs)
+	}
+	for {
+		st.refused = append(st.refused, placement.CardSubsetRefusal{Plan: failed, Device: device, DeficitMB: deficitMB})
+		opts := placementOptionsFromRequest(req, model, be, cfg.CacheDir)
+		opts.SkipPlacementCache = true
+		next, err := placement.Compute(caps, model, opts)
+		if err != nil {
+			return nil, nil, err
+		}
+		claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
+		args := buildLaunchServerArgs(req, cfg, be, caps, model, next)
+		if !recovery.isRejected(args) {
+			st.settle(next, recovery == nil || recovery.dryRun == nil)
+			return next, args, nil
+		}
+		if !usesCardSubset(next) {
+			return nil, nil, errors.New("every layout was refused in this launch")
+		}
+		failed, device, deficitMB = next, -1, 0
+	}
+}
+
+// layoutResultTemplate is the plan's own layout as a results record without
+// measurements, for the script that measures it.
+func layoutResultTemplate(plan *launchPlan) *placement.LayoutResult {
+	runtimeCaps, _ := runtimeGPUCapabilities(plan.Caps, plan.Req)
+	if runtimeCaps == nil {
+		return nil
+	}
+	return placement.LayoutResultFor(plan.Model, plan.Strategy, plan.Backend.Identity, runtimeCaps.GPUs)
+}
+
+// cmdLayoutResult is the hidden `ggrun layout-result add|list`.
+func cmdLayoutResult(args []string) {
+	if err := runLayoutResult(loadConfigOrExit().CacheDir, args, os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func runLayoutResult(cacheDir string, args []string, stdin io.Reader, stdout io.Writer) error {
+	switch {
+	case len(args) == 1 && args[0] == "list":
+		results, err := placement.LoadLayoutResults(cacheDir)
+		if err != nil {
+			return err
+		}
+		for i := range results {
+			fmt.Fprintln(stdout, results[i].Summary())
+		}
+		return nil
+	case len(args) == 1 && args[0] == "add", len(args) == 2 && args[0] == "add":
+		var record []byte
+		var err error
+		if len(args) == 1 || args[1] == "-" {
+			record, err = io.ReadAll(stdin)
+		} else {
+			record, err = os.ReadFile(args[1])
+		}
+		if err != nil {
+			return err
+		}
+		saved, err := placement.AddLayoutResult(cacheDir, record)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "saved: "+saved.Summary())
+		return nil
+	}
+	return errors.New("usage: ggrun layout-result add [record.json | -]\n       ggrun layout-result list")
+}

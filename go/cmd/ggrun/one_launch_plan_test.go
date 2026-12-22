@@ -127,7 +127,7 @@ func oneLaunchInputs(t *testing.T, host oneLaunchHost, model *placement.ModelPro
 	} else {
 		savedRoot, savedDisplays := amdgpuSysfsRoot, hostPCIDisplays
 		t.Cleanup(func() { amdgpuSysfsRoot, hostPCIDisplays = savedRoot, savedDisplays })
-		amdPlanHost(t, &in, len(host.devices), root)
+		amdPlanHost(t, &in, len(host.devices), nil, root)
 		amdgpuSysfsRoot, hostPCIDisplays = root, in.HostDisplays
 		for k := range host.devices {
 			newFakeCard(t, root, mi50Address(k), 110)
