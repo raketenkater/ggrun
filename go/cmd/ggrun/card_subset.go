@@ -105,6 +105,20 @@ func usesCardSubset(strategy *placement.Strategy) bool {
 	return strategy != nil && len(strategy.Devices) > 0
 }
 
+// cardSubsetAdvice is the last line of a launch that ran out of memory on a
+// card-subset plan: what the user can change. Empty for any other plan.
+func cardSubsetAdvice(strategy *placement.Strategy) string {
+	if !usesCardSubset(strategy) {
+		return ""
+	}
+	cards, more := len(strategy.Devices), ""
+	if cards < len(strategy.TensorSplit) {
+		more = fmt.Sprintf(" GGRUN_PLANNER_LAYOUT=%s:%d,", strategy.SplitMode, cards+1)
+	}
+	return fmt.Sprintf("\n[planner] the last layout was %s:%d at %d tokens; try a smaller --ctx-size,%s or unset GGRUN_PLANNER for the default planner",
+		strategy.SplitMode, cards, strategy.ContextSize, more)
+}
+
 // userPlacedLayers reports a placement the user typed.
 func userPlacedLayers(req *launchRequest) bool {
 	for _, arg := range req.ExtraArgs {

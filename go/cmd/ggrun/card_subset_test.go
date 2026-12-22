@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -214,7 +215,8 @@ type subsetLaunch struct {
 // newSubsetLaunch builds the fixture. overMB is a Python expression over n (the
 // number of cards, 0 without --device) and ctx: what the last card of an argv
 // is short of. crash is one that makes the load run out of memory there.
-func newSubsetLaunch(t *testing.T, ctxFlag, overMB, crash string) *subsetLaunch {
+// It then prints crashLog, or without one the sized failure on the last card.
+func newSubsetLaunch(t *testing.T, ctxFlag, overMB, crash string, crashLog ...string) *subsetLaunch {
 	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 runs the fake backend")
@@ -248,6 +250,10 @@ func newSubsetLaunch(t *testing.T, ctxFlag, overMB, crash string) *subsetLaunch 
 	}
 	write(filepath.Join(bin, "nvidia-smi"), "#!/bin/sh\nexit 1\n")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	crashText := `"ggml_backend_cuda_buffer_type_alloc_buffer: allocating 1500.00 MiB on device %s: cudaMalloc failed: out of memory" % cards[-1][4:]`
+	if len(crashLog) > 0 {
+		crashText = strconv.Quote(strings.Join(crashLog, "\n"))
+	}
 	common := `#!/usr/bin/env python3
 import sys
 a = sys.argv
@@ -279,7 +285,7 @@ address = {`+func() string {
 for c in cards:
     print("llama_prepare_model_devices: using device %s (AMD Test Card) (%s) - 32000 MiB free" % (c, address[c]), file=sys.stderr)
 if `+crash+`:
-    print("ggml_backend_cuda_buffer_type_alloc_buffer: allocating 1500.00 MiB on device %s: cudaMalloc failed: out of memory" % cards[-1][4:], file=sys.stderr)
+    print(`+crashText+`, file=sys.stderr)
     sys.exit(1)
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -425,5 +431,157 @@ func TestCardSubsetEvidenceTagMatchesThePlanner(t *testing.T) {
 	after, _ := l.plan(t)
 	if after.TensorSplit[4] >= before.TensorSplit[4] {
 		t.Fatalf("16000 MiB measured on card 4 left the split at %v (before %v)", after.TensorSplit, before.TensorSplit)
+	}
+}
+
+// A saved layout whose --device order is not the cards' own: the memory error
+// names ROCm4, which is first in the list, and only that card loses layers.
+func TestCardSubsetOutOfMemoryOnARotatedLayout(t *testing.T) {
+	for _, c := range hipOOMLogs {
+		t.Run(c.name, func(t *testing.T) {
+			l := newSubsetLaunch(t, "", "0", "ctx == 262144", c.lines...)
+			result := amdPlanLayoutResult("layer", []int{16, 8, 8, 4}, []float64{12.5, 12, 12, 12.5}, 400, 25)
+			result.Model, result.Engine = placement.SpecTargetIdentity(l.model), l.be.Identity
+			for i := range result.Cards {
+				result.Cards[i].Name = "AMD Test Card"
+			}
+			saveLayoutResult(t, l.cfg.CacheDir, result)
+			first, args := l.plan(t)
+			if !slices.Equal(first.Devices, []int{4, 0, 1, 2}) || first.ContextSize != 262144 {
+				t.Fatalf("devices %v at %d: %s", first.Devices, first.ContextSize, first.LayoutNote)
+			}
+			p, served, _, err := startLaunchWithCUDAOOMRecoveryState(l.req, l.cfg, l.model, first, l.be, l.caps, args, 30*time.Second, newLaunchMemoryRecovery())
+			if p != nil {
+				defer p.Stop()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused := l.req.cardSubset.refused
+			if len(refused) != 1 || refused[0].Device != 4 || !slices.Equal(served.Devices, first.Devices) || served.ContextSize >= first.ContextSize {
+				t.Fatalf("refused %+v, served %v at %d", refused, served.Devices, served.ContextSize)
+			}
+			if served.TensorSplit[4] >= first.TensorSplit[4] {
+				t.Fatalf("card 4 keeps its layers: split %v after %v", served.TensorSplit, first.TensorSplit)
+			}
+		})
+	}
+}
+
+// A launch that ends out of memory on a card-subset plan says what to change.
+func TestCardSubsetGivesAdviceWhenEveryLoadFails(t *testing.T) {
+	l := newSubsetLaunch(t, "", "0", "True")
+	strategy, args := l.plan(t)
+	_, last, _, err := startLaunchWithCUDAOOMRecoveryState(l.req, l.cfg, l.model, strategy, l.be, l.caps, args, 30*time.Second, newLaunchMemoryRecovery())
+	if err == nil {
+		t.Fatal("the launch succeeded")
+	}
+	lines := strings.Split(err.Error(), "\n")
+	want := fmt.Sprintf("[planner] the last layout was layer:3 at %d tokens; try a smaller --ctx-size, GGRUN_PLANNER_LAYOUT=layer:4, or unset GGRUN_PLANNER for the default planner", last.ContextSize)
+	if lines[len(lines)-1] != want {
+		t.Fatalf("last line %q, want %q", lines[len(lines)-1], want)
+	}
+	if loads := layouts(t, l.loads); len(loads) != 3 || len(slices.Compact(loads)) != 3 {
+		t.Fatalf("loads %v", loads)
+	}
+	all := &placement.Strategy{SplitMode: "layer", Devices: []int{0, 1}, TensorSplit: []float64{1, 1}}
+	if advice := cardSubsetAdvice(all); strings.Contains(advice, "layer:3") || !strings.Contains(advice, "unset GGRUN_PLANNER") {
+		t.Fatalf("advice with no free card: %q", advice)
+	}
+	if advice := cardSubsetAdvice(&placement.Strategy{TensorSplit: []float64{1, 1}}); advice != "" {
+		t.Fatalf("advice for another plan: %q", advice)
+	}
+}
+
+// An argv this launch refused before is never handed out again, also when the
+// planner proposes it for another reason; when nothing else is left the
+// recovery ends.
+func TestCardSubsetNeverRepeatsARefusedArgv(t *testing.T) {
+	l := newSubsetLaunch(t, "", "0", "False")
+	replan := func(failed *placement.Strategy, args []string, recovery *launchMemoryRecovery) (*placement.Strategy, []string, error) {
+		return replanCardSubset(l.req, l.cfg, l.model, l.be, l.caps, failed, args, failed.Devices[0], 700, recovery)
+	}
+	first, firstArgs := l.plan(t)
+	second, secondArgs, err := replan(first, firstArgs, newLaunchMemoryRecovery())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.req.cardSubset = &cardSubsetState{}
+	recovery := newLaunchMemoryRecovery()
+	recovery.reject(secondArgs)
+	other, otherArgs, err := replan(first, firstArgs, recovery)
+	if err != nil || recovery.isRejected(otherArgs) || formatCommand(otherArgs) == formatCommand(secondArgs) {
+		t.Fatalf("%v: got %v at %d again, %v", err, other.Devices, other.ContextSize, second.Devices)
+	}
+
+	// The default planner's argv was refused too: the chain must end.
+	l.req.cardSubset = nil
+	_, defaultArgs := l.plan(t)
+	l.req.cardSubset = &cardSubsetState{}
+	recovery = newLaunchMemoryRecovery()
+	recovery.reject(defaultArgs)
+	strategy, args := first, firstArgs
+	for range 40 {
+		next, nextArgs, err := replan(strategy, args, recovery)
+		if err != nil {
+			if !strings.Contains(err.Error(), "every layout was refused in this launch") {
+				t.Fatal(err)
+			}
+			return
+		}
+		if recovery.isRejected(nextArgs) || !usesCardSubset(next) {
+			t.Fatalf("handed out a refused argv: %v at %d", next.Devices, next.ContextSize)
+		}
+		strategy, args = next, nextArgs
+	}
+	t.Fatal("the recovery did not end")
+}
+
+// The warning about a typed context compares it with the default planner's fit,
+// and only when that planner runs.
+func TestCardSubsetContextWarning(t *testing.T) {
+	warning := func(ctx string, cards int, st *cardSubsetState) (string, *placement.Strategy) {
+		t.Helper()
+		l := newSubsetLaunch(t, ctx, "0", "False")
+		l.req.cardSubset = st
+		l.caps.GPUs = l.caps.GPUs[:cards]
+		for i := range l.caps.GPUs {
+			l.caps.GPUs[i].VRAMUsedMB = 7000
+		}
+		ctxOffloadWarning = sync.Once{}
+		stop := captureStderrForPureEnv(t)
+		plan, err := placement.Compute(l.caps, l.model, placementOptionsFromRequestCaps(l.req, l.model, l.be, l.cfg.CacheDir, l.caps))
+		out := stop()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if strings.Contains(line, "exceeds what fits in VRAM") {
+				return line, plan
+			}
+		}
+		return "", plan
+	}
+	t.Cleanup(func() { ctxOffloadWarning = sync.Once{} })
+
+	// The planner's automatic plan holds less on three cards; the typed context
+	// takes a fourth and stays on the cards.
+	auto := newSubsetLaunch(t, "", "0", "False")
+	for i := range auto.caps.GPUs {
+		auto.caps.GPUs[i].VRAMUsedMB = 7000
+	}
+	if s, _ := auto.plan(t); len(s.Devices) != 3 || s.ContextSize >= 262144 {
+		t.Fatalf("the automatic plan does not set the case up: %v at %d", s.Devices, s.ContextSize)
+	}
+	for _, ctx := range []string{"262144", "524288"} { // the second is above every automatic plan
+		if line, plan := warning(ctx, 5, &cardSubsetState{}); line != "" || len(plan.Devices) < 4 {
+			t.Fatalf("%s: devices %v, warning %q", ctx, plan.Devices, line)
+		}
+	}
+	// No card set holds this one: the same warning as with the switch off.
+	on, plan := warning("8388608", 5, &cardSubsetState{})
+	off, _ := warning("8388608", 5, nil)
+	if usesCardSubset(plan) || on == "" || on != off {
+		t.Fatalf("devices %v\non:  %q\noff: %q", plan.Devices, on, off)
 	}
 }

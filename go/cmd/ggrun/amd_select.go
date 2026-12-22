@@ -694,7 +694,8 @@ func vendorDeviceGPU(d vendorDevice) detect.GPU {
 		Driver: d.Display.Driver, PCIBusID: d.Display.Address, PCIGen: d.Display.LinkGen, PCILanes: d.Display.LinkWidth,
 		RootLinkGen: d.Display.RootLinkGen, RootLinkWidth: d.Display.RootLinkWidth,
 	}
-	if mbps := detect.PCIeLinkMBps(g.PCIGen, g.PCILanes); mbps > 0 {
+	// Gen 6 stays unknown here: placement and older evidence keys read this value.
+	if mbps := detect.PCIeLinkMBps(g.PCIGen, g.PCILanes); mbps > 0 && g.PCIGen <= 5 {
 		g.BandwidthMBps, g.BandwidthSource = mbps, "sysfs_link"
 	}
 	return g

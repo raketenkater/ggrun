@@ -3170,6 +3170,14 @@ func warnIfContextForcesOffload(caps *detect.Capabilities, model *placement.Mode
 		return
 	}
 	fitOpts := opts
+	if opts.CardSubset != nil {
+		// The card-subset planner keeps the cache on the cards at the typed
+		// context, and its own automatic plan uses fewer cards.
+		if plan, err := placement.Compute(caps, model, opts); err == nil && usesCardSubset(plan) {
+			return
+		}
+		fitOpts.CardSubset = nil
+	}
 	fitOpts.ContextSize = 0
 	// A prompt hook would block on a background comparison, and this must never
 	// ask the user anything.
@@ -5682,7 +5690,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 					strategy, serverArgs, oomPenalty, preflight, memoryRecovery,
 				)
 				if rerr != nil {
-					return nil, strategy, serverArgs, &preflightUnresolvedError{fmt.Errorf("memory preflight recovery failed closed: %w", rerr)}
+					return nil, strategy, serverArgs, &preflightUnresolvedError{fmt.Errorf("memory preflight recovery failed closed: %w%s", rerr, cardSubsetAdvice(strategy))}
 				}
 				if len(next.Devices) != len(strategy.Devices) {
 					preflightReplans = 0 // each card set, and then the default planner, starts over
@@ -5978,11 +5986,11 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 		}
 		if retries >= maxRetries {
 			if ok {
-				return p, strategy, serverArgs, fmt.Errorf("CUDA OOM on device %d allocating %d MiB (retry budget exhausted after %d attempts): %w", device, allocMB, retries, err)
+				return p, strategy, serverArgs, fmt.Errorf("CUDA OOM on device %d allocating %d MiB (retry budget exhausted after %d attempts): %w%s", device, allocMB, retries, err, cardSubsetAdvice(strategy))
 			}
 			if warmup {
 				recordWarmupCUDAOOM(req, cfg.CacheDir, model, strategy, be, runtimeCaps, device)
-				return p, strategy, serverArgs, fmt.Errorf("CUDA OOM on device %d during warmup (retry budget exhausted after %d attempts): %w", device, retries, err)
+				return p, strategy, serverArgs, fmt.Errorf("CUDA OOM on device %d during warmup (retry budget exhausted after %d attempts): %w%s", device, retries, err, cardSubsetAdvice(strategy))
 			}
 			return p, strategy, serverArgs, err
 		}
@@ -6020,7 +6028,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 			next, nextArgs, replanErr := replanCardSubset(req, cfg, model, be, caps, strategy, serverArgs, device,
 				oomOvershoot(caps, physicalGPUIndex(device, visibleToPhysical), allocMB), memoryRecovery)
 			if replanErr != nil {
-				return p, strategy, serverArgs, fmt.Errorf("out of memory on device %d and no other layout: %w: %w", device, replanErr, err)
+				return p, strategy, serverArgs, fmt.Errorf("out of memory on device %d and no other layout: %w: %w%s", device, replanErr, err, cardSubsetAdvice(strategy))
 			}
 			strategy, serverArgs = next, nextArgs
 			retries++
@@ -8164,7 +8172,7 @@ func cmdLaunch(args []string) {
 		}
 		if runtimeOOMRetries >= maxRuntimeOOMRetries {
 			claudeAuto.stop()
-			fmt.Fprintf(os.Stderr, "[launch] server crashed (%s, %d MiB) after %d recovery attempt(s) — giving up. The failed profile and placement cache were revoked; the recorded deficit will drive the next launch.\n", what, allocMB, runtimeOOMRetries)
+			fmt.Fprintf(os.Stderr, "[launch] server crashed (%s, %d MiB) after %d recovery attempt(s) — giving up. The failed profile and placement cache were revoked; the recorded deficit will drive the next launch.%s\n", what, allocMB, runtimeOOMRetries, cardSubsetAdvice(strategy))
 			os.Exit(1)
 		}
 
