@@ -138,6 +138,13 @@ func planDryRun(req *launchRequest, in planInputs) (plan *launchPlan, lines []st
 	if !again {
 		return plan, lines, refusal, nil
 	}
+	// Printed now, as the launch does: it explains the second plan's own notes
+	// and any refusal of it.
+	if in.Note != nil {
+		for _, line := range lines {
+			in.Note(planNote{Stream: planStderr, Text: line + "\n"})
+		}
+	}
 	first := plan
 	defer first.discardScratch()
 	next, err := parseLaunchArgs(req.OriginalArgs)
@@ -154,9 +161,9 @@ func planDryRun(req *launchRequest, in planInputs) (plan *launchPlan, lines []st
 	if planErr != nil || plan.Refusal != nil {
 		return plan, nil, nil, planErr
 	}
-	more, refusal, _ := dryRunPreflight(plan, true)
+	lines, refusal, _ = dryRunPreflight(plan, true)
 	plan.Config = first.Config // what the rest of the output reads
-	return plan, append(lines, more...), refusal, nil
+	return plan, lines, refusal, nil
 }
 
 // dryRunPreflight runs the launch's memory admission on the plan: the memory

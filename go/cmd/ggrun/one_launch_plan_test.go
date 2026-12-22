@@ -76,10 +76,9 @@ var (
 	oneLaunchAMD6     = oneLaunchHost{"", []string{"ROCm0", "ROCm1", "ROCm2", "ROCm3", "ROCm4", "ROCm5"}}
 )
 
-// oneLaunchArgv returns the backend's argv (without the binary) as the dry run
-// shows it or as the launch starts it, on a cache of its own, and the launch's
-// argv before its memory admission.
-func oneLaunchArgv(t *testing.T, host oneLaunchHost, model *placement.ModelProfile, computeMB int, launch bool, args []string) (argv, first []string) {
+// oneLaunchInputs is a dry run's request and inputs on the simulated host, with
+// a cache of its own, and the file the backend writes its argv to.
+func oneLaunchInputs(t *testing.T, host oneLaunchHost, model *placement.ModelProfile, computeMB int, args []string) (req *launchRequest, in planInputs, started string) {
 	t.Helper()
 	// A relative cache: the argv can name a chat template under it.
 	t.Chdir(t.TempDir())
@@ -91,7 +90,7 @@ func oneLaunchArgv(t *testing.T, host oneLaunchHost, model *placement.ModelProfi
 	if err != nil {
 		t.Fatalf("parse %v: %v", args, err)
 	}
-	in := goldenPlanInputs(t, model.Basename, model, be(), nil)
+	in = goldenPlanInputs(t, model.Basename, model, be(), nil)
 	root := fakeMI50Sysfs(t, len(amdPlanLinks), false)
 	name := host.inventory
 	if name == "" {
@@ -111,6 +110,15 @@ func oneLaunchArgv(t *testing.T, host oneLaunchHost, model *placement.ModelProfi
 		fakeAdmissionListing(t, mi50HIPListing(make([]int, len(host.devices))), nil)
 	}
 	in.RepairArgv = validateAndRepairBackendArgs
+	return req, in, started
+}
+
+// oneLaunchArgv returns the backend's argv (without the binary) as the dry run
+// shows it or as the launch starts it, on a cache of its own, and the launch's
+// argv before its memory admission.
+func oneLaunchArgv(t *testing.T, host oneLaunchHost, model *placement.ModelProfile, computeMB int, launch bool, args []string) (argv, first []string) {
+	t.Helper()
+	req, in, started := oneLaunchInputs(t, host, model, computeMB, args)
 	if !launch {
 		plan, _, refusal, planErr := planDryRun(req, in)
 		if planErr != nil || refusal != nil || plan.Refusal != nil {
@@ -230,6 +238,49 @@ func TestOneLaunchPlanTypedArgv(t *testing.T) {
 		for _, launch := range []bool{false, true} {
 			if got, _ := oneLaunchArgv(t, oneLaunchNVIDIA24, cases[at].model(), 600, launch, args); !slices.Equal(got, want) {
 				t.Errorf("launch=%v argv:\n%q\nwant\n%q", launch, got, want)
+			}
+		}
+	})
+}
+
+// Where a launch would plan once more, the dry run says so before the second
+// plan, so a refusal of that plan is explained.
+func TestDryRunExplainsItsSecondPlan(t *testing.T) {
+	launchOrderTestEnv(t)
+	launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "nvidia/dense-30b/second-plan"}}, func(t *testing.T) {
+		oneLaunchFakeSMI(t)
+		model := amdPlanDense30B()
+		for _, c := range []struct {
+			name    string
+			second  func() (*placement.ModelProfile, error) // what the second plan reads
+			refused func(plan *launchPlan, refusal, planErr *planError) bool
+		}{
+			{"admission refuses it", func() (*placement.ModelProfile, error) { return model, nil },
+				func(_ *launchPlan, refusal, planErr *planError) bool { return refusal != nil && planErr == nil }},
+			{"it does not plan", func() (*placement.ModelProfile, error) { return nil, os.ErrNotExist },
+				func(_ *launchPlan, _, planErr *planError) bool { return planErr != nil }},
+		} {
+			req, in, _ := oneLaunchInputs(t, oneLaunchNVIDIA24, model, 5000, []string{model.Path})
+			reads := 0
+			in.Model = func(string) (*placement.ModelProfile, error) {
+				if reads++; reads > 1 {
+					return c.second()
+				}
+				return model, nil
+			}
+			var said []string
+			in.Note = func(n planNote) {
+				if n.Stream == planStderr && strings.Contains(n.Text, "planning once more") {
+					said = append(said, fmt.Sprintf("after %d plans", reads))
+				}
+			}
+			plan, lines, refusal, planErr := planDryRun(req, in)
+			plan.discardScratch()
+			if reads != 2 || !c.refused(plan, refusal, planErr) {
+				t.Errorf("%s: %d plans, refusal %+v, error %+v", c.name, reads, refusal, planErr)
+			}
+			if !slices.Equal(said, []string{"after 1 plans"}) || strings.Contains(strings.Join(lines, ""), "planning once more") {
+				t.Errorf("%s: the second plan was announced %q, lines %q", c.name, said, lines)
 			}
 		}
 	})
