@@ -81,6 +81,42 @@ func TestSetupFindsScatteredLibrariesInNamedBuildDir(t *testing.T) {
 	}
 }
 
+func TestSetupLinksKernelFoldersAndCleanupKeepsThem(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "llama-server")
+	touch(t, bin)
+	touch(t, filepath.Join(dir, "librocblas.so.4"))
+	touch(t, filepath.Join(dir, "libhipblaslt.so.0"))
+	kernels := []string{
+		filepath.Join("rocblas", "library", "kernels.co"),
+		filepath.Join("hipblaslt", "library", "kernels.co"),
+	}
+	for _, k := range kernels {
+		touch(t, filepath.Join(dir, k))
+	}
+
+	hub, ok, err := Setup(bin)
+	if err != nil || !ok {
+		t.Fatalf("kernel folders: ok=%v err=%v", ok, err)
+	}
+	defer Cleanup(hub)
+	for _, k := range kernels {
+		if _, err := os.Stat(filepath.Join(hub, k)); err != nil {
+			t.Fatalf("hub missing %s: %v", k, err)
+		}
+	}
+
+	Cleanup(hub)
+	if _, err := os.Lstat(hub); !os.IsNotExist(err) {
+		t.Fatalf("hub still present: %v", err)
+	}
+	for _, k := range kernels {
+		if _, err := os.Stat(filepath.Join(dir, k)); err != nil {
+			t.Fatalf("Cleanup removed linked content %s: %v", k, err)
+		}
+	}
+}
+
 // A static binary (no libraries anywhere) needs no hub.
 func TestSetupAddsSonameAliasForVersionedLibs(t *testing.T) {
 	dir := t.TempDir()

@@ -55,6 +55,7 @@
 
 ### Fixed
 
+- Backends loaded through the library hub find the rocBLAS and hipBLASLt kernel folders that lie beside their libraries.
 - An out-of-memory failure of a ROCm (HIP) backend at the start, during warm-up or while serving is recognized like a CUDA one and starts the same recovery.
 - `ggrun dry-run` runs the launch's memory preflight on the argv it prints and shows the per-device result; it exits 1 when the preflight fails closed. It starts no server and writes no measurements.
 - A backend that reports a lost GPU device while serving (Vulkan `device lost`) is stopped and restarted with the same placement, with a notice, instead of failing every later request until it aborts; at most three such restarts per session.
