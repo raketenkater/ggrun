@@ -103,6 +103,14 @@ func Setup(binaryPath string) (string, bool, error) {
 		if err := os.Symlink(path, filepath.Join(hubDir, base)); err == nil {
 			seen[base] = true
 			symlinked++
+			// rocBLAS and hipBLASLt look for their GPU kernels beside the
+			// path they were loaded from, which here is the hub.
+			for _, name := range []string{"rocblas", "hipblaslt"} {
+				data := filepath.Join(filepath.Dir(path), name)
+				if fi, err := os.Stat(data); err == nil && fi.IsDir() {
+					_ = os.Symlink(data, filepath.Join(hubDir, name))
+				}
+			}
 		}
 		return nil
 	})
@@ -186,7 +194,8 @@ func StableLibraryPath(binaryPath string) (string, bool) {
 }
 
 // Cleanup removes the lib hub directory. Safe because Setup only ever returns a
-// temp directory of symlinks, never a real library directory.
+// temp directory of symlinks, never a real library directory, and RemoveAll
+// removes a link without following it.
 func Cleanup(hubDir string) {
 	if hubDir != "" {
 		os.RemoveAll(hubDir)
