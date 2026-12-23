@@ -739,7 +739,7 @@ func TestReservedGPUsWithTheCardSubsetPlanner(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		vulkan  bool
-		off     bool // without GGRUN_PLANNER
+		off     bool // GGRUN_PLANNER=general
 		results []placement.LayoutResult
 		device  string
 		cards   []string
@@ -759,8 +759,8 @@ func TestReservedGPUsWithTheCardSubsetPlanner(t *testing.T) {
 			for _, result := range c.results {
 				saveLayoutResult(t, cache, result)
 			}
-			if !c.off {
-				t.Setenv("GGRUN_PLANNER", "subset")
+			if c.off {
+				t.Setenv("GGRUN_PLANNER", "general")
 			}
 			// The loader's order is not the slots' order.
 			loader := newVulkanCards(h, "", amd[5], synthNV0, amd[1], amd[0], amd[2], amd[4], amd[3])

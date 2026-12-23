@@ -13,14 +13,14 @@ import (
 	"github.com/raketenkater/ggrun/pkg/detect"
 )
 
-// The card-subset planner (experimental, GGRUN_PLANNER=subset).
+// The card-subset planner. GGRUN_PLANNER=general switches it off.
 //
 // For an MoE whose weights and KV fit in the memory of the selected AMD cards
 // it decides which cards carry the model and how the layers are split, instead
 // of spreading the model over every selected card. A saved measurement of this
 // model, engine build and kind of cards wins; without one the rule is a layer
 // split on the fewest cards that hold the context floor, best links first.
-// Every other request is "not mine" and keeps the default planner.
+// Every other request is "not mine" and keeps the general planner.
 //
 // The planner only chooses the layout. Each candidate is priced by one ordinary
 // exact-context pass (computeResolvedStrategyCore calls planCardSubsetLayout),
@@ -31,7 +31,7 @@ const cardSubsetContextFloor = 204800
 
 // cardSubsetTag scopes evidence measured under a card-subset plan. Another set
 // of cards and a split without overrides size buffers differently, so these
-// records and the default planner's must not price or replay each other.
+// records and the general planner's must not price or replay each other.
 const cardSubsetTag = "|layout=subset-v1"
 
 // layoutTieMargin is how much slower than the fastest usable saved result
@@ -107,7 +107,7 @@ type subsetRequest struct {
 
 var errSubsetNoFit = errors.New("no card set holds the model at this context")
 
-// subsetForeignError says why a request belongs to the default planner.
+// subsetForeignError says why a request belongs to the general planner.
 type subsetForeignError string
 
 func (e subsetForeignError) Error() string { return string(e) }
@@ -121,9 +121,33 @@ const (
 	subsetForeignSizes     = subsetForeignError("this model or backend does not place layers by known sizes")
 )
 
+// CardSubsetConcerns reports whether a request is one this planner looks at: an
+// MoE model on AMD cards only. Every other request is planned as if the planner
+// did not exist.
+func CardSubsetConcerns(caps *detect.Capabilities, model *ModelProfile, opts Options) bool {
+	if model == nil || !model.IsMoE || opts.CPUMode {
+		return false
+	}
+	view, err := restrictGPUs(caps, opts.GPUs)
+	if err != nil || view == nil || len(view.GPUs) == 0 {
+		return false
+	}
+	for i, g := range view.GPUs {
+		if g.Driver != "amdgpu" || g.Index != i {
+			return false
+		}
+	}
+	return true
+}
+
 // computeCardSubset plans the request with this planner when it is one of its
-// class, otherwise with the default one.
+// class, otherwise with the general one.
 func computeCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Strategy, error) {
+	general := opts
+	general.CardSubset = nil
+	if !CardSubsetConcerns(caps, model, opts) {
+		return Compute(caps, model, general)
+	}
 	// The graph coefficient stays on the profile once read. Each planner reads
 	// the one of its own scope.
 	model.MeasuredComputeCoefficient = 0
@@ -133,8 +157,7 @@ func computeCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Opti
 		return s, nil
 	}
 	model.MeasuredComputeCoefficient = 0
-	opts.CardSubset = nil
-	s, err := Compute(caps, model, opts)
+	s, err := Compute(caps, model, general)
 	if note == "" {
 		return s, err
 	}
@@ -145,36 +168,27 @@ func computeCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Opti
 	return s, nil
 }
 
-// cardSubsetClass checks everything known before a plan. Only MoE models on AMD
-// cards concern this planner; a request among them that it leaves to the default
-// planner comes back with the reason.
-func cardSubsetClass(gpus []detect.GPU, model *ModelProfile, opts Options) (concerned bool, why error) {
-	if model == nil || !model.IsMoE || len(gpus) == 0 || opts.CPUMode {
-		return false, nil
-	}
-	for i, g := range gpus {
-		if g.Driver != "amdgpu" || g.Index != i {
-			return false, nil
-		}
-	}
+// cardSubsetClass checks everything known before a plan of a request that
+// concerns this planner. The error is the reason to leave it to the general one.
+func cardSubsetClass(model *ModelProfile, opts Options) error {
 	n := model.NumLayers
 	switch {
 	case opts.CardSubset.UserPlaced:
-		return true, subsetForeignPlaced
+		return subsetForeignPlaced
 	case strings.EqualFold(strings.TrimSpace(opts.KVPlacement), "cpu"):
-		return true, subsetForeignKV
+		return subsetForeignKV
 	case opts.MMProjPath != "":
-		return true, subsetForeignProjector
+		return subsetForeignProjector
 	case len(opts.Companions) > 0:
-		return true, subsetForeignCompanion
+		return subsetForeignCompanion
 	case model.ByteWeightedLayerSplit || n <= 0 || len(model.NonExpertLayerBytes) < n || len(model.ExpertLayerBytes) < n:
-		return true, subsetForeignSizes
+		return subsetForeignSizes
 	}
-	return true, nil
+	return nil
 }
 
 func subsetForeignNote(why error) string {
-	return fmt.Sprintf("layout: %v, so the default planner runs", why)
+	return fmt.Sprintf("layout: %v, so the general planner runs", why)
 }
 
 type subsetPlanner struct {
@@ -190,23 +204,21 @@ type subsetPlanner struct {
 	maxCard int
 }
 
-// planCardSubset returns the plan with its reason line, or nil when the default
+// planCardSubset returns the plan with its reason line, or nil when the general
 // planner must run; note then says why, if the user should know.
 func planCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Strategy, string) {
 	view, err := restrictGPUs(caps, opts.GPUs)
 	if err != nil || view == nil {
 		return nil, ""
 	}
-	if concerned, why := cardSubsetClass(view.GPUs, model, opts); why != nil {
+	if why := cardSubsetClass(model, opts); why != nil {
 		return nil, subsetForeignNote(why)
-	} else if !concerned {
-		return nil, ""
 	}
 	cs := opts.CardSubset
 	p := &subsetPlanner{caps: caps, model: model, opts: opts, gpus: view.GPUs, quality: opts.KVQuality,
 		auto: opts.ContextSize <= 0, floor: opts.ContextSize, minCard: 1, maxCard: len(view.GPUs)}
 	if cs.Mode != "" && cs.Mode != layoutSplitLayer {
-		return nil, fmt.Sprintf("layout: %s split is not usable yet; the default planner runs", cs.Mode)
+		return nil, fmt.Sprintf("layout: %s split is not usable yet; the general planner runs", cs.Mode)
 	}
 	if cs.Cards > 0 {
 		p.minCard, p.maxCard = cs.Cards, min(cs.Cards, p.maxCard)
@@ -227,7 +239,7 @@ func planCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options
 
 	s, why, err := p.choose()
 	if s == nil {
-		// Anything but a lack of card memory is the default planner's to report.
+		// Anything but a lack of card memory is the general planner's to report.
 		var foreign subsetForeignError
 		switch {
 		case errors.Is(err, errSubsetNoFit):
@@ -514,9 +526,9 @@ func (p *subsetPlanner) noFitNote() string {
 		basis = "after a memory refusal"
 	}
 	if n := p.opts.CardSubset.Cards; n > 0 {
-		return fmt.Sprintf("layout: %s %s:%d does not hold %d tokens, so the default planner runs; %s fully in the memory of %d cards", basis, layoutSplitLayer, n, p.floor, largest, n)
+		return fmt.Sprintf("layout: %s %s:%d does not hold %d tokens, so the general planner runs; %s fully in the memory of %d cards", basis, layoutSplitLayer, n, p.floor, largest, n)
 	}
-	return fmt.Sprintf("layout: %s the selected cards do not hold %d tokens, so the default planner runs; %s fully in card memory", basis, p.floor, largest)
+	return fmt.Sprintf("layout: %s the selected cards do not hold %d tokens, so the general planner runs; %s fully in card memory", basis, p.floor, largest)
 }
 
 // planCardSubsetLayout is the planner's part of one exact-context pass: it
@@ -731,7 +743,7 @@ func onDevices(s *Strategy, values []int, n int) []int {
 }
 
 // sameCardLayout reports whether a saved strategy has the layout this planner
-// just decided. The default planner never meets such a record: it is stored under
+// just decided. The general planner never meets such a record: it is stored under
 // a key of its own (VerifiedScopeKeyFor).
 func sameCardLayout(saved, decided *Strategy) bool {
 	return slices.Equal(saved.Devices, decided.Devices) && saved.SplitMode == decided.SplitMode &&

@@ -120,6 +120,19 @@ While `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` d
 is installed at all when `RESERVED_GPUS` is set, a numeric `--gpus` is refused: the
 numbers are `nvidia-smi`'s, and could name an AMD card then.
 
+**Which of the cards a model uses.** An MoE model that fits in the memory of the selected
+AMD cards goes on the fewest of them that hold it with 204,800 tokens of context (or the
+model's own limit, if that is lower), the cards with the fastest links first, and gets
+the largest context those cards hold. The others stay free. With `--ctx-size` the cards
+are chosen for that context instead. A layout measured earlier and saved with
+`ggrun layout-result add` goes before this rule: the fastest that fits, or one on fewer
+cards that is at most 3% slower. One line of the launch and of `ggrun dry-run` names the
+cards and the reason. All other launches are planned as on other vendors' cards: dense
+models, models that do not fit (the line then says which context would), and launches with
+a draft model, a vision projector or placement flags such as `--tensor-split`.
+`GGRUN_PLANNER=general` plans every launch that way; `GGRUN_PLANNER_LAYOUT=layer:4` asks
+for four cards.
+
 **Temperature stop.** A launch on selected AMD cards (`amd:`, `pci:`) always
 runs with one. Each card stops at its own critical junction and memory
 temperature as amdgpu reports them (`temp2_crit` and `temp3_crit` in the card's hwmon

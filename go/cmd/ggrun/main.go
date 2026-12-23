@@ -866,7 +866,7 @@ type launchRequest struct {
 	// amdProfile is the COMPUTE power profile plan of a Vulkan AMD selection
 	// (amd_profile.go); nil otherwise.
 	amdProfile *amdProfilePlan
-	// cardSubset is the experimental card-subset planner's state for this
+	// cardSubset is the card-subset planner's state for this
 	// launch (card_subset.go); nil when it is off.
 	cardSubset *cardSubsetState
 	// verifiedScopeKey is this launch's verified-config key, fixed at the
@@ -3152,13 +3152,13 @@ func warnIfContextForcesOffload(caps *detect.Capabilities, model *placement.Mode
 		return
 	}
 	fitOpts := opts
-	if opts.CardSubset != nil {
+	fitOpts.CardSubset = nil
+	if opts.CardSubset != nil && placement.CardSubsetConcerns(caps, model, opts) {
 		// The card-subset planner keeps the cache on the cards at the typed
 		// context, and its own automatic plan uses fewer cards.
 		if plan, err := placement.Compute(caps, model, opts); err == nil && usesCardSubset(plan) {
 			return
 		}
-		fitOpts.CardSubset = nil
 	}
 	fitOpts.ContextSize = 0
 	// A prompt hook would block on a background comparison, and this must never
@@ -5680,7 +5680,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 					return nil, strategy, serverArgs, &preflightUnresolvedError{fmt.Errorf("memory preflight recovery failed closed: %w%s", rerr, cardSubsetAdvice(strategy))}
 				}
 				if len(next.Devices) != len(strategy.Devices) {
-					preflightReplans = 0 // each card set, and then the default planner, starts over
+					preflightReplans = 0 // each card set, and then the general planner, starts over
 				}
 				strategy, serverArgs = next, nextArgs
 				fmt.Fprintf(os.Stderr,

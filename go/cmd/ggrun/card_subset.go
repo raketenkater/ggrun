@@ -13,11 +13,12 @@ import (
 	"github.com/raketenkater/ggrun/pkg/placement"
 )
 
-// The launch side of the experimental card-subset planner
-// (placement.CardSubsetOptions): the environment switch, the plans this launch
-// saw refused, and the store of measured layouts.
+// The launch side of the card-subset planner (placement.CardSubsetOptions): the
+// environment switch, the plans this launch saw refused, and the store of
+// measured layouts. The planner is on; it leaves every launch that is not an MoE
+// on AMD cards alone.
 //
-//	GGRUN_PLANNER=subset          switch it on
+//	GGRUN_PLANNER=general         plan such models with the general planner too
 //	GGRUN_PLANNER_LAYOUT=layer:3  consider only this split mode and card count
 
 type cardSubsetState struct {
@@ -26,7 +27,7 @@ type cardSubsetState struct {
 	refused []placement.CardSubsetRefusal
 	results []placement.LayoutResult
 	loaded  bool
-	// off ends the planner for this launch: once the default planner's plan is
+	// off ends the planner for this launch: once the general planner's plan is
 	// the one to run, recovery must not switch planners in between.
 	off  bool
 	note string // the last layout line of this launch's plans
@@ -35,11 +36,11 @@ type cardSubsetState struct {
 // cardSubsetFromEnv reads the switch; nil when the planner is off.
 func cardSubsetFromEnv(getenv func(string) string) (*cardSubsetState, error) {
 	switch planner := strings.TrimSpace(getenv("GGRUN_PLANNER")); planner {
-	case "":
+	case "", "subset":
+	case "general":
 		return nil, nil
-	case "subset":
 	default:
-		return nil, fmt.Errorf("GGRUN_PLANNER=%q: the only planner to name is subset", planner)
+		return nil, fmt.Errorf("GGRUN_PLANNER=%q: use general, or subset (the default)", planner)
 	}
 	st := &cardSubsetState{}
 	if layout := getenv("GGRUN_PLANNER_LAYOUT"); layout != "" {
@@ -52,7 +53,7 @@ func cardSubsetFromEnv(getenv func(string) string) (*cardSubsetState, error) {
 }
 
 // options is the planner's part of the placement options; nil leaves the plan
-// to the default planner.
+// to the general planner.
 func (st *cardSubsetState) options(req *launchRequest, cacheDir string) *placement.CardSubsetOptions {
 	if st == nil || st.off {
 		return nil
@@ -85,7 +86,7 @@ func (st *cardSubsetState) settle(strategy *placement.Strategy, show bool) {
 
 // withoutPlannedDevices drops the --device list the planner wrote: like the
 // split it is a placement decision, not part of the launch a crash log is
-// filed under. The default planner names a device only without a split.
+// filed under. The general planner names a device only without a split.
 func (st *cardSubsetState) withoutPlannedDevices(req *launchRequest, args []string) []string {
 	if st == nil || userPlacedLayers(req) || !slices.Contains(args, "--tensor-split") {
 		return args
@@ -115,7 +116,7 @@ func cardSubsetAdvice(strategy *placement.Strategy) string {
 	if cards < len(strategy.TensorSplit) {
 		more = fmt.Sprintf(" GGRUN_PLANNER_LAYOUT=%s:%d,", strategy.SplitMode, cards+1)
 	}
-	return fmt.Sprintf("\n[planner] the last layout was %s:%d at %d tokens; try a smaller --ctx-size,%s or unset GGRUN_PLANNER for the default planner",
+	return fmt.Sprintf("\n[planner] the last layout was %s:%d at %d tokens; try a smaller --ctx-size,%s or GGRUN_PLANNER=general for the general planner",
 		strategy.SplitMode, cards, strategy.ContextSize, more)
 }
 
@@ -134,7 +135,7 @@ func userPlacedLayers(req *launchRequest) bool {
 }
 
 // replanCardSubset answers a refused card-subset plan: less context on the same
-// cards, then a larger set, then the default planner. device indexes the
+// cards, then a larger set, then the general planner. device indexes the
 // launch's GPUs. It never returns an argv this launch refused.
 func replanCardSubset(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities,
 	failed *placement.Strategy, failedArgs []string, device, deficitMB int, recovery *launchMemoryRecovery,

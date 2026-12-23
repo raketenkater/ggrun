@@ -132,7 +132,7 @@ func TestCardSubsetPlanProperties(t *testing.T) {
 		}
 		s, note := planCardSubset(caps, model, opts)
 		if s == nil {
-			if !strings.Contains(note, "the default planner runs") {
+			if !strings.Contains(note, "the general planner runs") {
 				t.Fatalf("no plan and no reason: %q", note)
 			}
 			continue
@@ -169,7 +169,7 @@ func TestCardSubsetPlanProperties(t *testing.T) {
 	}
 }
 
-// The class gate: every other request gets exactly the default planner's plan.
+// The class gate: every other request gets exactly the general planner's plan.
 // An MoE model on AMD cards is told why.
 func TestCardSubsetLeavesOtherRequestsAlone(t *testing.T) {
 	for _, c := range []struct {
@@ -181,6 +181,13 @@ func TestCardSubsetLeavesOtherRequestsAlone(t *testing.T) {
 			m.SizeBytes, m.TotalSizeMB = m.NonExpertBytes, int(m.NonExpertBytes>>20)
 		}},
 		{"another vendor", "", func(c *detect.Capabilities, _ *ModelProfile, _ *Options) { c.GPUs[2].Driver = "nvidia" }},
+		{"no AMD card", "", func(c *detect.Capabilities, _ *ModelProfile, _ *Options) {
+			for i := range c.GPUs {
+				c.GPUs[i].Driver = "nvidia"
+			}
+		}},
+		{"no GPU", "", func(c *detect.Capabilities, _ *ModelProfile, _ *Options) { c.GPUs = nil }},
+		{"CPU mode", "", func(_ *detect.Capabilities, _ *ModelProfile, o *Options) { o.CPUMode = true }},
 		{"typed placement", "the command line places the layers", func(_ *detect.Capabilities, _ *ModelProfile, o *Options) { o.CardSubset.UserPlaced = true }},
 		{"KV on the CPU", "the KV cache is not on the cards", func(_ *detect.Capabilities, _ *ModelProfile, o *Options) { o.KVPlacement = "cpu" }},
 		{"companion", "a companion model", func(_ *detect.Capabilities, _ *ModelProfile, o *Options) {
@@ -200,11 +207,17 @@ func TestCardSubsetLeavesOtherRequestsAlone(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			caps, model, opts := subsetTestCaps(8, 8, 4, 16), subsetTestModel(48, 1200), subsetTestOptions(t)
 			c.change(caps, model, &opts)
+			if c.note == "" {
+				model.MeasuredComputeCoefficient = 20 // read by an earlier plan
+			}
 			got := mustCompute(t, caps, model, opts)
+			if c.note == "" && model.MeasuredComputeCoefficient != 20 {
+				t.Errorf("the profile's graph coefficient is now %g", model.MeasuredComputeCoefficient)
+			}
 			opts.CardSubset = nil
 			want := mustCompute(t, caps, model, opts)
 			note := got.LayoutNote
-			if (note == "") != (c.note == "") || !strings.Contains(note, c.note) || note != "" && !strings.Contains(note, "the default planner runs") {
+			if (note == "") != (c.note == "") || !strings.Contains(note, c.note) || note != "" && !strings.Contains(note, "the general planner runs") {
 				t.Errorf("note %q, want %q", note, c.note)
 			}
 			got.LayoutNote = ""
@@ -240,7 +253,7 @@ func TestCardSubsetStatesTheLargestContextThatWouldFit(t *testing.T) {
 }
 
 // A refused plan loses context on the same cards down to the floor, then gets a
-// larger card set, then the default planner; no plan comes back.
+// larger card set, then the general planner; no plan comes back.
 func TestCardSubsetAnswersRefusals(t *testing.T) {
 	model, caps := subsetTestModel(48, 1200), subsetTestCaps(8, 8, 4, 4, 16)
 	run := func(opts Options, device, deficitMB int) (cards []int, contexts []int) {
@@ -364,16 +377,16 @@ func TestCardSubsetVerifiedRecord(t *testing.T) {
 	plain.CardSubset = nil
 	theirs := mustCompute(t, caps, model, plain)
 	if theirs.VerifiedConfigReused || len(theirs.Devices) != 0 {
-		t.Fatalf("the default planner replayed the record: %+v", theirs)
+		t.Fatalf("the general planner replayed the record: %+v", theirs)
 	}
 	if VerifiedScopeKeyFor("launch-scope", theirs) != "launch-scope" {
-		t.Fatal("the default planner's key changed")
+		t.Fatal("the general planner's key changed")
 	}
 	if _, err := SaveVerifiedConfig(opts.CacheDir, VerifiedConfigToRecord("launch-scope", model.Basename, theirs, "engine-a", "/x/llama-server", "", "")); err != nil {
 		t.Fatal(err)
 	}
 	if again := mustCompute(t, caps, model, opts); !again.VerifiedConfigReused || !slices.Equal(again.Devices, s.Devices) {
-		t.Fatalf("the default planner's record disturbed the planner's: %+v", again)
+		t.Fatalf("the general planner's record disturbed the planner's: %+v", again)
 	}
 }
 
@@ -392,7 +405,7 @@ func TestCardSubsetPlacementCacheRoundTrip(t *testing.T) {
 	want := mustCompute(t, caps, model, opts)
 	opts.CacheFile = path
 	if got := mustCompute(t, caps, model, opts); len(got.Devices) != 0 || got.OTString != want.OTString || !slices.Equal(got.TensorSplit, want.TensorSplit) {
-		t.Fatalf("the default planner read a card-subset record: split %v, want %v", got.TensorSplit, want.TensorSplit)
+		t.Fatalf("the general planner read a card-subset record: split %v, want %v", got.TensorSplit, want.TensorSplit)
 	}
 }
 
@@ -409,7 +422,7 @@ func TestCardSubsetEvidenceHasItsOwnScope(t *testing.T) {
 	}
 	record(ScopedBackendCacheTag("rocm", ""))
 	if same := mustCompute(t, caps, model, opts); same.ContextSize != s.ContextSize || !slices.Equal(same.TensorSplit, s.TensorSplit) {
-		t.Fatalf("the default planner's evidence moved the plan to %d tokens, %v", same.ContextSize, same.TensorSplit)
+		t.Fatalf("the general planner's evidence moved the plan to %d tokens, %v", same.ContextSize, same.TensorSplit)
 	}
 	record(CardSubsetScopedTag(ScopedBackendCacheTag("rocm", ""), true))
 	if moved := mustCompute(t, caps, model, opts); moved.ContextSize >= s.ContextSize {
@@ -430,8 +443,8 @@ func TestCardSubsetGrowthHasItsOwnScope(t *testing.T) {
 		expertMB, used, grow int
 		widths               []int
 	}{
-		{"the default planner's growth and a card-subset plan", true, subset, plain, 1200, 0, 6000, []int{8, 8, 4, 4, 16}},
-		{"a card-subset plan's growth and the default planner", false, plain, subset, 1500, 12000, 2048, []int{8, 8, 4}},
+		{"the general planner's growth and a card-subset plan", true, subset, plain, 1200, 0, 6000, []int{8, 8, 4, 4, 16}},
+		{"a card-subset plan's growth and the general planner", false, plain, subset, 1500, 12000, 2048, []int{8, 8, 4}},
 	} {
 		for _, estimated := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, estimated %v", c.name, estimated), func(t *testing.T) {
@@ -484,7 +497,7 @@ func TestCardSubsetGrowthHasItsOwnScope(t *testing.T) {
 }
 
 // The graph coefficient is read once per profile, so a request that falls back
-// to the default planner must not keep the card-subset plans' one.
+// to the general planner must not keep the card-subset plans' one.
 func TestCardSubsetFallbackReadsItsOwnCoefficient(t *testing.T) {
 	model, caps, opts := subsetTestModel(48, 2600), subsetTestCaps(8, 8, 4), subsetTestOptions(t)
 	off := opts
@@ -497,7 +510,7 @@ func TestCardSubsetFallbackReadsItsOwnCoefficient(t *testing.T) {
 		}
 	}
 	got := mustCompute(t, caps, model, opts)
-	if len(got.Devices) != 0 || !strings.Contains(got.LayoutNote, "default planner") {
+	if len(got.Devices) != 0 || !strings.Contains(got.LayoutNote, "general planner") {
 		t.Fatalf("not a fallback: devices %v, %s", got.Devices, got.LayoutNote)
 	}
 	if model.MeasuredComputeCoefficient != 0 || !slices.Equal(got.Args("m.gguf", 8081), want.Args("m.gguf", 8081)) {

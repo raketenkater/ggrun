@@ -114,7 +114,7 @@ type Strategy struct {
 	// carries the split over exactly those. Empty means every selected GPU.
 	Devices []int `json:"devices,omitempty"`
 	// LayoutNote says in one line which layout the card-subset planner chose
-	// and why, or why it left the plan to the default planner.
+	// and why, or why it left the plan to the general planner.
 	LayoutNote string `json:"layout_note,omitempty"`
 	// subsetNeedMB is the card-subset planner's price of each selected GPU.
 	subsetNeedMB []int
@@ -919,8 +919,8 @@ type Options struct {
 	OpOffloadMinBatchEnv    string
 	OpOffloadMinBatchEnvSet bool
 
-	// CardSubset, when set, lets the experimental card-subset planner decide
-	// the plans of its model class (see cardsubset.go).
+	// CardSubset, when set, lets the card-subset planner decide the plans of
+	// its model class (see cardsubset.go).
 	CardSubset *CardSubsetOptions
 	// subset is that planner's own request to one exact-context pass.
 	subset *subsetRequest
