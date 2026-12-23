@@ -18,8 +18,9 @@ import (
 
 // Saved layout measurements for the card-subset planner: one JSON file in the
 // cache directory. A script outside ggrun measures a layout and adds a record
-// with `ggrun layout-result add`; the planner takes the fastest record of the
-// same model file, engine build and kind of cards that still fits.
+// with `ggrun layout-result add`; of the records of the same model file, engine
+// build and kind of cards that still fit, the planner takes the fastest, or one
+// on fewer cards that is about as fast (layoutTieMargin).
 
 // LayoutResultsSchemaVersion is the file's schema. Another version is ignored
 // and never overwritten.

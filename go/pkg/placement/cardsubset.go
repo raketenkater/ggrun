@@ -34,6 +34,10 @@ const cardSubsetContextFloor = 204800
 // records and the default planner's must not price or replay each other.
 const cardSubsetTag = "|layout=subset-v1"
 
+// layoutTieMargin is how much slower than the fastest usable saved result
+// another one may be and still count as equally fast.
+const layoutTieMargin = 0.03
+
 // CardSubsetOptions switches the planner on for one launch.
 type CardSubsetOptions struct {
 	// UserPlaced marks a request with its own placement flags (tensor split,
@@ -257,7 +261,7 @@ func (p *subsetPlanner) cap(slots int) int {
 }
 
 // choose applies the choice rules in order: a refused plan's own cards with
-// less context, the fastest saved result that fits, the rule.
+// less context, the saved result savedResult picks, the rule.
 func (p *subsetPlanner) choose() (s *Strategy, why string, err error) {
 	if refused := p.opts.CardSubset.Refused; len(refused) > 0 {
 		last := refused[len(refused)-1].Plan
@@ -283,8 +287,8 @@ func (p *subsetPlanner) choose() (s *Strategy, why string, err error) {
 		p.minCard = max(p.minCard, len(last.Devices)+1)
 		why = "after a memory refusal: "
 	}
-	if s, r := p.fastestResult(); s != nil {
-		return s, fmt.Sprintf("%ssaved result of %s, %.0f s for a turn at 30k plus one at 100k depth", why, r.day(), r.turnSeconds()), nil
+	if s, saved := p.savedResult(); s != nil {
+		return s, why + saved, nil
 	}
 	s, err = p.try(p.floor, p.slots(), subsetRequest{}, nil)
 	if err != nil {
@@ -406,12 +410,13 @@ func (p *subsetPlanner) final(s *Strategy, result *Strategy) *Strategy {
 	return s
 }
 
-// fastestResult plans the fastest saved result that matches the launch and
-// fits.
-func (p *subsetPlanner) fastestResult() (*Strategy, *LayoutResult) {
+// savedResult plans a saved result that matches the launch and fits, and says
+// which: of those within layoutTieMargin of the fastest one, the one on the
+// fewest cards, then the faster.
+func (p *subsetPlanner) savedResult() (*Strategy, string) {
 	engine := strings.TrimSpace(p.opts.BackendIdentity)
 	if engine == "" || p.opts.SkipCachedConfig {
-		return nil, nil
+		return nil, ""
 	}
 	model := SpecTargetIdentity(p.model)
 	var usable []*LayoutResult
@@ -423,7 +428,15 @@ func (p *subsetPlanner) fastestResult() (*Strategy, *LayoutResult) {
 		}
 	}
 	slices.SortStableFunc(usable, func(a, b *LayoutResult) int { return cmp.Compare(a.turnSeconds(), b.turnSeconds()) })
+	var best *Strategy
+	var fastest, chosen *LayoutResult
 	for _, r := range usable {
+		if fastest != nil && r.turnSeconds() > fastest.turnSeconds()*(1+layoutTieMargin) {
+			break
+		}
+		if chosen != nil && len(r.Cards) >= len(chosen.Cards) {
+			continue
+		}
 		devices, ok := matchLayoutCards(r.Cards, p.gpus)
 		bounds, cut := residentCutOfSplit(r.LayerSplit, p.model.NumLayers)
 		if !ok || !cut {
@@ -439,9 +452,19 @@ func (p *subsetPlanner) fastestResult() (*Strategy, *LayoutResult) {
 		if s == nil || !strings.EqualFold(s.KVType, r.KVType) || s.BatchSize != r.BatchSize || s.UBatchSize != r.UBatchSize {
 			continue
 		}
-		return p.final(s, s), r
+		if fastest == nil {
+			fastest = r
+		}
+		best, chosen = s, r
 	}
-	return nil, nil
+	if best == nil {
+		return nil, ""
+	}
+	why := fmt.Sprintf("saved result of %s, %.0f s for a turn at 30k plus one at 100k depth", chosen.day(), chosen.turnSeconds())
+	if chosen != fastest {
+		why += fmt.Sprintf(", within %.0f%% of the fastest that fits, on fewer cards", 100*layoutTieMargin)
+	}
+	return p.final(best, best), why
 }
 
 func (p *subsetPlanner) note(s *Strategy, why string) string {
