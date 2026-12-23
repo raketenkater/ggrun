@@ -106,9 +106,8 @@ func Setup(binaryPath string) (string, bool, error) {
 			// rocBLAS and hipBLASLt look for their GPU kernels beside the
 			// path they were loaded from, which here is the hub.
 			for _, name := range []string{"rocblas", "hipblaslt"} {
-				data := filepath.Join(filepath.Dir(path), name)
-				if fi, err := os.Stat(data); err == nil && fi.IsDir() {
-					_ = os.Symlink(data, filepath.Join(hubDir, name))
+				if strings.HasPrefix(base, "lib"+name+".") {
+					_ = os.Symlink(filepath.Join(filepath.Dir(path), name), filepath.Join(hubDir, name))
 				}
 			}
 		}

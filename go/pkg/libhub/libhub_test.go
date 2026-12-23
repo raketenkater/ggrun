@@ -86,6 +86,7 @@ func TestSetupLinksKernelFoldersAndCleanupKeepsThem(t *testing.T) {
 	bin := filepath.Join(dir, "llama-server")
 	touch(t, bin)
 	touch(t, filepath.Join(dir, "librocblas.so.4"))
+	touch(t, filepath.Join(dir, "libhipblaslt.so.0"))
 	kernels := []string{
 		filepath.Join("rocblas", "library", "kernels.co"),
 		filepath.Join("hipblaslt", "library", "kernels.co"),
