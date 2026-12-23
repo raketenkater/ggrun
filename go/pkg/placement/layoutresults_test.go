@@ -105,7 +105,8 @@ func TestLayoutResultsRefuseBadRecordsAndFiles(t *testing.T) {
 }
 
 // A record without both depths, for another model, build or kind of card never
-// competes; the fastest of the rest does, unless it no longer fits.
+// competes; the fastest of the rest that still fits wins, or the one on the
+// fewest cards among those at most 3 % slower than it.
 func TestCardSubsetChoosesTheFastestResultThatFits(t *testing.T) {
 	model, caps := subsetTestModel(48, 1200), subsetTestCaps(8, 8, 8, 4, 16)
 	result := func(split []float64, decodeTPS float64, widths ...int) LayoutResult {
@@ -121,6 +122,15 @@ func TestCardSubsetChoosesTheFastestResultThatFits(t *testing.T) {
 	three := result([]float64{16.5, 16, 16.5}, 20, 8, 8, 4)
 	four := result([]float64{12.5, 12, 12, 12.5}, 25, 16, 8, 8, 8)
 	with := func(r LayoutResult, change func(*LayoutResult)) LayoutResult { change(&r); return r }
+	// The same layout with another turn time: 15 s of prompt, the rest decode.
+	in := func(seconds float64, r LayoutResult) LayoutResult {
+		r.Rows = result(nil, 1000/(seconds-15)).Rows
+		return r
+	}
+	two := result([]float64{24.5, 24.5}, 20, 16, 8) // does not fit
+	otherThree := result([]float64{16.5, 16, 16.5}, 20, 16, 8, 8)
+	five := result([]float64{10.5, 10, 10, 10, 8.5}, 20, 16, 8, 8, 8, 4)
+	const plain, tie = " s for a turn at 30k plus one at 100k depth; ", "depth, within 3% of the fastest that fits, on fewer cards; "
 	for name, c := range map[string]struct {
 		results []LayoutResult
 		change  func(*Options)
@@ -141,6 +151,16 @@ func TestCardSubsetChoosesTheFastestResultThatFits(t *testing.T) {
 		"restricted":          {results: []LayoutResult{three, four}, change: func(o *Options) { o.CardSubset.Mode, o.CardSubset.Cards = "layer", 3 }, want: "[0 1 3]", note: "saved result"},
 		"typed microbatch":    {results: []LayoutResult{four}, change: func(o *Options) { o.UBatchSize, o.UBatchSizeExplicit = 256, true }, want: "[0 1 4]", note: "fewest cards"},
 		"measurements unread": {results: []LayoutResult{four}, change: func(o *Options) { o.SkipCachedConfig = true }, want: "[0 1 4]", note: "fewest cards"},
+		"tie":                 {results: []LayoutResult{in(100, four), in(100.1, three)}, want: "[0 1 3]", note: "100 s for a turn at 30k plus one at 100k " + tie},
+		"just inside":         {results: []LayoutResult{in(102.9, three), in(100, four)}, want: "[0 1 3]", note: tie},
+		"just outside":        {results: []LayoutResult{in(103.1, three), in(100, four)}, want: "[4 0 1 2]", note: plain},
+		"fewer cards faster":  {results: []LayoutResult{in(101, four), in(100, three)}, want: "[0 1 3]", note: plain},
+		"no drift in a chain": {results: []LayoutResult{in(100, five), in(102, four), in(104, three)}, want: "[4 0 1 2]", note: tie},
+		"unfit is no measure": {results: []LayoutResult{in(98, two), in(100, four), in(102, three)}, want: "[0 1 3]", note: tie},
+		"mismatch no measure": {results: []LayoutResult{with(in(96, four), func(r *LayoutResult) { r.KVType = "f16" }), in(100, three)}, want: "[0 1 3]", note: plain},
+		"unfit in the margin": {results: []LayoutResult{in(100, four), in(101, two)}, want: "[4 0 1 2]", note: plain},
+		"equal card counts":   {results: []LayoutResult{in(102, three), in(101, otherThree), in(100, four)}, want: "[4 0 1]", note: "101 s for a turn at 30k plus one at 100k " + tie},
+		"restricted tie":      {results: []LayoutResult{in(100, four), in(101, three)}, change: func(o *Options) { o.CardSubset.Mode, o.CardSubset.Cards = "layer", 4 }, want: "[4 0 1 2]", note: plain},
 	} {
 		t.Run(name, func(t *testing.T) {
 			opts := subsetTestOptions(t)
