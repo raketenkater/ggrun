@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -760,6 +761,11 @@ func TestJunctionMarginZeroIsKept(t *testing.T) {
 	}
 	if !savedAndLoaded(t, cfg).AMDJunctionCritMarginZero {
 		t.Fatal("a margin of 0 was lost by a save")
+	}
+	// The display tells the choice apart from an unset margin.
+	line := regexp.MustCompile(`AMD_JUNCTION_CRIT_MARGIN_C:\s+(\S+)`)
+	if unset, zero := line.FindStringSubmatch(Defaults().Show()), line.FindStringSubmatch(cfg.Show()); unset == nil || zero == nil || unset[1] != "(empty)" || zero[1] != "0" {
+		t.Fatalf("shown unset %q, set to 0 %q", unset, zero)
 	}
 }
 

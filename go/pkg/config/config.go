@@ -1023,7 +1023,10 @@ func (c *Config) Show() string {
 		case "AMD_JUNCTION_STOP_C":
 			val = strconv.Itoa(c.AMDJunctionStopC)
 		case "AMD_JUNCTION_CRIT_MARGIN_C":
-			val = strconv.Itoa(c.AMDJunctionCritMarginC)
+			// Unset means the built-in margin; 0 switches it off.
+			if c.AMDJunctionCritMarginC > 0 || c.AMDJunctionCritMarginZero {
+				val = strconv.Itoa(c.AMDJunctionCritMarginC)
+			}
 		case "AMD_MEM_STOP_C":
 			val = strconv.Itoa(c.AMDMemStopC)
 		case "NGRAM_STAGING":
