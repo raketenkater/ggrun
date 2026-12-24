@@ -7765,7 +7765,7 @@ func cmdLaunch(args []string) {
 		active := controller.Store{CacheDir: cfg.CacheDir}.IsActiveBuild(scope, controller.HashArgs(evidenceArgs(req, serverArgs)), be.Identity)
 		mode := effectiveCalibrationMode(req)
 		if !active {
-			functional := controller.Store{CacheDir: cfg.CacheDir}.ReachedFunctional(scope, controller.HashArgs(evidenceArgs(req, serverArgs)))
+			functional := controller.Store{CacheDir: cfg.CacheDir}.ReachedFunctional(scope, controller.HashArgs(evidenceArgs(req, serverArgs)), be.Identity)
 			if degradedBaselinePersistable(mode, pendingCalibration, functional) {
 				// Only the decision is kept: the profile did not pass every canary,
 				// so no verified config or placement cache is written for it.
