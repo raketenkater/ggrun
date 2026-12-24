@@ -1,6 +1,12 @@
 package config
 
-import "slices"
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+)
 
 // Kind is the type of an option's value.
 type Kind int
@@ -19,7 +25,7 @@ type Route int
 const (
 	Planned    Route = iota // parseLaunchArgs
 	PassedOn                // llama-server; ggrun hands the flag on
-	FromConfig              // nobody: the value is only read from the config
+	FromConfig              // MergeArgs, which sets the value in the launch's Config
 )
 
 // Screen is where the terminal interface shows an option.
@@ -34,7 +40,8 @@ const (
 // Auto leaves an option to ggrun, in every place where it can be set.
 const Auto = "auto"
 
-// Option is one value ggrun chooses unless the user sets it.
+// Option is one value ggrun chooses unless the user sets it. A flag wins over
+// the config file, the config file over the automatic value.
 type Option struct {
 	Name  string
 	Group string
@@ -114,7 +121,7 @@ var Options = []Option{
 	{Name: "parallel", Group: "Context and cache", Label: "Parallel", Kind: Number, Min: 1, Automatic: "1, more for Claude Code",
 		Help: "requests served at the same time", Flags: []string{"--parallel"}, Key: "PARALLEL", Screen: SettingsScreen},
 	{Name: "flash-attn", Group: "Context and cache", Label: "Flash attention", Kind: Choice, Values: []string{Auto, "on", "off"}, Automatic: "on, unless the cache is in RAM",
-		Help: "faster attention with less memory", Flags: []string{"--flash-attn", "-fa"}, Route: PassedOn, Unplanned: true},
+		Help: "faster attention with less memory", Flags: []string{"--flash-attn", "-fa"}, Key: "FLASH_ATTN", Route: PassedOn, Unplanned: true},
 	{Name: "context-shift", Group: "Context and cache", Label: "Context shift", Kind: Switch, Automatic: "off where the backend allows it",
 		Help: "drop the oldest part of a full context instead of an error", Flags: []string{"--context-shift"}, NoValue: []string{"--no-context-shift"}, Route: PassedOn, Unplanned: true},
 	{Name: "kv-offload", Group: "Context and cache", Label: "Cache offload", Kind: Switch, Automatic: "follows KV placement",
@@ -123,7 +130,7 @@ var Options = []Option{
 	{Name: "batch-size", Group: "Batch and threads", Label: "Batch", Kind: Number, Min: 1, Automatic: "2048 to 8192, by what fits one card",
 		Help: "prompt tokens handed over at once", Flags: []string{"--batch-size", "-b"}},
 	{Name: "ubatch-size", Group: "Batch and threads", Label: "Reading step (ubatch)", Kind: Number, Min: 1, Automatic: "512 or 1024, by what fits one card",
-		Help: "prompt tokens computed in one step; more read faster and need more memory", Flags: []string{"--ubatch-size", "-ub"}},
+		Help: "prompt tokens computed in one step; more read faster and need more memory", Flags: []string{"--ubatch-size", "-ub"}, Key: "UBATCH_SIZE"},
 	{Name: "threads", Group: "Batch and threads", Label: "CPU threads", Kind: Number, Min: 1, Automatic: "the physical cores",
 		Help: "threads for writing and reading", Flags: []string{"--threads", "-t"}},
 	{Name: "threads-batch", Group: "Batch and threads", Label: "CPU threads for reading", Kind: Number, Min: 1, Automatic: "same as CPU threads",
@@ -151,7 +158,7 @@ var Options = []Option{
 		Help: "read weights from disk when they are needed", Flags: []string{"--mmap"}, NoValue: []string{"--no-mmap"}},
 	{Name: "mlock", Group: "Loading", Label: "Lock in RAM", Kind: Switch, Automatic: "off",
 		Help: "never let the system move the weights out of RAM", Flags: []string{"--mlock"}, Route: PassedOn},
-	{Name: "load-mode", Group: "Loading", Label: "Load mode", Kind: Choice, Values: []string{"none", "mmap", "mlock", "mmap+mlock", "dio"},
+	{Name: "load-mode", Group: "Loading", Label: "Load mode", Kind: Choice, Values: []string{Auto, "none", "mmap", "mlock", "mmap+mlock", "dio"},
 		Help: "llama-server's one flag for mapping and locking", Flags: []string{"--load-mode", "-lm"}, Route: PassedOn,
 		Exception: "the same choice as --mmap and --mlock in the server's spelling"},
 	{Name: "lazy-mode", Group: "Loading", Label: "Lookup table on disk", Kind: Choice, Values: []string{Auto, "on", "off"}, Automatic: "what leaves more context",
@@ -199,7 +206,7 @@ var Options = []Option{
 		Help: "systemd unit that must run before a launch", Key: "AMD_FAN_SERVICE", Route: FromConfig},
 
 	{Name: "assume-yes", Group: "Checks and restarts", Label: "Answer yes to questions", Kind: Switch, Automatic: "ask",
-		Help: "install backends, even from an open pull request, and delete in models rm without asking", Key: "ASSUME_YES", Route: FromConfig},
+		Help: "install backends, even from an open pull request, and delete in models rm without asking", Flags: []string{"--yes", "-y"}, Key: "ASSUME_YES", Route: FromConfig},
 	{Name: "first-start-test", Group: "Checks and restarts", Label: "Test after the first start", Kind: Switch, Automatic: "once per server command",
 		Help: "send a few test requests before the server counts as checked"},
 	{Name: "first-start-test-time", Group: "Checks and restarts", Label: "Time for that test", Kind: Number, Min: 1, Automatic: "5 minutes",
@@ -302,4 +309,153 @@ func optionKeys(prefix string) []string {
 		}
 	}
 	return keys
+}
+
+// knowsAuto says that the reader of the option's flag or key knows the word.
+func (o Option) knowsAuto() bool { return slices.Contains(o.Values, Auto) }
+
+// flagArgs is the option set to value, as it would be typed.
+func (o Option) flagArgs(value string) []string {
+	switch {
+	case o.Kind != Switch:
+		return []string{o.Flags[0], value}
+	case parseBool(value):
+		return []string{o.Flags[0]}
+	case len(o.NoValue) > 0:
+		return []string{o.NoValue[0]}
+	}
+	return nil
+}
+
+// Opposite is the flag that says the reverse of this one, if there is one.
+func (o Option) Opposite(flag string) []string {
+	if slices.Contains(o.NoValue, flag) {
+		return o.flagArgs("on")
+	}
+	return o.flagArgs("off")
+}
+
+// normalize checks a value and gives it its one spelling; "" is automatic.
+func (o Option) normalize(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.EqualFold(value, Auto) {
+		return "", nil
+	}
+	switch o.Kind {
+	case Switch:
+		switch strings.ToLower(value) {
+		case "1", "true", "yes", "on":
+			return "on", nil
+		case "0", "false", "no", "off":
+			return "off", nil
+		}
+		return "", errors.New("must be auto, on or off")
+	case Choice:
+		if v := strings.ToLower(value); slices.Contains(o.Values, v) {
+			return v, nil
+		}
+		return "", fmt.Errorf("must be one of %s", strings.Join(o.Choices(), ", "))
+	case Number:
+		n, err := strconv.Atoi(value)
+		if err != nil || n < o.Min {
+			return "", fmt.Errorf("must be auto or a whole number from %d", o.Min)
+		}
+		return strconv.Itoa(n), nil
+	case Size:
+		_, err := ParseBudgetMBStrict(value)
+		return value, err
+	}
+	return value, nil
+}
+
+// Choices are the values to pick from, Auto first; none for a value to type.
+func (o Option) Choices() []string {
+	switch o.Kind {
+	case Switch:
+		return []string{Auto, "on", "off"}
+	case Choice:
+		return append([]string{Auto}, slices.DeleteFunc(slices.Clone(o.Values), func(v string) bool { return v == Auto })...)
+	}
+	return nil
+}
+
+// Option is the value a key of Options is set to, or Auto while ggrun decides:
+// the key is not set, or set to what it is by default.
+func (c *Config) Option(key string) string {
+	switch v := c.value(key); v {
+	case Defaults().value(key):
+		return Auto
+	case "true":
+		return "on"
+	default:
+		return v
+	}
+}
+
+// SetOption checks a value for a key of Options and sets it. source says where
+// the value comes from.
+func (c *Config) SetOption(key, value, source string) error {
+	if o, ok := optionByKey(key); ok {
+		if _, err := o.normalize(value); err != nil {
+			return err
+		}
+	}
+	return setConfigValue(c, key, value, source)
+}
+
+// MergeArgs joins what the user typed for a launch with this config. A typed
+// flag wins over the config file, the config file over the automatic value.
+//
+// A flag that sets a config value is taken out of the arguments and set here,
+// and so is a typed "auto" the flag's reader does not know. An option of the
+// config file without a field in Config goes the other way and becomes a flag:
+// in front of args where parseLaunchArgs reads it, in passedOn where the server
+// does.
+func (c *Config) MergeArgs(typed []string) (args, passedOn []string, err error) {
+	given := map[string]bool{}
+	forServer := false // everything after "--"
+	for i := 0; i < len(typed); i++ {
+		flag, value, inline := strings.Cut(typed[i], "=")
+		o, known := OptionByFlag(flag)
+		if known {
+			given[o.Name] = true
+		}
+		forServer = forServer || typed[i] == "--"
+		if forServer || !known {
+			args = append(args, typed[i])
+			continue
+		}
+		last := i // the argument that holds the value
+		if o.Kind == Switch && value == "" {
+			value = "on"
+		} else if o.Kind != Switch && slices.Contains(o.Flags, flag) && !inline && i+1 < len(typed) {
+			last, value = i+1, typed[i+1]
+		}
+		toAuto := strings.EqualFold(value, Auto) && !o.knowsAuto()
+		if !toAuto && o.Route != FromConfig {
+			args = append(args, typed[i])
+			continue
+		}
+		if value == "" {
+			return nil, nil, fmt.Errorf("%s requires a value", flag)
+		}
+		if o.Key != "" {
+			if err := c.SetOption(o.Key, value, "flag"); err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", flag, err)
+			}
+		}
+		i = last
+	}
+	var fromFile []string
+	for _, o := range Options {
+		value := c.options[o.Key]
+		switch {
+		case value == "" || given[o.Name]:
+		case o.Route == Planned:
+			fromFile = append(fromFile, o.flagArgs(value)...)
+		case o.Route == PassedOn:
+			passedOn = append(passedOn, o.flagArgs(value)...)
+		}
+	}
+	return append(fromFile, args...), passedOn, nil
 }

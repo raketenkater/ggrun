@@ -194,6 +194,7 @@ func TestPlanLaunchErrorsAreValuesInTodaysOrder(t *testing.T) {
 			t.Fatal("LLM_PORT=not-a-port loads")
 		}
 		in, _ = inputs(req, model)
+		in.Config = func() (*config.Config, error) { return nil, cfgErr }
 		plan, planErr = planLaunch(req, in)
 		planLaunchExpectError(t, plan, planErr, 2, fmt.Sprintf("Error loading config: %v", cfgErr))
 		goldenPlanUnsetenv(t, "LLM_PORT")

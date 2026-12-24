@@ -87,7 +87,7 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	}
 	loadConfig := in.Config
 	if loadConfig == nil {
-		loadConfig = config.Load
+		loadConfig = req.loadConfig
 	}
 	cfg, err := loadConfig()
 	if err != nil {
@@ -682,8 +682,8 @@ type planInputs struct {
 	Inventory      func(path string) (*detect.Capabilities, error)
 	Model          func(path string) (*placement.ModelProfile, error)
 	ResolveBackend func(req *launchRequest, model *placement.ModelProfile, caps *detect.Capabilities) *backendInfo
-	// Config loads the config; nil is config.Load. Staged is the model path a
-	// launch already staged (stageLookupTables).
+	// Config loads the config; nil is the one the request was parsed with.
+	// Staged is the model path a launch already staged (stageLookupTables).
 	Config func() (*config.Config, error)
 	Staged string
 	// Prepare is what a launch does to this process and host once the backend

@@ -30,6 +30,8 @@
 
 - A backend that dies or hangs while serving, also beside Claude Code, is restarted with the same command, at most 3 times an hour and only after its process is gone and its cards have room for it; `SERVE_HANG_TIMEOUT` (seconds, default `auto`, 0 = off) sets the hang limit.
 - A GPU that drops off the PCI bus while serving stops the server and is named; ggrun then exits with status 4, as it does when the restarts are used up or a temperature watchdog stopped the server.
+- `--yes` (`-y`) answers a launch's questions, and `UBATCH_SIZE` and `FLASH_ATTN` are config keys.
+- `auto` as the value of a flag or config key gives that value back to ggrun.
 - After a temperature stop because an AMD card's sensor became unreadable while serving, ggrun restarts the server under a new watchdog once every sensor, the power cap and the fan service pass the start check again; any other temperature stop stays final.
 
 ### Changed
@@ -70,6 +72,7 @@
 - The dry run prints the server command with the loading flags the start passes (`--load-mode`).
 - After an engine update the first-start check runs again, also when the server command is unchanged.
 - A flag with a value in front of the model, such as `ggrun --calibrate off model.gguf`, no longer fails as an unknown command.
+- `--flag=value` works for the `llama-server` flags ggrun knows, such as `--flash-attn=off`; the server refuses that form.
 - Saving the approval of a live memory probe no longer writes environment overrides into the config file.
 - Backends loaded through the library hub find the rocBLAS and hipBLASLt kernel folders that lie beside their libraries.
 - An out-of-memory failure of a ROCm (HIP) backend at the start, during warm-up or while serving is recognized like a CUDA one and starts the same recovery.

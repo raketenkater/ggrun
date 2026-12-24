@@ -65,21 +65,27 @@ func parserFlags() map[string]launchFlag {
 	return flags
 }
 
-// flagTakesValue says that the argument after this flag belongs to it.
-func flagTakesValue(flag string) bool {
+// knownFlag describes a flag of parseLaunchArgs or of an option that somebody
+// else reads.
+func knownFlag(flag string) (launchFlag, bool) {
 	if f, ok := launchFlags[flag]; ok {
-		return f.value
+		return f, true
 	}
-	if o, ok := config.OptionByFlag(flag); ok {
-		return o.Kind != config.Switch
-	}
-	return remoteClaudeFlags[flag]
+	o, ok := config.OptionByFlag(flag)
+	return launchFlag{value: o.Kind != config.Switch}, ok
 }
 
-// normalizeLaunchFlagForms rewrites --flag=value for ggrun flags without a
-// dedicated equals case into the space form the main switch reads: a value
-// flag becomes "--flag value"; a switch becomes "--flag" when true and is
-// dropped when false. Unknown flags and everything after "--" pass unchanged.
+// flagTakesValue says that the argument after this flag belongs to it.
+func flagTakesValue(flag string) bool {
+	f, known := knownFlag(flag)
+	return known && f.value || remoteClaudeFlags[flag]
+}
+
+// normalizeLaunchFlagForms rewrites --flag=value for known flags without a
+// dedicated equals case into the space form, the only one the main switch and
+// the server read: a value flag becomes "--flag value"; a switch becomes
+// "--flag" when true, and its opposite or nothing when false. Unknown flags and
+// everything after "--" pass unchanged.
 func normalizeLaunchFlagForms(args []string) ([]string, error) {
 	out := make([]string, 0, len(args))
 	for i, a := range args {
@@ -87,8 +93,8 @@ func normalizeLaunchFlagForms(args []string) ([]string, error) {
 			return append(out, args[i:]...), nil
 		}
 		key, val, ok := strings.Cut(a, "=")
-		spec, known := launchFlags[key]
-		if !ok || !strings.HasPrefix(key, "-") || !known || spec.equalsCase {
+		spec, known := knownFlag(key)
+		if !ok || !known || spec.equalsCase {
 			out = append(out, a)
 			continue
 		}
@@ -102,6 +108,8 @@ func normalizeLaunchFlagForms(args []string) ([]string, error) {
 		}
 		if on {
 			out = append(out, key)
+		} else if o, _ := config.OptionByFlag(key); o.Route == config.PassedOn {
+			out = append(out, o.Opposite(key)...)
 		}
 	}
 	return out, nil

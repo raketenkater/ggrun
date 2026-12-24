@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -33,11 +34,11 @@ var optionGaps = map[string]string{
 	"cpu-moe":               "key, row",
 	"op-offload":            "key, row",
 	"cpu-range":             "key, row",
-	"flash-attn":            "key, row",
+	"flash-attn":            "row",
 	"context-shift":         "key, row",
 	"kv-offload":            "key, row",
 	"batch-size":            "key, row",
-	"ubatch-size":           "key, row",
+	"ubatch-size":           "row",
 	"threads":               "key, row",
 	"threads-batch":         "key, row",
 	"model-draft":           "key, row",
@@ -62,7 +63,7 @@ var optionGaps = map[string]string{
 	"amd-mem-stop":          "flag, row",
 	"amd-power-cap":         "flag, row",
 	"amd-fan-service":       "flag, row",
-	"assume-yes":            "flag, row",
+	"assume-yes":            "row",
 	"first-start-test":      "flag, key, row",
 	"first-start-test-time": "flag, key, row",
 	"calibrate":             "key, row",
@@ -250,6 +251,65 @@ func TestGeneratedServerFlagsAreOptions(t *testing.T) {
 	}
 }
 
+// A typed "auto" is the same as not typing the flag, for every option whose
+// flag does not know the word itself.
+func TestEveryFlagAcceptsAuto(t *testing.T) {
+	isolateConfig(t)
+	plain, err := requestWithoutArgs(t, []string{"m.gguf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range config.Options {
+		for _, flag := range o.Flags {
+			if slices.Contains(o.Values, config.Auto) {
+				continue
+			}
+			for _, args := range [][]string{{flag, config.Auto, "m.gguf"}, {flag + "=" + config.Auto, "m.gguf"}} {
+				if o.Kind == config.Switch && len(args) == 3 {
+					continue // a switch takes no separate value
+				}
+				if got, err := requestWithoutArgs(t, args); err != nil || !reflect.DeepEqual(got, plain) {
+					t.Errorf("%v is not the plain launch (%v)", args, err)
+				}
+			}
+		}
+	}
+}
+
+// --flag value and --flag=value mean the same for every option, also for the
+// ones the server reads: it knows only the first form.
+func TestEveryOptionHasTheSameMeaningInBothForms(t *testing.T) {
+	isolateConfig(t)
+	same := func(equals string, space ...string) {
+		t.Helper()
+		want, err := requestWithoutArgs(t, append(space, "m.gguf"))
+		if err != nil {
+			t.Errorf("%v: %v", space, err)
+			return
+		}
+		if got, err := requestWithoutArgs(t, []string{equals, "m.gguf"}); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s and %v differ (%v):\n%v\n%v", equals, space, err, got["ExtraArgs"], want["ExtraArgs"])
+		}
+	}
+	for _, o := range config.Options {
+		if o.Route != config.PassedOn {
+			continue // TestEveryLaunchFlagHasTheSameMeaningInBothForms
+		}
+		for _, flag := range slices.Concat(o.Flags, o.NoValue) {
+			if o.Kind == config.Switch {
+				same(flag+"=true", flag)
+				same(flag+"=off", o.Opposite(flag)...)
+			} else {
+				same(flag+"=1,2", flag, "1,2")
+			}
+		}
+	}
+	same("--no-op-offload=false", "--op-offload")
+	same("--op-offload=false", "--no-op-offload")
+	same("--mlock=false")
+	same("--no-such-flag=1", "--no-such-flag=1") // the server refuses it, not ggrun
+}
+
 // `ggrun --calibrate off model.gguf` took "off" for the model.
 func TestFirstPositionalKnowsEveryFlag(t *testing.T) {
 	check := func(flag string, value bool) {
@@ -274,5 +334,54 @@ func TestFirstPositionalKnowsEveryFlag(t *testing.T) {
 		for _, flag := range o.NoValue {
 			check(flag, false)
 		}
+	}
+}
+
+// A flag can set a config value for one launch, so a command that parses launch
+// arguments reads the request's config and does not load the saved one again.
+func TestParsedCommandsUseTheRequestsConfig(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands := 0
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range file.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			calls := map[string]bool{}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					switch f := call.Fun.(type) {
+					case *ast.Ident:
+						calls[f.Name] = true
+					case *ast.SelectorExpr:
+						if pkg, ok := f.X.(*ast.Ident); ok {
+							calls[pkg.Name+"."+f.Sel.Name] = true
+						}
+					}
+				}
+				return true
+			})
+			if !calls["parseLaunchArgs"] {
+				continue
+			}
+			commands++
+			if calls["loadConfigOrExit"] || calls["config.Load"] {
+				t.Errorf("%s parses launch arguments and then loads the config again: a flag that sets a config value is lost", fn.Name.Name)
+			}
+		}
+	}
+	if commands < 5 {
+		t.Errorf("only %d commands parse launch arguments: the check does not see them", commands)
 	}
 }

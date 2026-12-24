@@ -17,6 +17,16 @@ metadata, and uses the same placement planner as the CLI. Use `/` to search a
 large model directory and `u` when you explicitly want to update ggrun and its
 backends.
 
+ggrun chooses every value itself unless you set it. A flag wins over the config file, the
+config file over the automatic value, and `auto` gives a value back to ggrun
+(`--flash-attn auto` and `--gpu-layers auto` leave it to the server, which knows the word):
+
+```bash
+ggrun model.gguf --ubatch-size 1024     # for this launch
+ggrun model.gguf --ubatch-size auto     # for this launch, whatever the config file says
+ggrun config edit                       # for every launch: LLM_UBATCH_SIZE=1024
+```
+
 ```bash
 # Backends
 ggrun --backend ik_llama model.gguf

@@ -240,6 +240,9 @@ Launch flags:
   --ram-limit-percent int  Maximum whole-host RAM utilisation (default 95)
   --vram-headroom str  Reserve VRAM the recommender/placement won't use, e.g. 2G
   --ram-headroom str   Reserve system RAM the recommender/placement won't use, e.g. 8G
+  --yes, -y            Answer yes to this launch's questions: install or build a backend, also from an
+                       open llama.cpp pull request; put a dense model into system RAM.
+                       LLM_ASSUME_YES=true does it for every command, "ggrun models rm" included
   --allow-live-memory-probe  Approve a contained full-load probe for this launch when no complete dry-run is available
                        Set LLM_ALLOW_LIVE_MEMORY_PROBE=true to remember approval
   --vision, -vision    Enable vision (auto-detect mmproj)
@@ -521,6 +524,15 @@ func loadConfigOrExit() *config.Config {
 	}
 	warnLeftoverKeys(cfg)
 	return cfg
+}
+
+// loadConfig is the config the request was parsed with, or the saved one for a
+// request that was not parsed.
+func (req *launchRequest) loadConfig() (*config.Config, error) {
+	if req.config != nil {
+		return req.config, nil
+	}
+	return config.Load()
 }
 
 var leftoverKeysWarned sync.Once
@@ -992,6 +1004,9 @@ type launchRequest struct {
 	// argvCacheDir is the saved cache directory while a dry run plans on its
 	// private copy: a path the argv names is the launch's.
 	argvCacheDir string
+	// config is the config this request was parsed with. It holds the flags that
+	// set a config value, so it is never saved.
+	config *config.Config
 }
 
 const (
@@ -1005,15 +1020,19 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 	if remoteErr != nil {
 		return nil, remoteErr
 	}
-	args, formErr := normalizeLaunchFlagForms(args)
-	if formErr != nil {
-		return nil, formErr
-	}
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
 	warnLeftoverKeys(cfg)
+	args, passedOn, err := cfg.MergeArgs(args)
+	if err != nil {
+		return nil, err
+	}
+	args, formErr := normalizeLaunchFlagForms(args)
+	if formErr != nil {
+		return nil, formErr
+	}
 	backendExplicit := configuredBackendExplicit(cfg.Backend)
 	req := &launchRequest{
 		RemoteClaude:         remoteOptions,
@@ -1040,6 +1059,8 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 		SupportExpert:        cfg.SupportExpert,
 		SupportOnline:        cfg.SupportOnline,
 		ClaudePenalties:      cfg.ClaudePenalties,
+		ExtraArgs:            passedOn,
+		config:               cfg,
 		contextFallback:      os.Getenv(contextFallbackEnv) != "",
 	}
 	if cfg.SWAFull {
@@ -4345,8 +4366,8 @@ func rememberLiveMemoryProbeConsent(cfg *config.Config, output io.Writer) {
 		return
 	}
 	cfg.AllowLiveMemoryProbe = true
-	// Only the approval goes into the file: cfg also holds this launch's
-	// environment.
+	// Only the approval goes into the file: cfg also holds this launch's flags
+	// and environment.
 	saved, err := config.LoadPersisted()
 	if err == nil {
 		saved.AllowLiveMemoryProbe = true
@@ -7574,7 +7595,7 @@ func cmdLaunch(args []string) {
 		os.Exit(2)
 	}
 
-	cfg := loadConfigOrExit()
+	cfg := req.config
 	remoteService, remoteErr := prepareRemoteClaude(req, cfg)
 	if remoteErr != nil {
 		fmt.Fprintln(os.Stderr, "Error:", remoteErr)
@@ -8737,7 +8758,7 @@ func cmdKVProbe(args []string) {
 		fmt.Fprintln(os.Stderr, "kv-probe needs at least one GPU (it measures KV via VRAM delta)")
 		os.Exit(1)
 	}
-	cfg := loadConfigOrExit()
+	cfg := req.config
 	if err := reservedGPUsUnsupported("kv-probe", "", cfg, req, caps, detect.HostCards); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)

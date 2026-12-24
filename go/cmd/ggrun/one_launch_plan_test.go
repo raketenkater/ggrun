@@ -203,10 +203,7 @@ func oneLaunchArgv(t *testing.T, host oneLaunchHost, model *placement.ModelProfi
 		}
 		return server.LoadModeArgs(plan.ServerArgv)[1:], nil
 	}
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := req.config
 	var envPrefix string
 	req.ProfilePolicyIdentity = requestedLaunchPolicyIdentity(req, model)
 	in = launchOrderInputs(t, model.Basename, in, req, cfg, &envPrefix)

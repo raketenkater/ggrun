@@ -424,21 +424,21 @@ func TestRememberLiveMemoryProbeConsentPersistsPreference(t *testing.T) {
 	}
 }
 
-// Only the approval is saved, not the environment of this launch.
+// Only the approval is saved, not the environment and the flags of this launch.
 func TestRememberedProbeConsentSavesNothingElse(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("LLM_PORT", "9191")
-	cfg, err := config.Load()
-	if err != nil || cfg.Port != 9191 {
-		t.Fatalf("the launch's config lacks the environment: %v", err)
+	req, err := parseLaunchArgs([]string{"m.gguf", "--yes"})
+	if err != nil || req.config.Port != 9191 || !req.config.AssumeYes {
+		t.Fatalf("the launch's config lacks the environment or the flag: %v", err)
 	}
-	rememberLiveMemoryProbeConsent(cfg, &bytes.Buffer{})
+	rememberLiveMemoryProbeConsent(req.config, &bytes.Buffer{})
 	saved, err := config.LoadPersisted()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !saved.AllowLiveMemoryProbe || saved.Port != config.Defaults().Port {
-		t.Errorf("saved approval %v, port %d; want only the approval", saved.AllowLiveMemoryProbe, saved.Port)
+	if !saved.AllowLiveMemoryProbe || saved.Port != config.Defaults().Port || saved.AssumeYes {
+		t.Errorf("saved approval %v, port %d, yes %v; want only the approval", saved.AllowLiveMemoryProbe, saved.Port, saved.AssumeYes)
 	}
 }
 

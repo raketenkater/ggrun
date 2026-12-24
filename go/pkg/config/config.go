@@ -114,6 +114,9 @@ type Config struct {
 	// batch size), a number of seconds, or 0 to turn hang detection off.
 	ServeHangTimeout string `json:"serve_hang_timeout,omitempty"`
 
+	// options holds the keys of Options without a field above. A key that is
+	// not here, or "", is left to ggrun.
+	options map[string]string
 	// sources is populated by Load and intentionally not serialized. Keeping
 	// provenance next to the merged value lets `config show` report the source
 	// of each individual setting rather than guessing from file/env existence.
@@ -419,6 +422,11 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 		cfg.sources = defaultSources()
 	}
 	mark := func() { cfg.sources[key] = source }
+	o, known := optionByKey(key)
+	toAuto := known && strings.EqualFold(val, Auto) && !o.knowsAuto()
+	if toAuto {
+		val, source = Defaults().value(key), "default"
+	}
 	switch key {
 	case "PORT":
 		n, err := ParsePort(val)
@@ -562,14 +570,14 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 		cfg.AMDPowerCapW = n
 	case "AMD_JUNCTION_STOP_C", "AMD_JUNCTION_CRIT_MARGIN_C", "AMD_MEM_STOP_C":
 		n, err := parseNonNegativeInt(val)
-		if err != nil {
+		if err != nil && !toAuto { // an unset margin has no number: 0 is a choice
 			return err
 		}
 		switch key {
 		case "AMD_JUNCTION_STOP_C":
 			cfg.AMDJunctionStopC = n
 		case "AMD_JUNCTION_CRIT_MARGIN_C":
-			cfg.AMDJunctionCritMarginC, cfg.AMDJunctionCritMarginZero = n, n == 0
+			cfg.AMDJunctionCritMarginC, cfg.AMDJunctionCritMarginZero = n, n == 0 && !toAuto
 		default:
 			cfg.AMDMemStopC = n
 		}
@@ -587,7 +595,17 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 		}
 		cfg.ServeHangTimeout = strings.ToLower(strings.TrimSpace(val))
 	default:
-		return cfg.leftoverKey(key, val)
+		if !known {
+			return cfg.leftoverKey(key, val)
+		}
+		v, err := o.normalize(val)
+		if err != nil {
+			return err
+		}
+		if cfg.options == nil {
+			cfg.options = map[string]string{}
+		}
+		cfg.options[key] = v
 	}
 	mark()
 	return nil
@@ -878,6 +896,11 @@ func (c *Config) Save() error {
 			fmt.Fprintf(&b, "%s=%s\n", kv.key, kv.val)
 		}
 	}
+	for _, o := range Options {
+		if v := c.options[o.Key]; v != "" {
+			fmt.Fprintf(&b, "LLM_%s=%q\n", o.Key, v)
+		}
+	}
 	return writeConfigFile(Path(), []byte(b.String()))
 }
 
@@ -1011,8 +1034,9 @@ func (c *Config) value(key string) string {
 		return c.ServeHangTimeout
 	case "PORT_AUTO":
 		return strconv.FormatBool(c.PortAuto)
+	default: // no field of its own
+		return cmp.Or(c.options[key], Auto)
 	}
-	return ""
 }
 
 // Show prints the current config with source attribution.

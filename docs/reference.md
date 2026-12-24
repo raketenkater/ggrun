@@ -110,6 +110,7 @@ Flags ggrun does not know are passed to the backend.
 | `--vision` | no (switch) |
 | `--vram-headroom` | yes |
 | `--worker-benchmark` | no (switch) |
+| `--yes` | no (switch) |
 | `-Cr` | yes |
 | `-b` | yes |
 | `-c` | yes |
@@ -146,6 +147,7 @@ Flags ggrun does not know are passed to the backend.
 | `-ts` | yes |
 | `-ub` | yes |
 | `-vision` | no (switch) |
+| `-y` | no (switch) |
 
 ## Configuration variables
 
@@ -159,6 +161,8 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 | `LLM_KV_QUALITY` | `GGRUN_KV_QUALITY` |
 | `LLM_SWA_FULL` | `GGRUN_SWA_FULL` |
 | `LLM_PARALLEL` | `GGRUN_PARALLEL` |
+| `LLM_FLASH_ATTN` | `GGRUN_FLASH_ATTN` |
+| `LLM_UBATCH_SIZE` | `GGRUN_UBATCH_SIZE` |
 | `LLM_SPEC` | `GGRUN_SPEC` |
 | `LLM_VISION` | `GGRUN_VISION` |
 | `LLM_NGRAM_STAGING` | `GGRUN_NGRAM_STAGING` |
@@ -235,6 +239,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `GGRUN_CTX_SIZE`
 - `GGRUN_DOWNLOADER`
 - `GGRUN_EXPERIMENTAL_AMD`
+- `GGRUN_FLASH_ATTN`
 - `GGRUN_HEALTH_TIMEOUT`
 - `GGRUN_HOST`
 - `GGRUN_INSTALL_CLAUDE`
@@ -271,6 +276,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `GGRUN_SWA_FULL`
 - `GGRUN_TRACE_PLACEMENT`
 - `GGRUN_TUNE_ROUNDS`
+- `GGRUN_UBATCH_SIZE`
 - `GGRUN_VERIFY_OOM_REPLAN`
 - `GGRUN_VISION`
 - `GGRUN_VRAM_HEADROOM`
@@ -295,6 +301,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `LLM_CLAUDE_PENALTIES`
 - `LLM_CONFIG`
 - `LLM_CTX_SIZE`
+- `LLM_FLASH_ATTN`
 - `LLM_HEALTH_TIMEOUT`
 - `LLM_HOST`
 - `LLM_INSTALL_GO_ROOT`
@@ -331,6 +338,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `LLM_SUPPORT_ONLINE`
 - `LLM_SWA_FULL`
 - `LLM_TUNE_ROUNDS`
+- `LLM_UBATCH_SIZE`
 - `LLM_VISION`
 - `LLM_VRAM_HEADROOM`
 - `MSYSTEM`
