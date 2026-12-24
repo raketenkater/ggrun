@@ -25,6 +25,7 @@ config file over the automatic value, and `auto` gives a value back to ggrun
 ggrun model.gguf --ubatch-size 1024     # for this launch
 ggrun model.gguf --ubatch-size auto     # for this launch, whatever the config file says
 ggrun config edit                       # for every launch: LLM_UBATCH_SIZE=1024
+ggrun                                   # the same file from the TUI: s (Settings), then a (Advanced)
 ```
 
 A `llama-server` flag that ggrun does not plan with, such as `--flash-attn off` or

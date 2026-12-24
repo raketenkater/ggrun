@@ -10,8 +10,49 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/raketenkater/ggrun/pkg/config"
+	"github.com/raketenkater/ggrun/pkg/tui"
 )
+
+// setAdvanced changes a row of the Advanced screen by the keys a user presses.
+func setAdvanced(t *testing.T, label, value string) {
+	t.Helper()
+	var m tea.Model = tui.InitialModel()
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 60})
+	press := func(msg tea.KeyMsg) { m, _ = m.Update(msg) }
+	typed := func(text string) { press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)}) }
+	// down moves the cursor to the line that starts with text.
+	down := func(text string) {
+		t.Helper()
+		for range 100 {
+			if strings.Contains(m.View(), "> "+text) {
+				return
+			}
+			press(tea.KeyMsg{Type: tea.KeyDown})
+		}
+		t.Fatalf("no line %q on the screen:\n%s", text, m.View())
+	}
+	press(tea.KeyMsg{Type: tea.KeyEsc}) // from the first-run page to the main screen
+	typed("s")
+	typed("a")
+	down(label + ":")
+	press(tea.KeyMsg{Type: tea.KeyEnter})
+	if strings.Contains(m.View(), "═══ "+label+" ═══") { // a list to pick from
+		for range 10 {
+			press(tea.KeyMsg{Type: tea.KeyUp})
+		}
+		down(value + "\n")
+	} else {
+		press(tea.KeyMsg{Type: tea.KeyCtrlU}) // empty the input line
+		typed(value)
+	}
+	press(tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(m.View(), "Saved: "+label+" = "+value) {
+		t.Fatalf("%s = %s was not saved:\n%s", label, value, m.View())
+	}
+}
 
 func optionConfigFile(t *testing.T, lines ...string) {
 	t.Helper()
@@ -33,9 +74,9 @@ func serverValue(argv []string, spellings ...string) string {
 	return value
 }
 
-// An option reaches the server's command from the command line and the config
-// file, and a flag wins over the file, the file over the automatic value. The
-// dry run shows it, and the backend is started with it.
+// An option reaches the server's command from the command line, the config file
+// and the terminal interface, and a flag wins over the file, the file over the
+// automatic value. The dry run shows it, and the backend is started with it.
 func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 	launchOrderTestEnv(t)
 	oneLaunchFakeSMI(t)
@@ -66,6 +107,7 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 					t.Errorf("%s: the server gets %s %q, want %q", from, c.option, got, want)
 				}
 			}
+			screen := tuiLaunchArgs(&tui.LaunchRequest{ModelPath: model.Path, CtxFlag: "fit", KVPlacement: "auto", SupportExpert: "auto"}, nil)[1:]
 
 			optionConfigFile(t)
 			auto := value(false)
@@ -75,6 +117,10 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 			for _, flag := range o.Flags {
 				check(flag, value(false, flag, c.file), c.file)
 			}
+			setAdvanced(t, o.Label, c.file)
+			check("terminal interface", value(false, screen...), c.file)
+			setAdvanced(t, o.Label, config.Auto)
+			check("terminal interface, back to auto", value(false, screen...), auto)
 
 			optionConfigFile(t, "LLM_"+o.Key+"="+c.file)
 			check("config file", value(false), c.file)
@@ -128,6 +174,10 @@ func TestAssumeYesFromEveryPlace(t *testing.T) {
 		asks("nothing set", true)
 		asks("--yes", false, "--yes")
 		asks("-y", false, "-y")
+		setAdvanced(t, "Answer yes to questions", "on")
+		asks("terminal interface", false)
+		setAdvanced(t, "Answer yes to questions", "auto")
+		asks("terminal interface, back to auto", true)
 		optionConfigFile(t, "LLM_ASSUME_YES=true")
 		asks("config file", false)
 		asks("--yes=false over config file", true, "--yes=false")

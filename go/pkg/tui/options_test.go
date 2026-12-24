@@ -1,0 +1,133 @@
+package tui
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/raketenkater/ggrun/pkg/config"
+)
+
+// rowGaps are values a settings row does not offer yet.
+var rowGaps = map[string][]string{"Speculative": {"dflash"}}
+
+// Every row that changes a setting stands for an option of config.Options, and
+// every option is where the list says it is.
+func TestRowsAreOptions(t *testing.T) {
+	rows := map[string]settingRow{}
+	for _, r := range settingRows() {
+		rows[r.label] = r
+	}
+	launch := Model{models: []ModelItem{{Name: "m", Path: "m.gguf"}}, claudeCode: true, width: 100}
+	launchScreens := launch.viewModelConfig() + launch.viewPrelaunch()
+	advanced := advancedRows()
+	for _, o := range config.Options {
+		switch o.Screen {
+		case config.SettingsScreen:
+			row, ok := rows[o.Label]
+			if !ok {
+				t.Errorf("%s: no row %q on the Settings screen", o.Name, o.Label)
+			}
+			delete(rows, o.Label)
+			for _, v := range o.Values {
+				if o.Kind == config.Choice && !slices.Contains(row.options, v) && !slices.Contains(rowGaps[o.Label], v) {
+					t.Errorf("%s: the row %q does not offer %s", o.Name, o.Label, v)
+				}
+			}
+		case config.LaunchScreen:
+			if !strings.Contains(launchScreens, o.Label) {
+				t.Errorf("%s: no row %q on the screens of one launch", o.Name, o.Label)
+			}
+		case config.AdvancedScreen:
+			if o.Key == "" || len(advanced) == 0 || advanced[0].label != o.Label {
+				t.Errorf("%s: the Advanced screen cannot save it or does not show it in the order of the list", o.Name)
+				continue
+			}
+			advanced = advanced[1:]
+		}
+	}
+	for label := range rows {
+		t.Errorf("the Settings row %q belongs to no option", label)
+	}
+}
+
+func TestAdvancedScreenByKeys(t *testing.T) {
+	t.Setenv("LLM_CONFIG", filepath.Join(t.TempDir(), "config"))
+	t.Setenv("LLM_APP_HOME", t.TempDir())
+	var m tea.Model = InitialModel()
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	press := func(keys ...string) {
+		for _, k := range keys {
+			msg := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
+			switch k {
+			case "enter":
+				msg = tea.KeyMsg{Type: tea.KeyEnter}
+			case "esc":
+				msg = tea.KeyMsg{Type: tea.KeyEsc}
+			case "down":
+				msg = tea.KeyMsg{Type: tea.KeyDown}
+			case "right":
+				msg = tea.KeyMsg{Type: tea.KeyRight}
+			case "clear":
+				msg = tea.KeyMsg{Type: tea.KeyCtrlU}
+			}
+			m, _ = m.Update(msg)
+		}
+	}
+	saved := func(key string) string {
+		t.Helper()
+		cfg, err := config.LoadPersisted()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg.Option(key)
+	}
+	at := func(label string) {
+		t.Helper()
+		for range advancedRows() {
+			if strings.Contains(m.View(), "> "+label+":") {
+				return
+			}
+			press("down")
+		}
+		t.Fatalf("no row %q:\n%s", label, m.View())
+	}
+
+	press("esc", "s", "a") // Esc leaves the first-run page
+	if view := m.View(); !strings.Contains(view, "═══ Advanced ═══") || !strings.Contains(view, "auto (512 or 1024, by what fits one card)") {
+		t.Fatalf("the Advanced screen does not show the automatic value:\n%s", view)
+	}
+	at("Flash attention")
+	press("right")
+	if got := saved("FLASH_ATTN"); got != "on" {
+		t.Errorf("→ on Flash attention saved %q, want on", got)
+	}
+	press("right", "right") // off, then auto again
+	if got := saved("FLASH_ATTN"); got != config.Auto {
+		t.Errorf("→ three times saved %q, want auto", got)
+	}
+	at("Reading step (ubatch)")
+	press("enter", "clear", "2048", "enter")
+	if got := saved("UBATCH_SIZE"); got != "2048" || !strings.Contains(m.View(), "2048") {
+		t.Errorf("2048 was saved as %q:\n%s", got, m.View())
+	}
+	press("enter", "clear", "many", "enter")
+	if got := saved("UBATCH_SIZE"); got != "2048" || !strings.Contains(m.View(), "Warning: Reading step (ubatch) was not changed: must be auto or a whole number from 1") {
+		t.Errorf("a wrong value changed the setting to %q or was not refused:\n%s", got, m.View())
+	}
+	press("enter", "clear", "auto", "enter")
+	if got := saved("UBATCH_SIZE"); got != config.Auto {
+		t.Errorf("auto was saved as %q", got)
+	}
+	press("esc")
+	if !strings.Contains(m.View(), "═══ Settings ═══") {
+		t.Errorf("Esc does not lead back to Settings:\n%s", m.View())
+	}
+	press("esc")
+	if m.(Model).screen != ScreenMain {
+		t.Error("the second Esc does not lead to the main screen")
+	}
+}

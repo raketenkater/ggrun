@@ -35,6 +35,7 @@ const (
 	NoScreen       Screen = iota
 	SettingsScreen        // saved in the config file
 	LaunchScreen          // the page of one model, for one launch
+	AdvancedScreen        // saved in the config file; its rows are built from Options
 )
 
 // Auto leaves an option to ggrun, in every place where it can be set.
@@ -69,10 +70,10 @@ type Option struct {
 	Exception string
 }
 
-// Options is the one list of what can be set, on the command line, in the
-// config file and in the terminal interface. An option that is missing in one
-// of these places is named in optionGaps (cmd/ggrun/options_test.go) or has an
-// Exception.
+// Options is the one list of what can be set. The command line, the config
+// file and the Advanced screen of the terminal interface are read from it; an
+// option that is missing in one of these places is named in optionGaps
+// (cmd/ggrun/options_test.go) or has an Exception.
 var Options = []Option{
 	{Name: "gpus", Group: "Cards and layout", Label: "Cards", Kind: Text, Automatic: "all free cards",
 		Help: "cards to use: 0,1 or amd:<n>, pci:<address>", Flags: []string{"--gpus", "-gpus"}},
@@ -121,7 +122,7 @@ var Options = []Option{
 	{Name: "parallel", Group: "Context and cache", Label: "Parallel", Kind: Number, Min: 1, Automatic: "1, more for Claude Code",
 		Help: "requests served at the same time", Flags: []string{"--parallel"}, Key: "PARALLEL", Screen: SettingsScreen},
 	{Name: "flash-attn", Group: "Context and cache", Label: "Flash attention", Kind: Choice, Values: []string{Auto, "on", "off"}, Automatic: "on, unless the cache is in RAM",
-		Help: "faster attention with less memory", Flags: []string{"--flash-attn", "-fa"}, Key: "FLASH_ATTN", Route: PassedOn, Unplanned: true},
+		Help: "faster attention with less memory", Flags: []string{"--flash-attn", "-fa"}, Key: "FLASH_ATTN", Screen: AdvancedScreen, Route: PassedOn, Unplanned: true},
 	{Name: "context-shift", Group: "Context and cache", Label: "Context shift", Kind: Switch, Automatic: "off where the backend allows it",
 		Help: "drop the oldest part of a full context instead of an error", Flags: []string{"--context-shift"}, NoValue: []string{"--no-context-shift"}, Route: PassedOn, Unplanned: true},
 	{Name: "kv-offload", Group: "Context and cache", Label: "Cache offload", Kind: Switch, Automatic: "follows KV placement",
@@ -130,7 +131,7 @@ var Options = []Option{
 	{Name: "batch-size", Group: "Batch and threads", Label: "Batch", Kind: Number, Min: 1, Automatic: "2048 to 8192, by what fits one card",
 		Help: "prompt tokens handed over at once", Flags: []string{"--batch-size", "-b"}},
 	{Name: "ubatch-size", Group: "Batch and threads", Label: "Reading step (ubatch)", Kind: Number, Min: 1, Automatic: "512 or 1024, by what fits one card",
-		Help: "prompt tokens computed in one step; more read faster and need more memory", Flags: []string{"--ubatch-size", "-ub"}, Key: "UBATCH_SIZE"},
+		Help: "prompt tokens computed in one step; more read faster and need more memory", Flags: []string{"--ubatch-size", "-ub"}, Key: "UBATCH_SIZE", Screen: AdvancedScreen},
 	{Name: "threads", Group: "Batch and threads", Label: "CPU threads", Kind: Number, Min: 1, Automatic: "the physical cores",
 		Help: "threads for writing and reading", Flags: []string{"--threads", "-t"}},
 	{Name: "threads-batch", Group: "Batch and threads", Label: "CPU threads for reading", Kind: Number, Min: 1, Automatic: "same as CPU threads",
@@ -206,7 +207,7 @@ var Options = []Option{
 		Help: "systemd unit that must run before a launch", Key: "AMD_FAN_SERVICE", Route: FromConfig},
 
 	{Name: "assume-yes", Group: "Checks and restarts", Label: "Answer yes to questions", Kind: Switch, Automatic: "ask",
-		Help: "install backends, even from an open pull request, and delete in models rm without asking", Flags: []string{"--yes", "-y"}, Key: "ASSUME_YES", Route: FromConfig},
+		Help: "install backends, even from an open pull request, and delete in models rm without asking", Flags: []string{"--yes", "-y"}, Key: "ASSUME_YES", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "first-start-test", Group: "Checks and restarts", Label: "Test after the first start", Kind: Switch, Automatic: "once per server command",
 		Help: "send a few test requests before the server counts as checked"},
 	{Name: "first-start-test-time", Group: "Checks and restarts", Label: "Time for that test", Kind: Number, Min: 1, Automatic: "5 minutes",

@@ -59,6 +59,7 @@ const (
 	ScreenRecommended
 	ScreenChoice
 	ScreenLoading
+	ScreenAdvanced // opened from ScreenSettings, which it works like
 )
 
 // Model is the Bubble Tea model.
@@ -813,6 +814,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch m.screen {
 			case ScreenPrelaunch, ScreenRecommended:
 			case ScreenMain:
+			case ScreenAdvanced:
+				m.screen, m.settingsCursor, m.message = ScreenSettings, 0, ""
+				return m, nil
 			default:
 				m.screen = ScreenMain
 				m.message = ""
@@ -832,7 +836,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateFirstRun(msg)
 	case ScreenRecommended:
 		return m.updateRecommended(msg)
-	case ScreenSettings:
+	case ScreenSettings, ScreenAdvanced:
 		return m.updateSettings(msg)
 	case ScreenChoice:
 		return m.updateChoice(msg)
@@ -1734,7 +1738,7 @@ func (m Model) View() string {
 		return m.viewPrelaunch()
 	case ScreenRecommended:
 		return m.viewRecommended()
-	case ScreenSettings:
+	case ScreenSettings, ScreenAdvanced:
 		return m.viewSettings()
 	case ScreenChoice:
 		return m.viewChoice()
@@ -3442,6 +3446,34 @@ type settingRow struct {
 	options []string
 	get     func(*config.Config) string
 	set     func(*config.Config, string)
+	option  *config.Option // on the Advanced screen
+}
+
+// advancedRows returns the rows of the Advanced screen: the options that no
+// other screen shows, as config.Options lists them.
+func advancedRows() []settingRow {
+	var rows []settingRow
+	for _, o := range config.Options {
+		if o.Screen != config.AdvancedScreen {
+			continue
+		}
+		row := settingRow{label: o.Label, kind: "text", options: o.Choices(), option: &o,
+			get: func(c *config.Config) string { return c.Option(o.Key) },
+			set: func(c *config.Config, v string) { _ = c.SetOption(o.Key, v, "file") }}
+		if row.options != nil {
+			row.kind = "enum"
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// screenRows returns the rows of the screen that is open.
+func (m Model) screenRows() []settingRow {
+	if m.screen == ScreenAdvanced {
+		return advancedRows()
+	}
+	return settingRows()
 }
 
 // settingRows returns every setting shown on the Settings screen, in order.
@@ -3530,7 +3562,11 @@ func settingRows() []settingRow {
 // applySetting mutates the in-memory config, persists it to disk, and applies
 // any side effects (re-scan models, refresh tuned counts) for the given row.
 func (m *Model) applySetting(row settingRow, val string) {
-	if err := validateSettingValue(row.label, val); err != nil {
+	err := validateSettingValue(row.label, val)
+	if row.option != nil {
+		err = config.Defaults().SetOption(row.option.Key, val, "file")
+	}
+	if err != nil {
 		m.message = fmt.Sprintf("Warning: %s was not changed: %v", row.label, err)
 		m.messageType = "warning"
 		return
@@ -3960,7 +3996,7 @@ func (m Model) updateChoice(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
-	rows := settingRows()
+	rows := m.screenRows()
 
 	// Free-text edit mode for "text" settings.
 	if m.inputMode == "setting" {
@@ -3993,7 +4029,7 @@ func (m Model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case "enter":
 		switch row.kind {
 		case "enum":
-			m.openChoice(row.label, row.options, row.get(m.settingsCfg), ScreenSettings,
+			m.openChoice(row.label, row.options, row.get(m.settingsCfg), m.screen,
 				func(mm *Model, v string) { mm.applySetting(row, v) })
 		case "bool":
 			m.applySetting(row, toggleBool(row.get(m.settingsCfg)))
@@ -4014,6 +4050,10 @@ func (m Model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.applySetting(row, prevOption(row.options, row.get(m.settingsCfg)))
 		} else if row.kind == "bool" {
 			m.applySetting(row, toggleBool(row.get(m.settingsCfg)))
+		}
+	case "a", "A":
+		if m.screen == ScreenSettings {
+			m.screen, m.settingsCursor, m.message = ScreenAdvanced, 0, ""
 		}
 	case "e", "E":
 		editor := os.Getenv("EDITOR")
@@ -4055,14 +4095,28 @@ func (m Model) viewChoice() string {
 
 func (m Model) viewSettings() string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("═══ Settings ═══") + "\n\n")
-	rows := settingRows()
+	title, more, width := "Settings", " · [a] advanced", 17
+	if m.screen == ScreenAdvanced {
+		title, more, width = "Advanced", " · auto: ggrun decides", 27
+	}
+	b.WriteString(titleStyle.Render("═══ "+title+" ═══") + "\n\n")
+	rows := m.screenRows()
+	group := ""
 	for i, row := range rows {
 		val := row.get(m.settingsCfg)
 		if row.label == "KV quality" {
 			val = kvQualityLabel(val)
 		}
-		line := fmt.Sprintf("%-17s %s", row.label+":", val)
+		if o := row.option; o != nil {
+			if val == config.Auto {
+				val += " (" + o.Automatic + ")"
+			}
+			if o.Group != group {
+				group = o.Group
+				b.WriteString("  " + subtitleStyle.Render(group) + "\n")
+			}
+		}
+		line := fmt.Sprintf("%-*s %s", width, row.label+":", val)
 		if i == m.settingsCursor {
 			b.WriteString("  " + selectedStyle.Render("> "+line) + "\n")
 		} else {
@@ -4072,7 +4126,10 @@ func (m Model) viewSettings() string {
 	if m.inputMode == "setting" {
 		b.WriteString("\n  " + m.input.View() + "\n")
 	}
-	b.WriteString("\n" + mutedStyle.Render("  ↑/↓ navigate · Enter/→ change · ←/→ cycle enums · [e] edit file · Esc back"))
+	if o := rows[m.settingsCursor].option; o != nil {
+		b.WriteString("\n  " + o.Help + "\n")
+	}
+	b.WriteString("\n" + mutedStyle.Render("  ↑/↓ navigate · Enter/→ change · ←/→ cycle enums · [e] edit file"+more+" · Esc back"))
 	b.WriteString("\n" + mutedStyle.Render("  config: "+m.settingsPath))
 	if m.message != "" {
 		b.WriteString("\n  ")
