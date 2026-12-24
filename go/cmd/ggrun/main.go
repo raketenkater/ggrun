@@ -7515,11 +7515,11 @@ func cmdLaunch(args []string) {
 	if w := exposedHostWarning(req.Host, launchPort, req.ExtraArgs, os.Getenv); w != "" {
 		fmt.Fprintln(os.Stderr, w)
 	}
-	if !waitForPredecessorPort(req.Host, launchPort, 75*time.Second, os.Stderr) {
+	if !waitForPortUnlessLive(req, launchPort, 75*time.Second, os.Stderr) {
 		fmt.Fprintf(os.Stderr, "[launch] port %d is still occupied after 75s; continuing, but placement may see its VRAM as used and the bind may fail\n", launchPort)
 	}
 	// After the wait, so a previous server that is only shutting down keeps its
-	// port; before planning, so the server command carries the new one.
+	// port (a live one is not waited for); before planning, so the server command carries the new one.
 	if moveFromTakenPort(req, os.Stdout) {
 		if w := exposedHostWarning(req.Host, req.Port, req.ExtraArgs, os.Getenv); w != "" {
 			fmt.Fprintln(os.Stderr, w)

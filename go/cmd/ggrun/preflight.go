@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"net"
+	"net/http"
 
 	"github.com/raketenkater/ggrun/pkg/backends"
 	"github.com/raketenkater/ggrun/pkg/detect"
@@ -198,6 +199,37 @@ func waitForPredecessorPort(host string, port int, timeout time.Duration, warn i
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
+}
+
+// waitForPortUnlessLive is waitForPredecessorPort, skipped for a port that may
+// move and whose server is alive: that one stays, and the memory it holds is
+// already missing from the free memory the plan reads.
+func waitForPortUnlessLive(req *launchRequest, port int, timeout time.Duration, warn io.Writer) bool {
+	if !req.portTyped && !req.portFixed && serverStaysOnPort(req.Host, port) {
+		return true
+	}
+	return waitForPredecessorPort(req.Host, port, timeout, warn)
+}
+
+// serverStaysOnPort reports whether /health on the port answers 200 twice, half
+// a second apart. A server that is going away stops doing that.
+func serverStaysOnPort(host string, port int) bool {
+	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	url := "http://" + net.JoinHostPort(server.ClientHost(host), strconv.Itoa(port)) + "/health"
+	for i := range 2 {
+		if i > 0 {
+			time.Sleep(500 * time.Millisecond)
+		}
+		resp, err := client.Get(url)
+		if err != nil {
+			return false
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return false
+		}
+	}
+	return true
 }
 
 // portSearchSpan is how far above a taken port ggrun looks for a free one.

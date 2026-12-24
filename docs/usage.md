@@ -5,7 +5,8 @@ The complete list of launch flags and environment variables, generated from the 
 (`GGRUN_PORT` for `LLM_PORT`), which wins when both are set.
 
 A port from the config (default 8081) that another server holds is left for the next free
-one, at most 20 further, and the launch says so. A port given with `--port` is refused
+one, at most 20 further, and the launch says so. A server that keeps answering `/health`
+is left at once; otherwise the launch first waits for it to exit. A port given with `--port` is refused
 instead, and `LLM_PORT_AUTO=false` does the same for the configured port.
 
 With no command, `ggrun` opens the interactive TUI. Otherwise it takes a model
