@@ -3,10 +3,13 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+
+	"github.com/raketenkater/ggrun/pkg/config"
 )
 
-// launchFlag describes one of ggrun's own launch flags. value: it takes an
+// launchFlag describes one flag of parseLaunchArgs. value: it takes an
 // argument. equalsCase: parseLaunchArgs has a dedicated --flag=value case for
 // it; every other flag's --flag=value form is rewritten to the space form, so
 // both spellings mean the same and neither reaches the backend (review C-14).
@@ -14,86 +17,63 @@ type launchFlag struct {
 	value, equalsCase bool
 }
 
-// launchFlags is every ggrun launch flag. TestLaunchFlagTableMatchesParser
-// fails when parseLaunchArgs gains or loses a case this table does not list.
-var launchFlags = map[string]launchFlag{
-	"--allow-live-memory-probe": {value: false, equalsCase: true},
-	"--support-online":          {value: false, equalsCase: true},
-	"--no-support-online":       {value: false, equalsCase: true},
-	"--support-expert":          {value: true, equalsCase: true},
-	"--claude-penalties":        {value: true, equalsCase: true},
-	"--benchmark":               {value: false, equalsCase: false},
-	"--worker-benchmark":        {value: false, equalsCase: false},
-	"--calibrate":               {value: true, equalsCase: false},
-	"--dry-run":                 {value: false, equalsCase: false},
-	"--emit-server-argv-json":   {value: false, equalsCase: false},
-	"--ai-tune":                 {value: false, equalsCase: false},
-	"--retune":                  {value: false, equalsCase: false},
-	"--download":                {value: false, equalsCase: false},
-	"--show-configs":            {value: false, equalsCase: false},
-	"--keep-alive":              {value: false, equalsCase: false},
-	"--inventory":               {value: true, equalsCase: true},
-	"--model":                   {value: true, equalsCase: true},
-	"-m":                        {value: true, equalsCase: true},
-	"--port":                    {value: true, equalsCase: true},
-	"-port":                     {value: true, equalsCase: true},
-	"--ctx":                     {value: true, equalsCase: true},
-	"-ctx":                      {value: true, equalsCase: true},
-	"--ctx-size":                {value: true, equalsCase: true},
-	"-c":                        {value: true, equalsCase: true},
-	"--kv":                      {value: true, equalsCase: true},
-	"-kv":                       {value: true, equalsCase: true},
-	"--kv-placement":            {value: true, equalsCase: true},
-	"--kv-quality":              {value: true, equalsCase: true},
-	"-kv-quality":               {value: true, equalsCase: true},
-	"--cache-type-k":            {value: true, equalsCase: true},
-	"-ctk":                      {value: true, equalsCase: true},
-	"--cache-type-v":            {value: true, equalsCase: true},
-	"-ctv":                      {value: true, equalsCase: true},
-	"--cpu":                     {value: false, equalsCase: false},
-	"-cpu":                      {value: false, equalsCase: false},
-	"--gpus":                    {value: true, equalsCase: true},
-	"-gpus":                     {value: true, equalsCase: true},
-	"--host":                    {value: true, equalsCase: true},
-	"--vision":                  {value: false, equalsCase: false},
-	"-vision":                   {value: false, equalsCase: false},
-	"--claude-code":             {value: false, equalsCase: false},
-	"--install-claude":          {value: false, equalsCase: true},
-	"--no-claude-search":        {value: false, equalsCase: false},
-	"--claude-reviewer":         {value: true, equalsCase: true},
-	"--chat-template":           {value: true, equalsCase: true},
-	"--claude-resume":           {value: true, equalsCase: true},
-	"--claude-resume-force":     {value: false, equalsCase: false},
-	"--no-cached-config":        {value: false, equalsCase: false},
-	"--claude-profile":          {value: true, equalsCase: true},
-	"--no-mmap":                 {value: false, equalsCase: true},
-	"--mmap":                    {value: false, equalsCase: true},
-	"--swa-full":                {value: false, equalsCase: true},
-	"--no-swa-full":             {value: false, equalsCase: true},
-	"--mmproj":                  {value: true, equalsCase: true},
-	"--server-bin":              {value: true, equalsCase: true},
-	"--backend":                 {value: true, equalsCase: true},
-	"--tune-cache":              {value: true, equalsCase: true},
-	"--rounds":                  {value: true, equalsCase: true},
-	"--ram-budget":              {value: true, equalsCase: true},
-	"--ram-limit-percent":       {value: true, equalsCase: true},
-	"--vram-headroom":           {value: true, equalsCase: true},
-	"--ram-headroom":            {value: true, equalsCase: true},
-	"--cgroup-headroom":         {value: true, equalsCase: false},
-	"--spec":                    {value: true, equalsCase: true},
-	"--parallel":                {value: true, equalsCase: true},
-	"--threads":                 {value: true, equalsCase: true},
-	"-t":                        {value: true, equalsCase: true},
-	"--cache-ram":               {value: true, equalsCase: true},
-	"-cram":                     {value: true, equalsCase: true},
-	"--ctx-checkpoints":         {value: true, equalsCase: true},
-	"-ctxcp":                    {value: true, equalsCase: true},
-	"--claude-max-active":       {value: true, equalsCase: true},
-	"--batch-size":              {value: true, equalsCase: true},
-	"-b":                        {value: true, equalsCase: true},
-	"--ubatch-size":             {value: true, equalsCase: true},
-	"-ub":                       {value: true, equalsCase: true},
-	"--force-spec-moe":          {value: false, equalsCase: false},
+// launchFlags is every flag parseLaunchArgs has a case for: the options of
+// config.Options it reads, and the flags that are no option.
+// TestLaunchFlagTableMatchesParser fails when a case is missing here.
+var launchFlags = parserFlags()
+
+func parserFlags() map[string]launchFlag {
+	flags := map[string]launchFlag{
+		// What to start.
+		"--model":               {value: true, equalsCase: true},
+		"-m":                    {value: true, equalsCase: true},
+		"--inventory":           {value: true, equalsCase: true},
+		"--claude-code":         {},
+		"--install-claude":      {equalsCase: true},
+		"--claude-resume":       {value: true, equalsCase: true},
+		"--claude-resume-force": {},
+		// Another command instead of a launch.
+		"--dry-run":               {},
+		"--emit-server-argv-json": {},
+		"--download":              {},
+		"--benchmark":             {},
+		"--worker-benchmark":      {},
+		"--rounds":                {value: true, equalsCase: true},
+		// Removed: they say so, or do nothing.
+		"--ai-tune":      {},
+		"--retune":       {},
+		"--show-configs": {},
+		"--tune-cache":   {value: true, equalsCase: true},
+		"--keep-alive":   {},
+	}
+	// The options without a --flag=value case.
+	spaceForm := []string{
+		"--calibrate", "--cgroup-headroom", "--cpu", "-cpu", "--force-spec-moe",
+		"--no-cached-config", "--no-claude-search", "--vision", "-vision",
+	}
+	for _, o := range config.Options {
+		if o.Route != config.Planned {
+			continue
+		}
+		for _, f := range o.Flags {
+			flags[f] = launchFlag{value: o.Kind != config.Switch, equalsCase: !slices.Contains(spaceForm, f)}
+		}
+		for _, f := range o.NoValue {
+			flags[f] = launchFlag{equalsCase: !slices.Contains(spaceForm, f)}
+		}
+	}
+	return flags
+}
+
+// flagTakesValue says that the argument after this flag belongs to it.
+func flagTakesValue(flag string) bool {
+	if f, ok := launchFlags[flag]; ok {
+		return f.value
+	}
+	if o, ok := config.OptionByFlag(flag); ok {
+		return o.Kind != config.Switch
+	}
+	return remoteClaudeFlags[flag]
 }
 
 // normalizeLaunchFlagForms rewrites --flag=value for ggrun flags without a

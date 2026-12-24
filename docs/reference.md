@@ -16,11 +16,13 @@ Flags ggrun does not know are passed to the backend.
 | `--batch-size` | yes |
 | `--benchmark` | no (switch) |
 | `--cache-ram` | yes |
+| `--cache-reuse` | yes |
 | `--cache-type-k` | yes |
 | `--cache-type-v` | yes |
 | `--calibrate` | yes |
 | `--cgroup-headroom` | yes |
 | `--chat-template` | yes |
+| `--checkpoint-min-step` | yes |
 | `--claude-code` | no (switch) |
 | `--claude-max-active` | yes |
 | `--claude-penalties` | yes |
@@ -28,18 +30,27 @@ Flags ggrun does not know are passed to the backend.
 | `--claude-resume` | yes |
 | `--claude-resume-force` | no (switch) |
 | `--claude-reviewer` | yes |
+| `--context-shift` | no (switch) |
 | `--cpu` | no (switch) |
+| `--cpu-moe` | no (switch) |
+| `--cpu-range` | yes |
 | `--ctx` | yes |
 | `--ctx-checkpoints` | yes |
+| `--ctx-checkpoints-interval` | yes |
 | `--ctx-size` | yes |
+| `--device` | yes |
+| `--device-draft` | yes |
 | `--download` | no (switch) |
 | `--dry-run` | no (switch) |
 | `--emit-server-argv-json` | no (switch) |
+| `--flash-attn` | yes |
 | `--force-spec-moe` | no (switch) |
 | `--gateway-host` | yes |
 | `--gateway-port` | yes |
 | `--gateway-token-file` | yes |
 | `--gateway-url` | yes |
+| `--gpu-layers` | yes |
+| `--gpu-layers-draft` | yes |
 | `--gpus` | yes |
 | `--headless` | no (switch) |
 | `--host` | yes |
@@ -47,16 +58,31 @@ Flags ggrun does not know are passed to the backend.
 | `--inventory` | yes |
 | `--keep-alive` | no (switch) |
 | `--kv` | yes |
+| `--kv-offload` | no (switch) |
 | `--kv-placement` | yes |
 | `--kv-quality` | yes |
+| `--lazy-mode` | yes |
+| `--load-mode` | yes |
+| `--log-verbosity` | yes |
+| `--main-gpu` | yes |
+| `--mlock` | no (switch) |
 | `--mmap` | no (switch) |
 | `--mmproj` | yes |
 | `--model` | yes |
+| `--model-draft` | yes |
+| `--n-cpu-moe` | yes |
+| `--n-gpu-layers` | yes |
+| `--n-gpu-layers-draft` | yes |
 | `--no-cached-config` | no (switch) |
 | `--no-claude-search` | no (switch) |
+| `--no-context-shift` | no (switch) |
+| `--no-kv-offload` | no (switch) |
 | `--no-mmap` | no (switch) |
+| `--no-op-offload` | no (switch) |
 | `--no-support-online` | no (switch) |
 | `--no-swa-full` | no (switch) |
+| `--op-offload` | no (switch) |
+| `--override-tensor` | yes |
 | `--parallel` | yes |
 | `--port` | yes |
 | `--ram-budget` | yes |
@@ -67,29 +93,57 @@ Flags ggrun does not know are passed to the backend.
 | `--server-bin` | yes |
 | `--show-configs` | no (switch) |
 | `--spec` | yes |
+| `--spec-draft-device` | yes |
+| `--spec-draft-model` | yes |
+| `--spec-draft-n-max` | yes |
+| `--spec-draft-ngl` | yes |
+| `--split-mode` | yes |
 | `--support-expert` | yes |
 | `--support-online` | no (switch) |
 | `--swa-full` | no (switch) |
+| `--tensor-split` | yes |
 | `--threads` | yes |
+| `--threads-batch` | yes |
 | `--tune-cache` | yes |
 | `--ubatch-size` | yes |
+| `--verbosity` | yes |
 | `--vision` | no (switch) |
 | `--vram-headroom` | yes |
 | `--worker-benchmark` | no (switch) |
+| `-Cr` | yes |
 | `-b` | yes |
 | `-c` | yes |
+| `-cmoe` | no (switch) |
+| `-cms` | yes |
 | `-cpu` | no (switch) |
 | `-cram` | yes |
 | `-ctk` | yes |
 | `-ctv` | yes |
 | `-ctx` | yes |
 | `-ctxcp` | yes |
+| `-dev` | yes |
+| `-devd` | yes |
+| `-fa` | yes |
 | `-gpus` | yes |
 | `-kv` | yes |
 | `-kv-quality` | yes |
+| `-kvo` | no (switch) |
+| `-lm` | yes |
+| `-lv` | yes |
+| `-lzm` | yes |
 | `-m` | yes |
+| `-md` | yes |
+| `-mg` | yes |
+| `-ncmoe` | yes |
+| `-ngl` | yes |
+| `-ngld` | yes |
+| `-nkvo` | no (switch) |
+| `-ot` | yes |
 | `-port` | yes |
+| `-sm` | yes |
 | `-t` | yes |
+| `-tb` | yes |
+| `-ts` | yes |
 | `-ub` | yes |
 | `-vision` | no (switch) |
 
@@ -99,49 +153,49 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 
 | Variable | Alias |
 |---|---|
-| `LLM_PORT` | `GGRUN_PORT` |
+| `LLM_RESERVED_GPUS` | `GGRUN_RESERVED_GPUS` |
 | `LLM_CTX_SIZE` | `GGRUN_CTX_SIZE` |
-| `LLM_MAX_RESTARTS` | `GGRUN_MAX_RESTARTS` |
-| `LLM_KEEP_ALIVE` | `GGRUN_KEEP_ALIVE` |
-| `LLM_HEALTH_TIMEOUT` | `GGRUN_HEALTH_TIMEOUT` |
-| `LLM_MODEL_DIR` | `GGRUN_MODEL_DIR` |
-| `LLM_CACHE_DIR` | `GGRUN_CACHE_DIR` |
-| `LLM_LOG_DIR` | `GGRUN_LOG_DIR` |
-| `LLM_RAM_BUDGET` | `GGRUN_RAM_BUDGET` |
-| `LLM_RAM_LIMIT_PERCENT` | `GGRUN_RAM_LIMIT_PERCENT` |
-| `LLM_VRAM_HEADROOM` | `GGRUN_VRAM_HEADROOM` |
-| `LLM_RAM_HEADROOM` | `GGRUN_RAM_HEADROOM` |
-| `LLM_CGROUP_HEADROOM_MB` | `GGRUN_CGROUP_HEADROOM_MB` |
 | `LLM_KV_PLACEMENT` | `GGRUN_KV_PLACEMENT` |
 | `LLM_KV_QUALITY` | `GGRUN_KV_QUALITY` |
 | `LLM_SWA_FULL` | `GGRUN_SWA_FULL` |
-| `LLM_ASSUME_YES` | `GGRUN_ASSUME_YES` |
-| `LLM_ALLOW_LIVE_MEMORY_PROBE` | `GGRUN_ALLOW_LIVE_MEMORY_PROBE` |
-| `LLM_BACKEND` | `GGRUN_BACKEND` |
-| `LLAMA_SERVER` | `GGRUN_LLAMA_SERVER` |
-| `LLM_APP_HOME` | `GGRUN_APP_HOME` |
-| `LLM_TUNE_ROUNDS` | `GGRUN_TUNE_ROUNDS` |
-| `LLM_VISION` | `GGRUN_VISION` |
 | `LLM_PARALLEL` | `GGRUN_PARALLEL` |
-| `LLM_HOST` | `GGRUN_HOST` |
 | `LLM_SPEC` | `GGRUN_SPEC` |
-| `LLM_SUPPORT_EXPERT` | `GGRUN_SUPPORT_EXPERT` |
-| `LLM_SUPPORT_ONLINE` | `GGRUN_SUPPORT_ONLINE` |
-| `LLM_SUPPORT_MODEL` | `GGRUN_SUPPORT_MODEL` |
-| `LLM_CLAUDE_PENALTIES` | `GGRUN_CLAUDE_PENALTIES` |
-| `LLM_SEARCH_BACKEND` | `GGRUN_SEARCH_BACKEND` |
-| `LLM_SEARCH_SEARXNG_URL` | `GGRUN_SEARCH_SEARXNG_URL` |
-| `LLM_RESERVED_GPUS` | `GGRUN_RESERVED_GPUS` |
-| `LLM_AMD_LLAMA_SERVER` | `GGRUN_AMD_LLAMA_SERVER` |
+| `LLM_VISION` | `GGRUN_VISION` |
+| `LLM_NGRAM_STAGING` | `GGRUN_NGRAM_STAGING` |
+| `LLM_NGRAM_STAGE_DIR` | `GGRUN_NGRAM_STAGE_DIR` |
+| `LLM_RAM_BUDGET` | `GGRUN_RAM_BUDGET` |
+| `LLM_RAM_LIMIT_PERCENT` | `GGRUN_RAM_LIMIT_PERCENT` |
+| `LLM_RAM_HEADROOM` | `GGRUN_RAM_HEADROOM` |
+| `LLM_VRAM_HEADROOM` | `GGRUN_VRAM_HEADROOM` |
+| `LLM_CGROUP_HEADROOM_MB` | `GGRUN_CGROUP_HEADROOM_MB` |
+| `LLM_ALLOW_LIVE_MEMORY_PROBE` | `GGRUN_ALLOW_LIVE_MEMORY_PROBE` |
 | `LLM_AMD_JUNCTION_STOP_C` | `GGRUN_AMD_JUNCTION_STOP_C` |
 | `LLM_AMD_JUNCTION_CRIT_MARGIN_C` | `GGRUN_AMD_JUNCTION_CRIT_MARGIN_C` |
 | `LLM_AMD_MEM_STOP_C` | `GGRUN_AMD_MEM_STOP_C` |
 | `LLM_AMD_POWER_CAP_W` | `GGRUN_AMD_POWER_CAP_W` |
 | `LLM_AMD_FAN_SERVICE` | `GGRUN_AMD_FAN_SERVICE` |
-| `LLM_NGRAM_STAGING` | `GGRUN_NGRAM_STAGING` |
-| `LLM_NGRAM_STAGE_DIR` | `GGRUN_NGRAM_STAGE_DIR` |
+| `LLM_ASSUME_YES` | `GGRUN_ASSUME_YES` |
+| `LLM_MAX_RESTARTS` | `GGRUN_MAX_RESTARTS` |
 | `LLM_SERVE_HANG_TIMEOUT` | `GGRUN_SERVE_HANG_TIMEOUT` |
+| `LLM_HEALTH_TIMEOUT` | `GGRUN_HEALTH_TIMEOUT` |
+| `LLM_KEEP_ALIVE` | `GGRUN_KEEP_ALIVE` |
+| `LLM_PORT` | `GGRUN_PORT` |
 | `LLM_PORT_AUTO` | `GGRUN_PORT_AUTO` |
+| `LLM_HOST` | `GGRUN_HOST` |
+| `LLM_BACKEND` | `GGRUN_BACKEND` |
+| `LLAMA_SERVER` | `GGRUN_LLAMA_SERVER` |
+| `LLM_AMD_LLAMA_SERVER` | `GGRUN_AMD_LLAMA_SERVER` |
+| `LLM_CLAUDE_PENALTIES` | `GGRUN_CLAUDE_PENALTIES` |
+| `LLM_SUPPORT_EXPERT` | `GGRUN_SUPPORT_EXPERT` |
+| `LLM_SUPPORT_ONLINE` | `GGRUN_SUPPORT_ONLINE` |
+| `LLM_SUPPORT_MODEL` | `GGRUN_SUPPORT_MODEL` |
+| `LLM_SEARCH_BACKEND` | `GGRUN_SEARCH_BACKEND` |
+| `LLM_SEARCH_SEARXNG_URL` | `GGRUN_SEARCH_SEARXNG_URL` |
+| `LLM_MODEL_DIR` | `GGRUN_MODEL_DIR` |
+| `LLM_CACHE_DIR` | `GGRUN_CACHE_DIR` |
+| `LLM_LOG_DIR` | `GGRUN_LOG_DIR` |
+| `LLM_APP_HOME` | `GGRUN_APP_HOME` |
+| `LLM_TUNE_ROUNDS` | `GGRUN_TUNE_ROUNDS` |
 
 `RESERVED_GPUS` and `AMD_LLAMA_SERVER` set the [cards and backend of a launch without `--gpus`](usage.md#amd-cards-experimental). The other `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental).
 

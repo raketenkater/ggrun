@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -129,6 +130,11 @@ func renderReference(t *testing.T) string {
 			t.Fatalf("launch flag %s is registered more than once", n)
 		}
 		flags[n] = takesValue
+	}
+	for _, o := range config.Options { // also those a launch reads elsewhere or passes on
+		for _, n := range slices.Concat(o.Flags, o.NoValue) {
+			flags[n] = flagTakesValue(n)
+		}
 	}
 	names := make([]string, 0, len(flags))
 	for n := range flags {

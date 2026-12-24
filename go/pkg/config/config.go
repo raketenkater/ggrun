@@ -2,6 +2,7 @@ package config
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -121,20 +122,8 @@ type Config struct {
 	leftover []string
 }
 
-// DefaultKeys is the stable display order for config show / template generation.
-var DefaultKeys = []string{
-	"PORT", "CTX_SIZE", "MAX_RESTARTS", "KEEP_ALIVE", "HEALTH_TIMEOUT",
-	"MODEL_DIR", "CACHE_DIR", "LOG_DIR",
-	"RAM_BUDGET", "RAM_LIMIT_PERCENT", "VRAM_HEADROOM", "RAM_HEADROOM", "CGROUP_HEADROOM_MB", "KV_PLACEMENT", "KV_QUALITY", "SWA_FULL",
-	"ASSUME_YES", "ALLOW_LIVE_MEMORY_PROBE",
-	"BACKEND", "LLAMA_SERVER", "APP_HOME",
-	"TUNE_ROUNDS", "VISION", "PARALLEL", "HOST", "SPEC",
-	"SUPPORT_EXPERT", "SUPPORT_ONLINE", "SUPPORT_MODEL", "CLAUDE_PENALTIES",
-	"SEARCH_BACKEND", "SEARCH_SEARXNG_URL",
-	"RESERVED_GPUS", "AMD_LLAMA_SERVER",
-	"AMD_JUNCTION_STOP_C", "AMD_JUNCTION_CRIT_MARGIN_C", "AMD_MEM_STOP_C", "AMD_POWER_CAP_W", "AMD_FAN_SERVICE",
-	"NGRAM_STAGING", "NGRAM_STAGE_DIR", "SERVE_HANG_TIMEOUT", "PORT_AUTO",
-}
+// DefaultKeys is the display order for config show.
+var DefaultKeys = optionKeys("")
 
 // Defaults returns the built-in defaults.
 func Defaults() *Config {
@@ -341,18 +330,7 @@ func LoadPersisted() (*Config, error) {
 // EnvKeys are the environment variables that set config values. Each also has
 // a GGRUN_ spelling (GGRUN_PORT for LLM_PORT; GGRUN_LLAMA_SERVER for
 // LLAMA_SERVER) that wins when both are set; the LLM_ names keep working.
-var EnvKeys = []string{
-	"LLM_PORT", "LLM_CTX_SIZE", "LLM_MAX_RESTARTS", "LLM_KEEP_ALIVE",
-	"LLM_HEALTH_TIMEOUT", "LLM_MODEL_DIR", "LLM_CACHE_DIR", "LLM_LOG_DIR",
-	"LLM_RAM_BUDGET", "LLM_RAM_LIMIT_PERCENT", "LLM_VRAM_HEADROOM", "LLM_RAM_HEADROOM", "LLM_CGROUP_HEADROOM_MB", "LLM_KV_PLACEMENT", "LLM_KV_QUALITY", "LLM_SWA_FULL", "LLM_ASSUME_YES", "LLM_ALLOW_LIVE_MEMORY_PROBE",
-	"LLM_BACKEND", "LLAMA_SERVER", "LLM_APP_HOME", "LLM_TUNE_ROUNDS",
-	"LLM_VISION", "LLM_PARALLEL", "LLM_HOST", "LLM_SPEC",
-	"LLM_SUPPORT_EXPERT", "LLM_SUPPORT_ONLINE", "LLM_SUPPORT_MODEL", "LLM_CLAUDE_PENALTIES",
-	"LLM_SEARCH_BACKEND", "LLM_SEARCH_SEARXNG_URL",
-	"LLM_RESERVED_GPUS", "LLM_AMD_LLAMA_SERVER",
-	"LLM_AMD_JUNCTION_STOP_C", "LLM_AMD_JUNCTION_CRIT_MARGIN_C", "LLM_AMD_MEM_STOP_C", "LLM_AMD_POWER_CAP_W", "LLM_AMD_FAN_SERVICE",
-	"LLM_NGRAM_STAGING", "LLM_NGRAM_STAGE_DIR", "LLM_SERVE_HANG_TIMEOUT", "LLM_PORT_AUTO",
-}
+var EnvKeys = optionKeys("LLM_")
 
 // GGRUNAlias is the GGRUN_ spelling of an EnvKeys name.
 func GGRUNAlias(key string) string {
@@ -940,107 +918,110 @@ func writeConfigFile(path string, data []byte) error {
 	return os.Rename(tmpName, path)
 }
 
+// value is a setting as the config file spells it.
+func (c *Config) value(key string) string {
+	switch key {
+	case "PORT":
+		return strconv.Itoa(c.Port)
+	case "CTX_SIZE":
+		return c.CtxValue()
+	case "MAX_RESTARTS":
+		return strconv.Itoa(c.MaxRestarts)
+	case "KEEP_ALIVE":
+		return strconv.Itoa(c.KeepAlive)
+	case "HEALTH_TIMEOUT":
+		return strconv.Itoa(c.HealthTimeout)
+	case "MODEL_DIR":
+		return c.ModelDir
+	case "CACHE_DIR":
+		return c.CacheDir
+	case "LOG_DIR":
+		return c.LogDir
+	case "RAM_BUDGET":
+		return c.RamBudget
+	case "RAM_LIMIT_PERCENT":
+		return strconv.Itoa(c.RAMLimitPercent)
+	case "VRAM_HEADROOM":
+		return c.VRAMHeadroom
+	case "RAM_HEADROOM":
+		return c.RAMHeadroom
+	case "CGROUP_HEADROOM_MB":
+		return strconv.Itoa(c.CgroupHeadroomMB)
+	case "KV_PLACEMENT":
+		return c.KVPlacement
+	case "KV_QUALITY":
+		return c.KVQuality
+	case "SWA_FULL":
+		return strconv.FormatBool(c.SWAFull)
+	case "ASSUME_YES":
+		return strconv.FormatBool(c.AssumeYes)
+	case "ALLOW_LIVE_MEMORY_PROBE":
+		return strconv.FormatBool(c.AllowLiveMemoryProbe)
+	case "BACKEND":
+		return c.Backend
+	case "LLAMA_SERVER":
+		return c.LlamaServer
+	case "APP_HOME":
+		return c.AppHome
+	case "TUNE_ROUNDS":
+		return strconv.Itoa(c.TuneRounds)
+	case "VISION":
+		return strconv.FormatBool(c.Vision)
+	case "PARALLEL":
+		return strconv.Itoa(c.Parallel)
+	case "HOST":
+		return c.Host
+	case "SPEC":
+		return c.Spec
+	case "SUPPORT_EXPERT":
+		return c.SupportExpert
+	case "SUPPORT_ONLINE":
+		return strconv.FormatBool(c.SupportOnline)
+	case "SUPPORT_MODEL":
+		return c.SupportModel
+	case "CLAUDE_PENALTIES":
+		return c.ClaudePenalties
+	case "SEARCH_BACKEND":
+		return c.SearchBackend
+	case "SEARCH_SEARXNG_URL":
+		return c.SearchSearXNGURL
+	case "RESERVED_GPUS":
+		return c.ReservedGPUs
+	case "AMD_LLAMA_SERVER":
+		return c.AMDLlamaServer
+	case "AMD_FAN_SERVICE":
+		return c.AMDFanService
+	case "AMD_POWER_CAP_W":
+		return strconv.Itoa(c.AMDPowerCapW)
+	case "AMD_JUNCTION_STOP_C":
+		return strconv.Itoa(c.AMDJunctionStopC)
+	case "AMD_JUNCTION_CRIT_MARGIN_C":
+		// Unset means the built-in margin; 0 switches it off.
+		if c.AMDJunctionCritMarginC == 0 && !c.AMDJunctionCritMarginZero {
+			return ""
+		}
+		return strconv.Itoa(c.AMDJunctionCritMarginC)
+	case "AMD_MEM_STOP_C":
+		return strconv.Itoa(c.AMDMemStopC)
+	case "NGRAM_STAGING":
+		return c.NgramStaging
+	case "NGRAM_STAGE_DIR":
+		return c.NgramStageDir
+	case "SERVE_HANG_TIMEOUT":
+		return c.ServeHangTimeout
+	case "PORT_AUTO":
+		return strconv.FormatBool(c.PortAuto)
+	}
+	return ""
+}
+
 // Show prints the current config with source attribution.
 func (c *Config) Show() string {
 	var b strings.Builder
 	b.WriteString("ggrun configuration\n")
 	b.WriteString("═══════════════════════\n\n")
 	for _, k := range DefaultKeys {
-		var val string
-		switch k {
-		case "PORT":
-			val = strconv.Itoa(c.Port)
-		case "CTX_SIZE":
-			val = c.CtxValue()
-		case "MAX_RESTARTS":
-			val = strconv.Itoa(c.MaxRestarts)
-		case "KEEP_ALIVE":
-			val = strconv.Itoa(c.KeepAlive)
-		case "HEALTH_TIMEOUT":
-			val = strconv.Itoa(c.HealthTimeout)
-		case "MODEL_DIR":
-			val = c.ModelDir
-		case "CACHE_DIR":
-			val = c.CacheDir
-		case "LOG_DIR":
-			val = c.LogDir
-		case "RAM_BUDGET":
-			val = c.RamBudget
-		case "RAM_LIMIT_PERCENT":
-			val = strconv.Itoa(c.RAMLimitPercent)
-		case "VRAM_HEADROOM":
-			val = c.VRAMHeadroom
-		case "RAM_HEADROOM":
-			val = c.RAMHeadroom
-		case "CGROUP_HEADROOM_MB":
-			val = strconv.Itoa(c.CgroupHeadroomMB)
-		case "KV_PLACEMENT":
-			val = c.KVPlacement
-		case "KV_QUALITY":
-			val = c.KVQuality
-		case "SWA_FULL":
-			val = strconv.FormatBool(c.SWAFull)
-		case "ASSUME_YES":
-			val = strconv.FormatBool(c.AssumeYes)
-		case "ALLOW_LIVE_MEMORY_PROBE":
-			val = strconv.FormatBool(c.AllowLiveMemoryProbe)
-		case "BACKEND":
-			val = c.Backend
-		case "LLAMA_SERVER":
-			val = c.LlamaServer
-		case "APP_HOME":
-			val = c.AppHome
-		case "TUNE_ROUNDS":
-			val = strconv.Itoa(c.TuneRounds)
-		case "VISION":
-			val = strconv.FormatBool(c.Vision)
-		case "PARALLEL":
-			val = strconv.Itoa(c.Parallel)
-		case "HOST":
-			val = c.Host
-		case "SPEC":
-			val = c.Spec
-		case "SUPPORT_EXPERT":
-			val = c.SupportExpert
-		case "SUPPORT_ONLINE":
-			val = strconv.FormatBool(c.SupportOnline)
-		case "SUPPORT_MODEL":
-			val = c.SupportModel
-		case "CLAUDE_PENALTIES":
-			val = c.ClaudePenalties
-		case "SEARCH_BACKEND":
-			val = c.SearchBackend
-		case "SEARCH_SEARXNG_URL":
-			val = c.SearchSearXNGURL
-		case "RESERVED_GPUS":
-			val = c.ReservedGPUs
-		case "AMD_LLAMA_SERVER":
-			val = c.AMDLlamaServer
-		case "AMD_FAN_SERVICE":
-			val = c.AMDFanService
-		case "AMD_POWER_CAP_W":
-			val = strconv.Itoa(c.AMDPowerCapW)
-		case "AMD_JUNCTION_STOP_C":
-			val = strconv.Itoa(c.AMDJunctionStopC)
-		case "AMD_JUNCTION_CRIT_MARGIN_C":
-			// Unset means the built-in margin; 0 switches it off.
-			if c.AMDJunctionCritMarginC > 0 || c.AMDJunctionCritMarginZero {
-				val = strconv.Itoa(c.AMDJunctionCritMarginC)
-			}
-		case "AMD_MEM_STOP_C":
-			val = strconv.Itoa(c.AMDMemStopC)
-		case "NGRAM_STAGING":
-			val = c.NgramStaging
-		case "NGRAM_STAGE_DIR":
-			val = c.NgramStageDir
-		case "SERVE_HANG_TIMEOUT":
-			val = c.ServeHangTimeout
-		case "PORT_AUTO":
-			val = strconv.FormatBool(c.PortAuto)
-		}
-		if val == "" {
-			val = "(empty)"
-		}
+		val := cmp.Or(c.value(k), "(empty)")
 		source := "default"
 		if c.sources != nil && c.sources[k] != "" {
 			source = c.sources[k]

@@ -686,11 +686,7 @@ func firstPositional(args []string) string {
 			return ""
 		}
 		if strings.HasPrefix(a, "-") {
-			// Must stay in sync with the value-taking flags in parseLaunchArgs.
-			switch a {
-			case "--gateway-host", "--gateway-port", "--gateway-url", "--gateway-token-file", "--model", "-m", "--port", "-port", "--ctx", "-ctx", "--ctx-size", "-c", "--kv", "-kv", "--kv-placement", "--kv-quality", "--gpus", "--host", "--server-bin", "--mmproj", "--backend", "--rounds", "--ram-budget", "--ram-limit-percent", "--vram-headroom", "--ram-headroom", "--spec", "--parallel", "--claude-profile", "--lib-path", "--threads", "-t", "--cache-ram", "-cram", "--batch-size", "-b", "--ubatch-size", "-ub", "--support-expert", "--claude-penalties", "--inventory":
-				skip = true
-			}
+			skip = a == "--lib-path" || flagTakesValue(a)
 			continue
 		}
 		return a
