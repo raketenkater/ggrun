@@ -48,6 +48,9 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		tag = "[launch] "
 	}
 	stdout, stderr := planNoteWriter{stream: planStdout, note: note}, planNoteWriter{stream: planStderr, note: note}
+	if flags := unplannedFlags(req.ExtraArgs); len(flags) > 0 {
+		note(planNote{Stream: planStderr, Text: tag + "passed to the server as set, but the plan is made without it: " + strings.Join(flags, ", ") + "\n"})
+	}
 
 	// A dry-run may plan for a DIFFERENT machine, or for this one while another
 	// process holds its VRAM. Planning-only: real launches refuse the flag

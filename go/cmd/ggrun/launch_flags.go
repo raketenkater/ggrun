@@ -81,6 +81,19 @@ func flagTakesValue(flag string) bool {
 	return known && f.value || remoteClaudeFlags[flag]
 }
 
+// unplannedFlags names the flags in args that ggrun hands to the server without
+// planning around them. Names only: a value can be private.
+func unplannedFlags(args []string) []string {
+	var flags []string
+	for _, a := range args {
+		flag, _, _ := strings.Cut(a, "=")
+		if o, ok := config.OptionByFlag(flag); ok && o.Unplanned && !slices.Contains(flags, flag) {
+			flags = append(flags, flag)
+		}
+	}
+	return flags
+}
+
 // normalizeLaunchFlagForms rewrites --flag=value for known flags without a
 // dedicated equals case into the space form, the only one the main switch and
 // the server read: a value flag becomes "--flag value"; a switch becomes

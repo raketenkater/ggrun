@@ -43,10 +43,11 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 		option      string
 		file, flag  string // two values that are not the automatic one
 		typedAuto   string // what a typed "auto" gives; "" is the automatic value
+		passedOn    bool   // ggrun says that it plans without the value
 		serverFlags []string
 	}{
-		{"ubatch-size", "256", "128", "", []string{"-ub", "--ubatch-size"}},
-		{"flash-attn", "off", "auto", "auto", []string{"-fa", "--flash-attn"}},
+		{"ubatch-size", "256", "128", "", false, []string{"-ub", "--ubatch-size"}},
+		{"flash-attn", "off", "auto", "auto", true, []string{"-fa", "--flash-attn"}},
 	} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.option}}, func(t *testing.T) {
 			at := slices.IndexFunc(config.Options, func(o config.Option) bool { return o.Name == c.option })
@@ -84,6 +85,18 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 				c.typedAuto = auto
 			}
 			check("typed auto over config file", value(false, o.Flags[0], config.Auto), c.typedAuto)
+
+			req, in, _ := oneLaunchInputs(t, oneLaunchNVIDIA24, model, 600, []string{model.Path, "--port", port, "--no-such-flag"})
+			var notes strings.Builder
+			in.Note = func(n planNote) { notes.WriteString(n.Text) }
+			plan, _, _, planErr := planDryRun(req, in)
+			if planErr != nil {
+				t.Fatal(planErr)
+			}
+			t.Cleanup(plan.discardScratch)
+			if line := "the plan is made without it: " + o.Flags[0] + "\n"; strings.Contains(notes.String(), line) != c.passedOn {
+				t.Errorf("the line %q is wrong here:\n%s", line, notes.String())
+			}
 		})
 	}
 }

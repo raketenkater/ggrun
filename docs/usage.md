@@ -27,6 +27,9 @@ ggrun model.gguf --ubatch-size auto     # for this launch, whatever the config f
 ggrun config edit                       # for every launch: LLM_UBATCH_SIZE=1024
 ```
 
+A `llama-server` flag that ggrun does not plan with, such as `--flash-attn off` or
+`--tensor-split 3,1`, still reaches the server; the launch names it in one line.
+
 ```bash
 # Backends
 ggrun --backend ik_llama model.gguf
