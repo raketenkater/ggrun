@@ -1358,3 +1358,53 @@ func TestAMDTripKeepsTheDaemonFromStarting(t *testing.T) {
 		}
 	}
 }
+
+// The watchdog process stops where the start check says it does: the limits
+// reach it as they are, a margin of 0 included.
+func TestWatchdogProcessGetsTheConfiguredJunctionStop(t *testing.T) {
+	for name, limits := range map[string]amdLimits{
+		"nothing set": {}, "margin 0": {MarginZero: true}, "margin 3": {JunctionCritMarginC: 3}, "stop 105": {JunctionStopC: 105},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetStartHooks(t)
+			root, logDir := t.TempDir(), t.TempDir()
+			newFakeCard(t, root, wdCardA, 110)
+			want, err := amdCardLimits(root, wdCardA, limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := installAMDGuard(amdRequest(wdCardA), nil, nil, amdHostChecks{Root: root, BusyMiB: amdBusyMiB, Limits: limits}, logDir); err != nil {
+				t.Fatal(err)
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			port := l.Addr().(*net.TCPAddr).Port
+			_ = l.Close()
+			p, err := server.StartWithTimeoutTo([]string{exe, testHealthServerArg, "--port", strconv.Itoa(port)}, port, 30*time.Second, io.Discard, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = p.Stop() }()
+			logs, err := filepath.Glob(filepath.Join(logDir, "amd-watchdog-*.log"))
+			if err != nil || len(logs) != 1 {
+				t.Fatalf("watchdog logs %v %v", logs, err)
+			}
+			line := fmt.Sprintf("watching %s: stop at junction %d C", wdCardA, want.StopJ)
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				data, _ := os.ReadFile(logs[0])
+				if strings.Contains(string(data), line) {
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("want %q in the watchdog log: %s", line, data)
+				}
+			}
+		})
+	}
+}
