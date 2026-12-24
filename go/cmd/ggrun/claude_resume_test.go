@@ -594,6 +594,33 @@ func TestClaudeLaunchSessionClearsAStaleRouterPortOnResume(t *testing.T) {
 	}
 }
 
+// A resume records the port its backend is on now: an untyped port may differ
+// from the recorded launch's.
+func TestClaudeLaunchSessionRecordsTheResumedPort(t *testing.T) {
+	cfg := &config.Config{CacheDir: t.TempDir()}
+	rec := claudesession.Record{
+		SessionID: "55555555-5555-4555-8555-555555555555",
+		WorkDir:   "/w", Recorded: time.Now(),
+		ModelPath: filepath.Join(t.TempDir(), "model.gguf"),
+		Port:      8082,
+		Workflow:  &claudesession.Workflow{RunID: "wf_894b5285-5d3"},
+	}
+	if err := os.WriteFile(rec.ModelPath, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := claudesession.Save(cfg.CacheDir, rec); err != nil {
+		t.Fatal(err)
+	}
+	req := &launchRequest{ModelPath: rec.ModelPath, Port: 8081, ClaudeResume: rec.SessionID}
+	if _, err := claudeLaunchSession(cfg, req, nil, req.Port); err != nil {
+		t.Fatal(err)
+	}
+	got, err := claudesession.Load(cfg.CacheDir, rec.SessionID)
+	if err != nil || got.Port != 8081 {
+		t.Fatalf("recorded port %d, want 8081 (%v)", got.Port, err)
+	}
+}
+
 // A live resume goes through the recorded router when it is still serving, and
 // otherwise falls back to the backend with a warning rather than silently.
 func TestClaudeResumeClientPortPrefersTheLiveRouter(t *testing.T) {
