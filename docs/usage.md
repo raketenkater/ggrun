@@ -128,10 +128,11 @@ are chosen for that context instead. A layout measured earlier and saved with
 `ggrun layout-result add` goes before this rule: the fastest that fits, or one on fewer
 cards that is at most 3% slower. One line of the launch and of `ggrun dry-run` names the
 cards and the reason. All other launches are planned as on other vendors' cards: dense
-models, models that do not fit (the line then says which context would), and launches with
-a draft model, a vision projector or placement flags such as `--tensor-split`.
-`GGRUN_PLANNER=general` plans every launch that way; `GGRUN_PLANNER_LAYOUT=layer:4` asks
-for four cards.
+models, models that do not fit (the line then says which context would), an automatic
+context capped below that size, and launches with a draft model, a vision projector,
+`--kv cpu` or placement flags such as `--tensor-split`. So is a launch whose layouts all
+fail the memory check before the load. `GGRUN_PLANNER=general` plans every launch that
+way; `GGRUN_PLANNER_LAYOUT=layer:4` asks for four cards.
 
 **Temperature stop.** A launch on selected AMD cards (`amd:`, `pci:`) always
 runs with one. Each card stops at its own critical junction and memory

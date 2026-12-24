@@ -207,6 +207,18 @@ func TestLayoutResultCommand(t *testing.T) {
 	}
 }
 
+// A crash log's scope drops the --device list the planner wrote, not one the
+// user typed.
+func TestCardSubsetScopeKeepsTypedDevices(t *testing.T) {
+	args, st := []string{"--device", "CUDA0", "--tensor-split", "1"}, &cardSubsetState{}
+	if got := st.withoutPlannedDevices(&launchRequest{ExtraArgs: args}, args); !slices.Equal(got, args) {
+		t.Errorf("typed: %q", got)
+	}
+	if got := st.withoutPlannedDevices(&launchRequest{}, args); !slices.Equal(got, args[2:]) {
+		t.Errorf("planned: %q", got)
+	}
+}
+
 // subsetLaunch is a launch of a six-digit-context MoE on five AMD cards with a
 // fake memory tool and a fake server.
 type subsetLaunch struct {
@@ -375,6 +387,72 @@ func TestCardSubsetPreflightMapsTheDeviceList(t *testing.T) {
 	}
 	if out.Err != nil || out.DoesNotFit || !reflect.DeepEqual(names, []string{"ROCm0", "ROCm1", "ROCm4", "Host"}) {
 		t.Fatalf("outcome %+v devices %v", out, names)
+	}
+}
+
+// The backend can refuse the typed cache type inside the launch loop. When the
+// plan with the next type no longer fits on the cards, the general planner takes
+// over for good: a later shortage must not bring a card subset back.
+func TestCardSubsetHandsOverInsideTheLoop(t *testing.T) {
+	l := newSubsetLaunch(t, "", "3000 if n == 0 and ctx > 204800 else 0", "False")
+	edit := func(name string, pairs ...string) {
+		t.Helper()
+		path := filepath.Join(filepath.Dir(l.be.Path), name)
+		text, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(strings.NewReplacer(append(pairs, "range(5)", "range(3)")...).Replace(string(text))), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit("llama-fit-params", "20000, 1000,", "100, 100,", "\nover = ", `
+if val("--cache-type-k") != "q8_0":
+    print("deepseek4 k-cache supports only F16, BF16, and Q8_0, requested q4_0", file=sys.stderr)
+over = `)
+	edit("llama-server", "\nif val(\"--list-devices\")", `
+if "--version" in a:
+    print("version: 9000 (abcdef0)")
+    sys.exit(0)
+if val("--list-devices")`)
+	l.be.Help = "usage: llama-server\n--version  show version\n--help  show help\n"
+	// Two cards hold the model with a q4_0 cache but not with q8_0; the third is nearly full.
+	path := l.model.Path
+	l.model = amdPlanMoESmall()
+	l.model.Path, l.model.ModelArch, l.model.HeadCountKV = path, "", 8
+	for i := range l.model.ExpertLayerBytes {
+		l.model.ExpertLayerBytes[i], l.model.RoutedExpertLayerBytes[i] = 700<<20, 700<<20
+	}
+	l.model.ExpertBytes = int64(len(l.model.ExpertLayerBytes)) * 700 << 20
+	l.model.SizeBytes = l.model.ExpertBytes + l.model.NonExpertBytes
+	l.model.TotalSizeMB = int(l.model.SizeBytes >> 20)
+	l.caps.GPUs, l.req.vendorSelection.Devices = l.caps.GPUs[:3], l.req.vendorSelection.Devices[:3]
+	listing := "Available devices:\n"
+	for i, used := range []int{3250, 3250, 26000} {
+		l.caps.GPUs[i].VRAMUsedMB = used
+		listing += fmt.Sprintf("  ROCm%d: AMD Test Card (%d MiB, %d MiB free)\n", i, amdPlanCardMB, amdPlanCardMB-used)
+	}
+	fakeAdmissionListing(t, listing, nil)
+	l.req.KVQuality = "q4_0"
+
+	strategy, args := l.plan(t)
+	if !usesCardSubset(strategy) {
+		t.Fatalf("not a card subset: %v", args)
+	}
+	p, served, args, err := startLaunchWithCUDAOOMRecoveryState(l.req, l.cfg, l.model, strategy, l.be, l.caps, args, 30*time.Second, newLaunchMemoryRecovery())
+	defer func() { _ = p.Stop() }()
+	asked := layouts(t, l.fits)
+	general := slices.IndexFunc(asked, func(s string) bool { return strings.HasPrefix(s, "all@") })
+	if err != nil || general < 1 || len(asked) < general+2 {
+		t.Fatalf("the case is not set up: %v, asked %v", err, asked)
+	}
+	for _, s := range asked[general:] {
+		if !strings.HasPrefix(s, "all@") {
+			t.Fatalf("a card subset came back: asked %v", asked)
+		}
+	}
+	if usesCardSubset(served) || slices.Contains(args, "--device") {
+		t.Fatalf("serves %q", args)
 	}
 }
 

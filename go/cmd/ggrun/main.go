@@ -5390,6 +5390,8 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 		if !restoreExempt && memoryRecovery.isRejected(serverArgs) {
 			return nil, strategy, serverArgs, fmt.Errorf("refusing to retry a memory configuration rejected earlier in this launch lifecycle")
 		}
+		// Every re-plan below comes back here, so its planner is settled here.
+		req.cardSubset.settle(strategy, dry == nil)
 		if !specDisabled && strings.EqualFold(strings.TrimSpace(req.SpecMode), "auto") && strategy != nil && strategy.Draft != nil && strategy.Draft.Type != placement.DraftNone {
 			verified := strategy.Draft.VerifiedLaunchIdentity
 			if verified == "" || verified != specLaunchIdentity(serverArgs) {
