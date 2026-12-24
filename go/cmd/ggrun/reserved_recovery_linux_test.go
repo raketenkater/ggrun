@@ -256,8 +256,8 @@ func TestReservedGPUsServerIsRestartedOnItsCards(t *testing.T) {
 				h.model = amdPlanMoENgram
 			}
 			t.Setenv("LLM_RESERVED_GPUS", c.reserved)
-			if c.subset {
-				t.Setenv("GGRUN_PLANNER", "subset")
+			if !c.subset {
+				t.Setenv("GGRUN_PLANNER", "general")
 			}
 			order := []string{"", amd[5], synthNV0, amd[1], amd[0], amd[2], amd[4], amd[3]}
 			prefix, n := "ROCm", 5

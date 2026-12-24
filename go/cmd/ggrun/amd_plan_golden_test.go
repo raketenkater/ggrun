@@ -47,7 +47,7 @@ type amdPlanCase struct {
 	args  []string
 	local bool // a local loader contract covers the backend and prefers paged tables
 
-	planner string                   // GGRUN_PLANNER; the fields below are for subset
+	planner string                   // GGRUN_PLANNER; the fields below are for the default
 	layout  string                   // GGRUN_PLANNER_LAYOUT
 	links   []int                    // link widths instead of amdPlanLinks
 	results []placement.LayoutResult // saved layout results
@@ -61,10 +61,11 @@ type amdPlanRecord struct {
 
 func amdPlanCases() []amdPlanCase {
 	var cases []amdPlanCase
+	// The general planner's plans. The card-subset planner's follow at the end.
 	add := func(name string, model func() *placement.ModelProfile, cards int, lazy bool) {
 		cases = append(cases,
-			amdPlanCase{name: name + "/auto", model: model, cards: cards, lazy: lazy},
-			amdPlanCase{name: name + "/ctx-204800", model: model, cards: cards, lazy: lazy, args: []string{"--ctx-size", "204800"}})
+			amdPlanCase{name: name + "/auto", model: model, cards: cards, lazy: lazy, planner: "general"},
+			amdPlanCase{name: name + "/ctx-204800", model: model, cards: cards, lazy: lazy, planner: "general", args: []string{"--ctx-size", "204800"}})
 	}
 	add("amd6/moe-ngram", amdPlanMoENgram, 6, false)
 	add("amd6/moe-lookup", amdPlanMoELookup, 6, false)
@@ -73,11 +74,12 @@ func amdPlanCases() []amdPlanCase {
 	add("amd1/moe-ngram", amdPlanMoENgram, 1, false)
 	add("amd2/moe-ngram", amdPlanMoENgram, 2, false)
 	add("amd3/moe-ngram", amdPlanMoENgram, 3, false)
+	add("amd1/moe-small", amdPlanMoESmall, 1, false)
 	for _, cards := range []int{3, 6} {
 		name := fmt.Sprintf("amd%d/moe-ngram/local-contract", cards)
 		cases = append(cases,
-			amdPlanCase{name: name + "/auto", model: amdPlanMoENgram, cards: cards, local: true},
-			amdPlanCase{name: name + "/ctx-204800", model: amdPlanMoENgram, cards: cards, local: true, args: []string{"--ctx-size", "204800"}})
+			amdPlanCase{name: name + "/auto", model: amdPlanMoENgram, cards: cards, local: true, planner: "general"},
+			amdPlanCase{name: name + "/ctx-204800", model: amdPlanMoENgram, cards: cards, local: true, planner: "general", args: []string{"--ctx-size", "204800"}})
 	}
 	// A long hand-typed argv: the pass-through flags and the plan must not move.
 	cases = append(cases, amdPlanCase{name: "nvidia24/dense-30b/typed-argv", model: amdPlanDense30B, args: strings.Fields(
@@ -257,6 +259,21 @@ func amdPlanMoELookup() *placement.ModelProfile {
 		HyperConnectionCount: 4,
 		RecurrentState:       1,
 		SparseLookupRanges:   []placement.SparseLookupRange{{Shard: "moe-lookup-00003-of-00007.gguf", Offset: 192, Bytes: 110595290400}},
+	}
+}
+
+// amdPlanMoESmall is about 18 GiB of weights, which one card holds together
+// with 204,800 tokens but not with the model's full context.
+func amdPlanMoESmall() *placement.ModelProfile {
+	const layers, expert, rest, embedding = 48, 330 << 20, 30 << 20, 610 << 20
+	return &placement.ModelProfile{
+		Path: "synthetic/moe-small.gguf", Basename: "moe-small", ModelArch: "qwen3moe", QuantType: "Q4_K_M", IsMoE: true,
+		SizeBytes: layers*(expert+rest) + 2*embedding, TotalSizeMB: (layers*(expert+rest) + 2*embedding) >> 20,
+		NumLayers: layers, NumParams: 30e9, NumExperts: 128, ExpertUsedCount: 8, ContextSize: 262144, CTXTrain: 262144,
+		HiddenSize: 2048, EmbeddingLength: 2048, FeedForwardLength: 6144, ExpertFF: 768,
+		HeadCount: 32, HeadCountKV: 4, KeyLength: 128, ValueLength: 128, VocabSize: 151936,
+		ExpertBytes: layers * expert, NonExpertBytes: layers*rest + 2*embedding, TokenEmbdBytes: embedding, OutputBytes: embedding,
+		ExpertLayerBytes: amdPlanRuns(layers, expert), RoutedExpertLayerBytes: amdPlanRuns(layers, expert), NonExpertLayerBytes: amdPlanRuns(layers, rest),
 	}
 }
 

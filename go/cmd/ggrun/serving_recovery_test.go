@@ -917,7 +917,7 @@ func TestServingOnAMDCardsRecovers(t *testing.T) {
 					return record(prior)
 				})
 				if !subset {
-					// All experts are on the cards, and the default planner has no
+					// All experts are on the cards, and the general planner has no
 					// other split for that: the launch ends (TestServingOOMReplan).
 					if !errors.Is(err, errRuntimeOOMReplanIdentical) {
 						t.Fatal(err)
@@ -946,7 +946,7 @@ func TestServingOnAMDCardsRecovers(t *testing.T) {
 	}
 }
 
-// The default planner answers with fewer experts on the card that ran out.
+// The general planner answers with fewer experts on the card that ran out.
 func TestServingOOMReplan(t *testing.T) {
 	l := newSubsetLaunch(t, "", "0", "False")
 	l.req.cardSubset = nil

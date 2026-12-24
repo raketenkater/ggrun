@@ -309,30 +309,33 @@ func TestOneLaunchPlan(t *testing.T) {
 		model     func() *placement.ModelProfile
 		host      oneLaunchHost
 		computeMB int
-		lazy      bool   // the argv says --lazy-mode on
-		subset    string // GGRUN_PLANNER=subset: the argv's --device, "all" without one
+		lazy      bool // the argv says --lazy-mode on
+		// The argv's --device of a card-subset plan, "all" where that planner
+		// hands over; "general" plans with GGRUN_PLANNER=general.
+		subset string
 	}{
 		{"nvidia/moe-ngram", amdPlanMoENgram, oneLaunchNVIDIA3, 5000, false, ""},
 		{"nvidia/moe-lookup", amdPlanMoELookup, oneLaunchNVIDIA3, 600, true, ""},
 		{"nvidia/dense-27b", amdPlanDense27B, oneLaunchNVIDIA24, 600, false, ""},
 		{"nvidia/dense-27b/three-cards", amdPlanDense27B, oneLaunchNVIDIA3, 5000, false, ""},
-		{"amd/moe-ngram", amdPlanMoENgram, oneLaunchAMD6, 600, false, ""},
-		{"amd/moe-ngram/loader-contract", amdPlanMoENgram, oneLaunchAMD6Lazy, 600, true, ""},
-		{"amd/moe-lookup", amdPlanMoELookup, oneLaunchAMD6, 5000, true, ""},
+		{"amd/moe-ngram", amdPlanMoENgram, oneLaunchAMD6, 600, false, "general"},
+		{"amd/moe-ngram/loader-contract", amdPlanMoENgram, oneLaunchAMD6Lazy, 600, true, "general"},
+		{"amd/moe-lookup", amdPlanMoELookup, oneLaunchAMD6, 5000, true, "general"},
 		{"amd/dense-27b", amdPlanDense27B, oneLaunchAMD6, 600, false, ""},
 		{"amd/moe-ngram/card-subset", amdPlanMoENgram, oneLaunchAMD6Lazy, 600, true, "ROCm0,ROCm1,ROCm4"},
 		{"amd/moe-ngram/card-subset/less-context", amdPlanMoENgram, oneLaunchAMD6Lazy, 25370, true, "ROCm0,ROCm1,ROCm4"},
-		{"amd/moe-ngram/card-subset/default-planner", amdPlanMoENgram, oneLaunchAMD6Lazy, 28000, true, "all"},
-		{"reserved/moe-lookup", amdPlanMoELookup, oneLaunchReserved, 5000, true, ""},
+		{"amd/moe-ngram/card-subset/general-planner", amdPlanMoENgram, oneLaunchAMD6Lazy, 28000, true, "all"},
+		{"reserved/moe-lookup", amdPlanMoELookup, oneLaunchReserved, 5000, true, "general"},
 		{"reserved/dense-27b", amdPlanDense27B, oneLaunchReserved, 600, false, ""},
-		{"reserved/moe-ngram/loader-contract", amdPlanMoENgram, oneLaunchReservedLazy, 600, true, ""},
+		{"reserved/moe-ngram/loader-contract", amdPlanMoENgram, oneLaunchReservedLazy, 600, true, "general"},
 		{"reserved/moe-ngram/card-subset", amdPlanMoENgram, oneLaunchReservedLazy, 600, true, "ROCm0,ROCm1,ROCm4"},
 		{"reserved/moe-ngram/card-subset/less-context", amdPlanMoENgram, oneLaunchReservedLazy, 25370, true, "ROCm0,ROCm1,ROCm4"},
-		{"reserved/moe-ngram/card-subset/default-planner", amdPlanMoENgram, oneLaunchReservedLazy, 28000, true, "all"},
+		{"reserved/moe-ngram/card-subset/general-planner", amdPlanMoENgram, oneLaunchReservedLazy, 28000, true, "all"},
 	} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.name}}, func(t *testing.T) {
-			if c.subset != "" {
-				t.Setenv("GGRUN_PLANNER", "subset")
+			if c.subset == "general" {
+				t.Setenv("GGRUN_PLANNER", "general")
+				c.subset = ""
 			}
 			cfg := config.Defaults()
 			path := c.model().Path
@@ -554,8 +557,8 @@ func TestDryRunWithTheCardSubsetPlanner(t *testing.T) {
 			line: "layer split on 4 of 6 cards", plans: 1, devices: []int{4, 0, 1, 2}},
 		{name: "saved result refused", computeMB: 25370, results: []placement.LayoutResult{amdPlanLayoutResult("layer", []int{16, 8, 8, 4}, []float64{12.5, 12, 12, 12.5}, 400, 25)},
 			line: "less context on the same cards after a memory refusal", plans: 1, devices: []int{4, 0, 1, 2}},
-		{name: "default planner", computeMB: 28000, line: "so the default planner runs", plans: 1},
-		{name: "not its class", computeMB: 5000, args: []string{"--kv", "cpu"}, line: "the KV cache is not on the cards, so the default planner runs", plans: 1},
+		{name: "general planner", computeMB: 28000, line: "so the general planner runs", plans: 1},
+		{name: "not its class", computeMB: 5000, args: []string{"--kv", "cpu"}, line: "the KV cache is not on the cards, so the general planner runs", plans: 1},
 		{name: "planned twice", computeMB: 1000000, line: "layer split on 3 of 6 cards", plans: 2, devices: []int{0, 1, 4}, refused: true},
 	} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.name}}, func(t *testing.T) {

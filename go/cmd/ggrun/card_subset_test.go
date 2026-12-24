@@ -24,7 +24,7 @@ import (
 // amdPlanSubsetCases are the AMD golden plans with the card-subset planner on.
 func amdPlanSubsetCases() []amdPlanCase {
 	subset := func(name string, cards int, c amdPlanCase) amdPlanCase {
-		c.name, c.cards, c.planner = name, cards, "subset"
+		c.name, c.cards = name, cards
 		if c.model == nil {
 			c.model, c.local = amdPlanMoENgram, true
 		}
@@ -63,6 +63,9 @@ func amdPlanSubsetCases() []amdPlanCase {
 		subset("subset/amd6/moe-lookup/auto", 6, amdPlanCase{model: amdPlanMoELookup}),
 		subset("subset/amd6/moe-lookup/lazy-loader", 6, amdPlanCase{model: amdPlanMoELookup, lazy: true}),
 		subset("subset/amd6/dense-27b/auto", 6, amdPlanCase{model: amdPlanDense27B}),
+		subset("subset/amd1/moe-small/auto", 1, amdPlanCase{model: amdPlanMoESmall}),
+		subset("subset/amd1/moe-small/ctx-262144", 1, amdPlanCase{model: amdPlanMoESmall, args: []string{"--ctx-size", "262144"}}),
+		subset("subset/amd6/moe-small/auto", 6, amdPlanCase{model: amdPlanMoESmall}),
 	}
 }
 
@@ -102,19 +105,23 @@ func TestCardSubsetSwitch(t *testing.T) {
 			return map[string]string{"GGRUN_PLANNER": planner, "GGRUN_PLANNER_LAYOUT": layout}[key]
 		})
 	}
-	if st, err := read("", "nonsense"); st != nil || err != nil {
+	if st, err := read("general", "nonsense"); st != nil || err != nil {
 		t.Fatalf("off: %+v %v", st, err)
 	}
-	if st, err := read("subset", "layer:3"); err != nil || st.mode != "layer" || st.cards != 3 {
-		t.Fatalf("restricted: %+v %v", st, err)
+	for _, on := range []string{"", " ", "subset"} {
+		if st, err := read(on, "layer:3"); err != nil || st == nil || st.mode != "layer" || st.cards != 3 {
+			t.Fatalf("%q, restricted: %+v %v", on, st, err)
+		}
+		if st, err := read(on, ""); err != nil || st == nil || st.mode != "" || st.cards != 0 {
+			t.Fatalf("%q: %+v %v", on, st, err)
+		}
 	}
-	for _, bad := range [][2]string{{"subsets", ""}, {"subset", "layer"}, {"subset", "layer:none"}} {
+	for _, bad := range [][2]string{{"subsets", ""}, {"default", ""}, {"", "layer"}, {"subset", "layer:none"}} {
 		if _, err := read(bad[0], bad[1]); err == nil || !strings.Contains(err.Error(), "GGRUN_PLANNER") {
 			t.Errorf("%v: %v", bad, err)
 		}
 	}
 	// A bad value stops the command before anything is planned.
-	t.Setenv("GGRUN_PLANNER", "subset")
 	t.Setenv("GGRUN_PLANNER_LAYOUT", "layer:x")
 	if _, err := parseLaunchArgs([]string{"m.gguf"}); err == nil || !strings.Contains(err.Error(), "GGRUN_PLANNER_LAYOUT") {
 		t.Fatalf("parse: %v", err)
@@ -197,6 +204,18 @@ func TestLayoutResultCommand(t *testing.T) {
 		if err := runLayoutResult(dir, args, strings.NewReader("{}"), &out); err == nil {
 			t.Errorf("%v accepted", args)
 		}
+	}
+}
+
+// A crash log's scope drops the --device list the planner wrote, not one the
+// user typed.
+func TestCardSubsetScopeKeepsTypedDevices(t *testing.T) {
+	args, st := []string{"--device", "CUDA0", "--tensor-split", "1"}, &cardSubsetState{}
+	if got := st.withoutPlannedDevices(&launchRequest{ExtraArgs: args}, args); !slices.Equal(got, args) {
+		t.Errorf("typed: %q", got)
+	}
+	if got := st.withoutPlannedDevices(&launchRequest{}, args); !slices.Equal(got, args[2:]) {
+		t.Errorf("planned: %q", got)
 	}
 }
 
@@ -371,8 +390,74 @@ func TestCardSubsetPreflightMapsTheDeviceList(t *testing.T) {
 	}
 }
 
+// The backend can refuse the typed cache type inside the launch loop. When the
+// plan with the next type no longer fits on the cards, the general planner takes
+// over for good: a later shortage must not bring a card subset back.
+func TestCardSubsetHandsOverInsideTheLoop(t *testing.T) {
+	l := newSubsetLaunch(t, "", "3000 if n == 0 and ctx > 204800 else 0", "False")
+	edit := func(name string, pairs ...string) {
+		t.Helper()
+		path := filepath.Join(filepath.Dir(l.be.Path), name)
+		text, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(strings.NewReplacer(append(pairs, "range(5)", "range(3)")...).Replace(string(text))), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit("llama-fit-params", "20000, 1000,", "100, 100,", "\nover = ", `
+if val("--cache-type-k") != "q8_0":
+    print("deepseek4 k-cache supports only F16, BF16, and Q8_0, requested q4_0", file=sys.stderr)
+over = `)
+	edit("llama-server", "\nif val(\"--list-devices\")", `
+if "--version" in a:
+    print("version: 9000 (abcdef0)")
+    sys.exit(0)
+if val("--list-devices")`)
+	l.be.Help = "usage: llama-server\n--version  show version\n--help  show help\n"
+	// Two cards hold the model with a q4_0 cache but not with q8_0; the third is nearly full.
+	path := l.model.Path
+	l.model = amdPlanMoESmall()
+	l.model.Path, l.model.ModelArch, l.model.HeadCountKV = path, "", 8
+	for i := range l.model.ExpertLayerBytes {
+		l.model.ExpertLayerBytes[i], l.model.RoutedExpertLayerBytes[i] = 700<<20, 700<<20
+	}
+	l.model.ExpertBytes = int64(len(l.model.ExpertLayerBytes)) * 700 << 20
+	l.model.SizeBytes = l.model.ExpertBytes + l.model.NonExpertBytes
+	l.model.TotalSizeMB = int(l.model.SizeBytes >> 20)
+	l.caps.GPUs, l.req.vendorSelection.Devices = l.caps.GPUs[:3], l.req.vendorSelection.Devices[:3]
+	listing := "Available devices:\n"
+	for i, used := range []int{3250, 3250, 26000} {
+		l.caps.GPUs[i].VRAMUsedMB = used
+		listing += fmt.Sprintf("  ROCm%d: AMD Test Card (%d MiB, %d MiB free)\n", i, amdPlanCardMB, amdPlanCardMB-used)
+	}
+	fakeAdmissionListing(t, listing, nil)
+	l.req.KVQuality = "q4_0"
+
+	strategy, args := l.plan(t)
+	if !usesCardSubset(strategy) {
+		t.Fatalf("not a card subset: %v", args)
+	}
+	p, served, args, err := startLaunchWithCUDAOOMRecoveryState(l.req, l.cfg, l.model, strategy, l.be, l.caps, args, 30*time.Second, newLaunchMemoryRecovery())
+	defer func() { _ = p.Stop() }()
+	asked := layouts(t, l.fits)
+	general := slices.IndexFunc(asked, func(s string) bool { return strings.HasPrefix(s, "all@") })
+	if err != nil || general < 1 || len(asked) < general+2 {
+		t.Fatalf("the case is not set up: %v, asked %v", err, asked)
+	}
+	for _, s := range asked[general:] {
+		if !strings.HasPrefix(s, "all@") {
+			t.Fatalf("a card subset came back: asked %v", asked)
+		}
+	}
+	if usesCardSubset(served) || slices.Contains(args, "--device") {
+		t.Fatalf("serves %q", args)
+	}
+}
+
 // The launch loop walks the recovery order: less context on the same cards, a
-// larger set, the default planner. Only the plan that passed is loaded, and no
+// larger set, the general planner. Only the plan that passed is loaded, and no
 // refused argv is asked again.
 func TestCardSubsetLaunchRecoversInOrder(t *testing.T) {
 	for _, c := range []struct {
@@ -388,7 +473,7 @@ func TestCardSubsetLaunchRecoversInOrder(t *testing.T) {
 			devices: "ROCm0,ROCm1,ROCm2,ROCm4", context: func(c int) bool { return c >= 204800 }, loads: 1},
 		{name: "typed context", ctx: "204800", overMB: "3000 if n == 3 else 0", crash: "False",
 			devices: "ROCm0,ROCm1,ROCm2,ROCm4", context: func(c int) bool { return c == 204800 }, loads: 1},
-		{name: "the default planner", ctx: "204800", overMB: "3000 if n else 0", crash: "False",
+		{name: "the general planner", ctx: "204800", overMB: "3000 if n else 0", crash: "False",
 			devices: "all", context: func(c int) bool { return c == 204800 }, loads: 1},
 		{name: "every card set at every context", overMB: "3000 if n else 0", crash: "False",
 			devices: "all", context: func(c int) bool { return c >= 204800 }, loads: 1},
@@ -483,7 +568,7 @@ func TestCardSubsetGivesAdviceWhenEveryLoadFails(t *testing.T) {
 		t.Fatal("the launch succeeded")
 	}
 	lines := strings.Split(err.Error(), "\n")
-	want := fmt.Sprintf("[planner] the last layout was layer:3 at %d tokens; try a smaller --ctx-size, GGRUN_PLANNER_LAYOUT=layer:4, or unset GGRUN_PLANNER for the default planner", last.ContextSize)
+	want := fmt.Sprintf("[planner] the last layout was layer:3 at %d tokens; try a smaller --ctx-size, GGRUN_PLANNER_LAYOUT=layer:4, or GGRUN_PLANNER=general for the general planner", last.ContextSize)
 	if lines[len(lines)-1] != want {
 		t.Fatalf("last line %q, want %q", lines[len(lines)-1], want)
 	}
@@ -491,7 +576,7 @@ func TestCardSubsetGivesAdviceWhenEveryLoadFails(t *testing.T) {
 		t.Fatalf("loads %v", loads)
 	}
 	all := &placement.Strategy{SplitMode: "layer", Devices: []int{0, 1}, TensorSplit: []float64{1, 1}}
-	if advice := cardSubsetAdvice(all); strings.Contains(advice, "layer:3") || !strings.Contains(advice, "unset GGRUN_PLANNER") {
+	if advice := cardSubsetAdvice(all); strings.Contains(advice, "layer:3") || !strings.Contains(advice, "GGRUN_PLANNER=general") {
 		t.Fatalf("advice with no free card: %q", advice)
 	}
 	if advice := cardSubsetAdvice(&placement.Strategy{TensorSplit: []float64{1, 1}}); advice != "" {
@@ -520,7 +605,7 @@ func TestCardSubsetNeverRepeatsARefusedArgv(t *testing.T) {
 		t.Fatalf("%v: got %v at %d again, %v", err, other.Devices, other.ContextSize, second.Devices)
 	}
 
-	// The default planner's argv was refused too: the chain must end.
+	// The general planner's argv was refused too: the chain must end.
 	l.req.cardSubset = nil
 	_, defaultArgs := l.plan(t)
 	l.req.cardSubset = &cardSubsetState{}
@@ -543,7 +628,35 @@ func TestCardSubsetNeverRepeatsARefusedArgv(t *testing.T) {
 	t.Fatal("the recovery did not end")
 }
 
-// The warning about a typed context compares it with the default planner's fit,
+// A launch without AMD cards says the same with the planner on: one that made a
+// plan of its own there would repeat the placement lines.
+func TestCardSubsetSaysNothingOnOtherCards(t *testing.T) {
+	t.Cleanup(func() { ctxOffloadWarning = sync.Once{} })
+	said := func(st *cardSubsetState) string {
+		l := newSubsetLaunch(t, "262144", "0", "False")
+		l.req.cardSubset = st
+		l.caps.GPUs = l.caps.GPUs[:1]
+		l.caps.GPUs[0].Driver = "nvidia"
+		ctxOffloadWarning = sync.Once{}
+		stop := captureStderrForPureEnv(t)
+		opts := placementOptionsFromRequestCaps(l.req, l.model, l.be, l.cfg.CacheDir, l.caps)
+		s, err := placement.Compute(l.caps, l.model, opts)
+		out := stop()
+		if err != nil || usesCardSubset(s) {
+			t.Fatalf("devices %v, %v", s.Devices, err)
+		}
+		return out
+	}
+	off, on := said(nil), said(&cardSubsetState{})
+	if !strings.Contains(off, "[placement]") {
+		t.Fatalf("the case is not set up: %q", off)
+	}
+	if on != off {
+		t.Fatalf("planner on:\n%s\noff:\n%s", on, off)
+	}
+}
+
+// The warning about a typed context compares it with the general planner's fit,
 // and only when that planner runs.
 func TestCardSubsetContextWarning(t *testing.T) {
 	warning := func(ctx string, cards int, st *cardSubsetState) (string, *placement.Strategy) {
