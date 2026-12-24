@@ -5730,6 +5730,15 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 					measuredProductionArgs = formatCommand(serverArgs)
 				}
 			} else if preflight.Evidence.Level != memoryEvidenceNone && strategy != nil && (strategy.VerifiedConfigReused || usesCardSubset(strategy)) {
+				if hostExpertCardPlan(strategy) && preflightReplans < maxPreflightReplans {
+					next, nextArgs := replanMeasuredHostExperts(req, cfg, model, be, caps, placementOpts(), strategy, memoryRecovery)
+					if next != nil && backendMeasuredRecomputeWorthVerifying(preflight.Evidence.Level, strategy, next) {
+						strategy, serverArgs = next, nextArgs
+						preflightReplans++
+						fmt.Fprintf(os.Stderr, "[launch] backend-measured memory re-plan %d/%d changed the exact argv; verifying the new placement before production\n", preflightReplans, maxPreflightReplans)
+						continue
+					}
+				}
 				// The saved config or chosen layout just passed this launch's exact
 				// preflight. Recomputing from the original request can change the
 				// argv and turn the next optional search into another full reload.

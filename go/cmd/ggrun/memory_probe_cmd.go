@@ -194,7 +194,8 @@ func cmdMemoryProbe(args []string) {
 		}
 		claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
 		nextArgs := buildLaunchServerArgs(req, cfg, be, caps, model, next)
-		if formatCommand(nextArgs) != formatCommand(serverArgs) && !usesCardSubset(strategy) {
+		if formatCommand(nextArgs) != formatCommand(serverArgs) &&
+			(!usesCardSubset(strategy) || betterHostExpertPlan(next, strategy) && !recovery.isRejected(nextArgs)) {
 			strategy = next
 			continue
 		}

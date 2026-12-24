@@ -117,6 +117,34 @@ func anotherCardSet(next, last *placement.Strategy) bool {
 	return len(next.Devices) != len(last.Devices) || usesCardSubset(next) && hostExpertCardPlan(next) != hostExpertCardPlan(last)
 }
 
+// betterHostExpertPlan reports whether next, planned from the buffers the memory
+// check of current just measured, is worth a check of its own: the cold estimate
+// behind a first plan with experts in RAM is several times too high. A plan with
+// the same batch size and no fewer experts on the cards only trades a proven
+// fit for an unproven one.
+func betterHostExpertPlan(next, current *placement.Strategy) bool {
+	return hostExpertCardPlan(current) && !current.VerifiedConfigReused && usesCardSubset(next) &&
+		(next.UBatchSize != current.UBatchSize || next.NCPUMoE < current.NCPUMoE)
+}
+
+// replanMeasuredHostExperts is that next plan with its argv, or nil to keep
+// current, which passed its check.
+func replanMeasuredHostExperts(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities,
+	opts placement.Options, current *placement.Strategy, recovery *launchMemoryRecovery,
+) (*placement.Strategy, []string) {
+	opts.SkipPlacementCache = true
+	next, err := placement.Compute(caps, model, opts)
+	if err != nil {
+		return nil, nil
+	}
+	claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
+	args := buildLaunchServerArgs(req, cfg, be, caps, model, next)
+	if !betterHostExpertPlan(next, current) || recovery.isRejected(args) {
+		return nil, nil
+	}
+	return next, args
+}
+
 // cardSubsetAdvice is the last line of a launch that ran out of memory on a
 // card-subset plan: what the user can change. Empty for any other plan.
 func cardSubsetAdvice(strategy *placement.Strategy) string {

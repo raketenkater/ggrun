@@ -99,6 +99,18 @@ func (p *subsetPlanner) hostBatch(step int) *Strategy {
 	return batch
 }
 
+// UnmeasuredHostExpertSteps are the other steps a plan with experts in RAM is
+// weighed against whose buffers nobody has measured yet.
+func UnmeasuredHostExpertSteps(cacheDir string, model *ModelProfile, s *Strategy, backendTag string, gpus []detect.GPU) []int {
+	return slices.DeleteFunc(slices.Clone(hostExpertSteps), func(step int) bool {
+		if step == s.UBatchSize || step > s.BatchSize {
+			return true
+		}
+		pc := loadProbeCache(cacheDir, model, s.ContextSize, step, s.KVQuality, s.KVPlacement, backendTag, gpus, s.Parallel)
+		return pc != nil && len(pc.ComputeBufByGPU) > 0
+	})
+}
+
 func (p *subsetPlanner) hostExpertsNote(s *Strategy, largest int) string {
 	basis := "by estimate"
 	if slices.ContainsFunc(p.opts.CardSubset.Refused, func(r CardSubsetRefusal) bool { return r.Plan.NCPUMoE == 0 }) {

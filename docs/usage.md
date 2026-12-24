@@ -138,7 +138,8 @@ An MoE model that does not fit there with this context goes on all selected card
 one with the fastest link first. Every layer and its context stay on the cards; only the
 experts of the first layers stay in RAM, of as few layers as possible. The context is
 then exactly the size named above. The batch size (`-ub`) is the largest of 2048, 1024
-and 512 that does not push many more experts into RAM. The line says how many layers have their experts in RAM, and which
+and 512 that does not push many more experts into RAM, judged by the memory the backend
+reports for each. The line says how many layers have their experts in RAM, and which
 context would fit without that.
 
 All other launches are planned as on other vendors' cards: dense models, models that

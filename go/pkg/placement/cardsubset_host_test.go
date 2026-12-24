@@ -96,6 +96,9 @@ func TestHostExpertsWeighTheSteps(t *testing.T) {
 			if s.UBatchSize != c.want || s.BatchSize != 2048 || s.NCPUMoE >= cold.NCPUMoE || !strings.Contains(s.LayoutNote, "stay in RAM") {
 				t.Fatalf("step %d of %d with %d layers in RAM, cold step %d with %d (%s)", s.UBatchSize, s.BatchSize, s.NCPUMoE, cold.UBatchSize, cold.NCPUMoE, s.LayoutNote)
 			}
+			if left := UnmeasuredHostExpertSteps(opts.CacheDir, model, s, cardLayoutScopedTag(ScopedBackendCacheTag("rocm", ""), 1), caps.GPUs); len(left) != 0 {
+				t.Fatalf("steps %v count as unmeasured", left)
+			}
 		})
 	}
 }

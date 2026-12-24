@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1818,6 +1819,12 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 			}
 		}
 		_ = placement.RecordMeasuredComputeBuffers(cfg.CacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, cacheBackendTag, caps.GPUs, strategy.Parallel, computeByGPU)
+		if fitBin != "" && hostExpertCardPlan(strategy) && !req.UBatchSizeSet && !req.NoCachedConfig {
+			// The next plan weighs the batch sizes against each other. The cold
+			// estimate, several times too high here, cannot do that.
+			measureUBatchCandidates(fitBin, serverArgs, cfg, caps, model, strategy, cacheBackendTag, rows,
+				placement.UnmeasuredHostExpertSteps(cfg.CacheDir, model, strategy, cacheBackendTag, caps.GPUs))
+		}
 	}
 	overheadByGPU := rows.overheadByGPU(cfg.CacheDir, caps.GPUs)
 	var runtimeGrowthByGPU map[int]int
@@ -1864,7 +1871,8 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 			// that was never measured here falls back to the first-launch
 			// heuristic — the same wrong-by-4x estimate that produced this
 			// deficit in the first place, just at a different ubatch.
-			measureUBatchLadderCandidates(fitBin, serverArgs, cfg, caps, model, strategy, cacheBackendTag, rows)
+			measureUBatchCandidates(fitBin, serverArgs, cfg, caps, model, strategy, cacheBackendTag, rows,
+				slices.DeleteFunc(slices.Clone(placement.UBatchFitLadder), func(ub int) bool { return ub >= strategy.UBatchSize }))
 		}
 		outcome.Device = dev
 		outcome.DeficitMB = deficit
@@ -1899,17 +1907,14 @@ func allocationOOMOutcome(outcome preflightOutcome, oom *ikAllocationOOMError) p
 	return outcome
 }
 
-// measureUBatchLadderCandidates runs the no-alloc preflight for every
-// UBatchFitLadder rung smaller than the current placement's ubatch and
-// records each one's real per-GPU compute buffer, so a downstream ubatch-fit
-// retry always has measured data to work from rather than the heuristic
-// first-launch estimate. Best-effort: a failed candidate run just means that
-// rung stays on the heuristic, same as before this function existed.
-func measureUBatchLadderCandidates(fitBin string, serverArgs []string, cfg *configForPreflight, caps *detect.Capabilities, model *placement.ModelProfile, strategy *placement.Strategy, backendTag string, rows *admissionRows) {
-	for _, ub := range placement.UBatchFitLadder {
-		if ub >= strategy.UBatchSize {
-			continue
-		}
+// measureUBatchCandidates runs the no-alloc preflight for other ubatch sizes of
+// the current placement and records each one's real per-GPU compute buffer, so
+// a downstream re-plan at one of them (the ubatch-fit ladder, the steps of a
+// card plan with experts in RAM) has measured data to work from rather than the
+// heuristic first-launch estimate. Best-effort: a failed candidate run just
+// means that size stays on the heuristic.
+func measureUBatchCandidates(fitBin string, serverArgs []string, cfg *configForPreflight, caps *detect.Capabilities, model *placement.ModelProfile, strategy *placement.Strategy, backendTag string, rows *admissionRows, ubatches []int) {
+	for _, ub := range ubatches {
 		candArgs := replaceUBatchArg(serverArgs, ub)
 		devs, _, err := runFitPreflight(fitBin, candArgs)
 		if err != nil {
