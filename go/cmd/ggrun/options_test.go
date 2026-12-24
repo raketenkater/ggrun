@@ -334,6 +334,23 @@ func TestFirstPositionalKnowsEveryFlag(t *testing.T) {
 	}
 }
 
+// The daemon says which saved options it does not use.
+func TestSavedFlagsAreNamedForTheDaemon(t *testing.T) {
+	isolateConfig(t)
+	cfg := config.Defaults()
+	if got := savedFlags(cfg); len(got) != 0 {
+		t.Errorf("nothing is set, but %v is named", got)
+	}
+	for key, value := range map[string]string{"UBATCH_SIZE": "256", "FLASH_ATTN": "off", "PORT": "9090"} {
+		if err := cfg.SetOption(key, value, "file"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := savedFlags(cfg); !slices.Equal(got, []string{"--ubatch-size", "--flash-attn"}) {
+		t.Errorf("named %v", got)
+	}
+}
+
 // A flag can set a config value for one launch, so a command that parses launch
 // arguments reads the request's config and does not load the saved one again.
 func TestParsedCommandsUseTheRequestsConfig(t *testing.T) {

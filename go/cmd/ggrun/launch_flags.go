@@ -94,6 +94,16 @@ func unplannedFlags(args []string) []string {
 	return flags
 }
 
+// savedFlags names the options of the config that a launch reads as flags. The
+// daemon plans from the config's fields alone and leaves them out.
+func savedFlags(cfg *config.Config) []string {
+	args, passedOn, _ := cfg.MergeArgs(nil)
+	return slices.DeleteFunc(append(args, passedOn...), func(a string) bool {
+		_, isFlag := config.OptionByFlag(a)
+		return !isFlag
+	})
+}
+
 // normalizeLaunchFlagForms rewrites --flag=value for known flags without a
 // dedicated equals case into the space form, the only one the main switch and
 // the server read: a value flag becomes "--flag value"; a switch becomes
