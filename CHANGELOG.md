@@ -34,7 +34,6 @@
 ### Changed
 
 - A launch whose configured or default port is taken by another server uses the next free one (up to 20 further) and says so; a port given with `--port` is still refused, and `LLM_PORT_AUTO=false` keeps the configured one too.
-
 - A numeric `--gpus` is refused while `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` driver, or is installed at all when `RESERVED_GPUS` is set: the number could name an AMD card.
 - A launch on selected cards (`--gpus`, `RESERVED_GPUS`, `--cpu`) no longer waits for or fails on memory in use on the other cards.
 - Launches on selected AMD cards with a HIP (ROCm) build no longer set `CUDA_DEVICE_ORDER` and `CUDA_SCALE_LAUNCH_QUEUES`.
