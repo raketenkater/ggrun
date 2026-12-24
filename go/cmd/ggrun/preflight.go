@@ -215,7 +215,7 @@ func waitForPortUnlessLive(req *launchRequest, port int, timeout time.Duration, 
 // a second apart. A server that is going away stops doing that.
 func serverStaysOnPort(host string, port int) bool {
 	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
-	url := "http://" + net.JoinHostPort(server.ClientHost(host), strconv.Itoa(port)) + "/health"
+	url := fmt.Sprintf("http://%s:%d/health", server.ClientHost(host), port)
 	for i := range 2 {
 		if i > 0 {
 			time.Sleep(500 * time.Millisecond)

@@ -116,6 +116,16 @@ func TestLiveServerOnThePortIsNotWaitedFor(t *testing.T) {
 		}
 	}
 
+	// An IPv6 host, as --host gives it.
+	if ln, err := net.Listen("tcp", "[::1]:0"); err == nil {
+		six := &httptest.Server{Listener: ln, Config: &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})}}
+		six.Start()
+		defer six.Close()
+		if !serverStaysOnPort("::1", ln.Addr().(*net.TCPAddr).Port) {
+			t.Fatal("a live server on ::1 was not seen")
+		}
+	}
+
 	// Taken but silent: waited for, then left.
 	silent, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
