@@ -735,24 +735,44 @@ func TestReservedGPUKeysDefaultUnsetAndRoundTrip(t *testing.T) {
 	}
 }
 
-// A margin set to 0 is a choice and survives a save; an unset one is not.
-func TestJunctionMarginZeroIsKept(t *testing.T) {
-	var unset, zero Config
-	if err := setConfigValue(&zero, "AMD_JUNCTION_CRIT_MARGIN_C", "0", "test"); err != nil {
+// savedAndLoaded writes cfg to a config file and reads it back.
+func savedAndLoaded(t *testing.T, cfg *Config) *Config {
+	t.Helper()
+	t.Setenv("LLM_CONFIG", filepath.Join(t.TempDir(), "config"))
+	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
-	if unset.AMDJunctionCritMarginZero || !zero.AMDJunctionCritMarginZero {
-		t.Fatalf("unset %v, zero %v", unset.AMDJunctionCritMarginZero, zero.AMDJunctionCritMarginZero)
+	got, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// A margin set to 0 is a choice and survives a save; an unset one is not.
+func TestJunctionMarginZeroIsKept(t *testing.T) {
+	cfg := Defaults()
+	if savedAndLoaded(t, cfg).AMDJunctionCritMarginZero {
+		t.Fatal("an unset margin was saved as 0")
+	}
+	if err := setConfigValue(cfg, "AMD_JUNCTION_CRIT_MARGIN_C", "0", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if !savedAndLoaded(t, cfg).AMDJunctionCritMarginZero {
+		t.Fatal("a margin of 0 was lost by a save")
 	}
 }
 
 // PORT_AUTO is on unless switched off, and the switch survives a save.
 func TestPortAutoKey(t *testing.T) {
 	cfg := Defaults()
-	if !cfg.PortAuto {
+	if !savedAndLoaded(t, cfg).PortAuto {
 		t.Fatal("PORT_AUTO is off by default")
 	}
-	if err := setConfigValue(cfg, "LLM_PORT_AUTO", "false", "test"); err != nil || cfg.PortAuto {
-		t.Fatalf("LLM_PORT_AUTO=false: %v %v", cfg.PortAuto, err)
+	if err := setConfigValue(cfg, "LLM_PORT_AUTO", "false", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if savedAndLoaded(t, cfg).PortAuto {
+		t.Fatal("LLM_PORT_AUTO=false was lost by a save")
 	}
 }
