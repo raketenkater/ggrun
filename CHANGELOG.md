@@ -68,6 +68,7 @@
 - A `ggrun` started inside Claude Code no longer takes over the relaunch markers of the launch that serves it.
 - The dry run prints the server command with the loading flags the start passes (`--load-mode`).
 - After an engine update the first-start check runs again, also when the server command is unchanged.
+- Saving the approval of a live memory probe no longer writes environment overrides into the config file.
 - Backends loaded through the library hub find the rocBLAS and hipBLASLt kernel folders that lie beside their libraries.
 - An out-of-memory failure of a ROCm (HIP) backend at the start, during warm-up or while serving is recognized like a CUDA one and starts the same recovery.
 - `ggrun dry-run` runs the launch's memory preflight on the argv it prints and shows the per-device result; it exits 1 when the preflight fails closed. It starts no server and writes no measurements.

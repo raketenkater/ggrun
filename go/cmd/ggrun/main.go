@@ -4349,7 +4349,14 @@ func rememberLiveMemoryProbeConsent(cfg *config.Config, output io.Writer) {
 		return
 	}
 	cfg.AllowLiveMemoryProbe = true
-	if err := cfg.Save(); err != nil {
+	// Only the approval goes into the file: cfg also holds this launch's
+	// environment.
+	saved, err := config.LoadPersisted()
+	if err == nil {
+		saved.AllowLiveMemoryProbe = true
+		err = saved.Save()
+	}
+	if err != nil {
 		fmt.Fprintf(output, "[config] warning: live memory probe approved for this launch, but the preference could not be saved: %v\n", err)
 		return
 	}
