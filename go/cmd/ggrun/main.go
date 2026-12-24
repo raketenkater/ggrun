@@ -8928,6 +8928,10 @@ func cmdDryRun(args []string) {
 		os.Exit(plan.Refusal.Code)
 	}
 
+	// Show the command as it is started: the start rewrites the loading flags
+	// for a --load-mode backend.
+	serverArgs = server.LoadModeArgs(serverArgs)
+
 	if req.EmitServerArgvJSON {
 		for _, line := range preflightLines {
 			fmt.Fprintln(os.Stderr, line)
