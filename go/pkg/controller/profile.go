@@ -192,6 +192,13 @@ func (s Store) IsActive(scope, argsHash string) bool {
 	return err == nil && record.Active != nil && record.Active.State == StateActive && record.Active.ArgsHash == argsHash
 }
 
+// IsActiveBuild is IsActive for a profile that this engine build passed: the
+// scope is shared by every build of a backend family, the evidence is not.
+func (s Store) IsActiveBuild(scope, argsHash, backendIdentity string) bool {
+	record, err := s.Load(scope)
+	return err == nil && s.IsActive(scope, argsHash) && record.Active.BackendIdentity == backendIdentity
+}
+
 // RejectActiveIfMatch revokes an LKG only when the exact active argv has since
 // proved unsafe at runtime. Ordinary candidate failures must keep the LKG, but
 // a post-health OOM is evidence about the active profile itself.

@@ -6962,7 +6962,7 @@ func verifyAndActivateLaunch(req *launchRequest, cfg *config.Config, model *plac
 	argsHash := controller.HashArgs(evidenceArgs(req, serverArgs))
 	scope := launchProfileScope(req, model, be, caps)
 	store := controller.Store{CacheDir: cfg.CacheDir}
-	if store.IsActive(scope, argsHash) {
+	if store.IsActiveBuild(scope, argsHash, be.Identity) {
 		if !req.CalibrationScreened && !req.CalibrationPending && strategy.Type == placement.MoEOffload && strategy.PlacementCachePath != "" {
 			_ = placement.SavePlacementCache(strategy.PlacementCachePath, placement.StrategyToCacheEntry(strategy))
 		}
@@ -7762,7 +7762,7 @@ func cmdLaunch(args []string) {
 	}
 	if pendingCalibration != nil {
 		scope := launchProfileScope(req, model, be, runtimeCaps)
-		active := controller.Store{CacheDir: cfg.CacheDir}.IsActive(scope, controller.HashArgs(evidenceArgs(req, serverArgs)))
+		active := controller.Store{CacheDir: cfg.CacheDir}.IsActiveBuild(scope, controller.HashArgs(evidenceArgs(req, serverArgs)), be.Identity)
 		mode := effectiveCalibrationMode(req)
 		if !active {
 			functional := controller.Store{CacheDir: cfg.CacheDir}.ReachedFunctional(scope, controller.HashArgs(evidenceArgs(req, serverArgs)))

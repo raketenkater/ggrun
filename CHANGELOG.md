@@ -57,6 +57,7 @@
 
 ### Fixed
 
+- After an engine update the first-start check runs again, also when the server command is unchanged.
 - Backends loaded through the library hub find the rocBLAS and hipBLASLt kernel folders that lie beside their libraries.
 - An out-of-memory failure of a ROCm (HIP) backend at the start, during warm-up or while serving is recognized like a CUDA one and starts the same recovery.
 - `ggrun dry-run` runs the launch's memory preflight on the argv it prints and shows the per-device result; it exits 1 when the preflight fails closed. It starts no server and writes no measurements.
