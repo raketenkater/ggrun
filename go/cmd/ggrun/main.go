@@ -965,6 +965,7 @@ type launchRequest struct {
 	// portTyped: the port came from --port, so a taken one is refused.
 	// movedFromPort: the taken port ggrun left for Port; evidence stays keyed on it.
 	portTyped     bool
+	portFixed     bool // PORT_AUTO=false: the configured port is not left either
 	movedFromPort int
 	// argvCacheDir is the saved cache directory while a dry run plans on its
 	// private copy: a path the argv names is the launch's.
@@ -995,6 +996,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 	req := &launchRequest{
 		RemoteClaude:         remoteOptions,
 		Port:                 cfg.Port,
+		portFixed:            !cfg.PortAuto,
 		CtxFlag:              cfg.CtxValue(),
 		KVPlacement:          cfg.KVPlacement,
 		KVQuality:            cfg.KVQuality,

@@ -745,3 +745,14 @@ func TestJunctionMarginZeroIsKept(t *testing.T) {
 		t.Fatalf("unset %v, zero %v", unset.AMDJunctionCritMarginZero, zero.AMDJunctionCritMarginZero)
 	}
 }
+
+// PORT_AUTO is on unless switched off, and the switch survives a save.
+func TestPortAutoKey(t *testing.T) {
+	cfg := Defaults()
+	if !cfg.PortAuto {
+		t.Fatal("PORT_AUTO is off by default")
+	}
+	if err := setConfigValue(cfg, "LLM_PORT_AUTO", "false", "test"); err != nil || cfg.PortAuto {
+		t.Fatalf("LLM_PORT_AUTO=false: %v %v", cfg.PortAuto, err)
+	}
+}

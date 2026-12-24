@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net"
 	"slices"
 	"strconv"
@@ -37,6 +38,17 @@ func TestTakenPortMovesUnlessTyped(t *testing.T) {
 			t.Fatalf("%v: a typed taken port is no longer refused", typed)
 		}
 	}
+
+	// PORT_AUTO=false keeps the configured port, which is then refused.
+	t.Setenv("LLM_PORT_AUTO", "false")
+	fixed, err := parseLaunchArgs([]string{"m.gguf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moveFromTakenPort(fixed, io.Discard) || fixed.Port != busy || guardPortFree(fixed.Port, "launch") == nil {
+		t.Fatalf("PORT_AUTO=false: port %d", fixed.Port)
+	}
+	t.Setenv("LLM_PORT_AUTO", "true")
 
 	req, err := parseLaunchArgs([]string{"m.gguf"})
 	if err != nil {

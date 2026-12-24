@@ -203,14 +203,14 @@ func waitForPredecessorPort(host string, port int, timeout time.Duration, warn i
 // portSearchSpan is how far above a taken port ggrun looks for a free one.
 const portSearchSpan = 20
 
-// moveFromTakenPort gives a launch whose port was not typed, and on which
+// moveFromTakenPort gives a launch whose port was not typed or fixed, and on which
 // another server answers, the next free port and prints one line about it. With
 // none free the port stays, and the launch refuses it as it would a typed one.
 func moveFromTakenPort(req *launchRequest, out io.Writer) bool {
 	taken := func(port int) bool {
 		return guardPortFree(port, "launch") != nil || predecessorHoldsPort(net.JoinHostPort(req.Host, strconv.Itoa(port)))
 	}
-	if req.portTyped || !taken(req.Port) {
+	if req.portTyped || req.portFixed || !taken(req.Port) {
 		return false
 	}
 	for port := req.Port + 1; port <= req.Port+portSearchSpan && port <= 65535; port++ {
