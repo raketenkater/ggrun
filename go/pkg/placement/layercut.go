@@ -8,7 +8,8 @@ import (
 //
 // Under a layer split without tensor overrides every block's tensors (attention,
 // router, shared and routed experts) and its KV sit on the card that owns the
-// block, and the output head on the card that owns the last slot. The split is
+// block, and the output head on the card that owns the last slot. Only the routed
+// experts of the first blocks can stay in RAM (--n-cpu-moe). The split is
 // written in slot units with the cuts at half a slot, so the backend's float
 // walk cannot move a block across a boundary.
 
@@ -31,25 +32,32 @@ func residentSlotBytes(model *ModelProfile, shape kvCacheShape) []int64 {
 		if il >= n-nextn && !shape.MTP {
 			continue
 		}
-		shexp := layerByteValue(model.ShexpLayerBytes, il)
-		routed := layerByteValue(model.RoutedExpertLayerBytes, il)
-		if len(model.RoutedExpertLayerBytes) == 0 {
-			routed = max(0, layerByteValue(model.ExpertLayerBytes, il)-shexp)
-		}
-		out[il] = backbone + layerByteValue(model.ExpertAuxLayerBytes, il) + shexp + routed
+		out[il] = backbone + layerByteValue(model.ExpertAuxLayerBytes, il) + layerByteValue(model.ShexpLayerBytes, il) + routedLayerBytes(model, il)
 	}
 	global := model.NonExpertBytes - model.TokenEmbdBytes - model.OutputBytes - model.ExpertAuxBytes - layerSum
 	out[n] = model.OutputBytes + max(0, global)
 	return out
 }
 
+// routedLayerBytes are the bytes of one block's routed experts.
+func routedLayerBytes(model *ModelProfile, il int) int64 {
+	if len(model.RoutedExpertLayerBytes) > 0 {
+		return layerByteValue(model.RoutedExpertLayerBytes, il)
+	}
+	return max(0, layerByteValue(model.ExpertLayerBytes, il)-layerByteValue(model.ShexpLayerBytes, il))
+}
+
 // residentDeviceWeightMB is the weight MiB on each entry of a layer split, by
-// the backend's slot rule.
-func residentDeviceWeightMB(model *ModelProfile, shape kvCacheShape, split []float64) ([]int, bool) {
+// the backend's slot rule, with the experts of the first hostLayers blocks in
+// RAM.
+func residentDeviceWeightMB(model *ModelProfile, shape kvCacheShape, split []float64, hostLayers int) ([]int, bool) {
 	if model == nil || model.NumLayers <= 0 || len(model.NonExpertLayerBytes) < model.NumLayers || len(split) == 0 {
 		return nil, false
 	}
 	slots := residentSlotBytes(model, shape)
+	for il := range min(hostLayers, model.NumLayers) {
+		slots[il] = max(0, slots[il]-routedLayerBytes(model, il))
+	}
 	devices, outputDev := layerDeviceAssignments(split, model.NumLayers)
 	bytes := make([]int64, len(split))
 	for slot, dev := range append(append([]int(nil), devices...), outputDev) {

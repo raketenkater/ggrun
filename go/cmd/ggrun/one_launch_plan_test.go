@@ -42,7 +42,8 @@ import (
 
 // oneLaunchBackend writes the backend and its oracle, whose compute buffer on
 // every card is computeMB at microbatch 512 and whose host weights are hostMB,
-// and returns the file the backend writes its argv to.
+// and returns the file the backend writes its argv to. With a file cards-only
+// beside it the oracle has no room for a card plan with experts in RAM.
 func oneLaunchBackend(t *testing.T, arch string, devices []string, computeMB, hostMB int) (be func() *backendInfo, started string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -51,17 +52,18 @@ func oneLaunchBackend(t *testing.T, arch string, devices []string, computeMB, ho
 	cuda := "echo \"$CUDA_DEVICE_ORDER $CUDA_SCALE_LAUNCH_QUEUES\" >> '" + filepath.Join(dir, "cuda") + "'\n"
 	script := "#!/bin/sh\n" + cuda + "for a in \"$@\"; do [ \"$a\" = --version ] && exit 0; done\n" +
 		"[ -e '" + started + "' ] || printf '%s\\n' \"$@\" > '" + started + "'\nexit 1\n\x00" + arch + "\x00\n"
-	oracle := "#!/bin/sh\n" + cuda + `ub=512; ctx=0; dev=` + strings.Join(devices, ",") + `; prev=
+	oracle := "#!/bin/sh\n" + cuda + `ub=512; ctx=0; dev=` + strings.Join(devices, ",") + `; prev=; set=; more=0
 for a in "$@"; do
   case $prev in
     -ub|--ubatch-size) ub=$a ;;
     -c|--ctx-size) ctx=$a ;;
-    -dev|--device) dev=$a ;;
+    -dev|--device) dev=$a; set=1 ;;
+    --n-cpu-moe) [ -n "$set" ] && [ -e "${0%/*}/cards-only" ] && more=30000 ;;
   esac
   prev=$a
 done
 for d in $(echo "$dev" | tr , ' '); do
-  echo "$d 5000 $((ctx / 200)) $((` + fmt.Sprint(computeMB) + ` * ub / 512))"
+  echo "$d 5000 $((ctx / 200)) $((` + fmt.Sprint(computeMB) + ` * ub / 512 + more))"
 done
 echo "Host ` + fmt.Sprint(hostMB) + ` 0 300"
 exit 0
@@ -85,6 +87,7 @@ type oneLaunchHost struct {
 	devices   []string
 	contract  bool // a local loader contract covers the backend and prefers paged tables
 	reserved  bool // beside a reserved NVIDIA card: RESERVED_GPUS, not --gpus, selects the AMD cards
+	cardsOnly bool // the oracle refuses card plans with experts in RAM
 }
 
 var (
@@ -95,6 +98,9 @@ var (
 	oneLaunchReserved = oneLaunchHost{devices: oneLaunchAMD6.devices, reserved: true}
 	// The host of the card-subset cases, its cards selected by RESERVED_GPUS.
 	oneLaunchReservedLazy = oneLaunchHost{devices: oneLaunchAMD6.devices, contract: true, reserved: true}
+	// The same two where only the general planner is left.
+	oneLaunchAMD6General     = oneLaunchHost{devices: oneLaunchAMD6.devices, contract: true, cardsOnly: true}
+	oneLaunchReservedGeneral = oneLaunchHost{devices: oneLaunchAMD6.devices, contract: true, reserved: true, cardsOnly: true}
 )
 
 // oneLaunchInputs is a dry run's request and inputs on the simulated host, with
@@ -113,6 +119,11 @@ func oneLaunchInputs(t *testing.T, host oneLaunchHost, model *placement.ModelPro
 	be, started := oneLaunchBackend(t, model.ModelArch, host.devices, computeMB, hostMB)
 	if host.contract {
 		amdPlanWriteContract(t, filepath.Dir(started))
+	}
+	if host.cardsOnly {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(started), "cards-only"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var reserved *reservedHost
 	if host.reserved {
@@ -324,13 +335,15 @@ func TestOneLaunchPlan(t *testing.T) {
 		{"amd/dense-27b", amdPlanDense27B, oneLaunchAMD6, 600, false, ""},
 		{"amd/moe-ngram/card-subset", amdPlanMoENgram, oneLaunchAMD6Lazy, 600, true, "ROCm0,ROCm1,ROCm4"},
 		{"amd/moe-ngram/card-subset/less-context", amdPlanMoENgram, oneLaunchAMD6Lazy, 25370, true, "ROCm0,ROCm1,ROCm4"},
-		{"amd/moe-ngram/card-subset/general-planner", amdPlanMoENgram, oneLaunchAMD6Lazy, 28000, true, "all"},
+		{"amd/moe-ngram/card-subset/experts-in-ram", amdPlanMoENgram, oneLaunchAMD6Lazy, 28000, true, "ROCm4,ROCm0,ROCm1,ROCm2,ROCm3,ROCm5"},
+		{"amd/moe-ngram/card-subset/general-planner", amdPlanMoENgram, oneLaunchAMD6General, 28000, true, "all"},
 		{"reserved/moe-lookup", amdPlanMoELookup, oneLaunchReserved, 5000, true, "general"},
 		{"reserved/dense-27b", amdPlanDense27B, oneLaunchReserved, 600, false, ""},
 		{"reserved/moe-ngram/loader-contract", amdPlanMoENgram, oneLaunchReservedLazy, 600, true, "general"},
 		{"reserved/moe-ngram/card-subset", amdPlanMoENgram, oneLaunchReservedLazy, 600, true, "ROCm0,ROCm1,ROCm4"},
 		{"reserved/moe-ngram/card-subset/less-context", amdPlanMoENgram, oneLaunchReservedLazy, 25370, true, "ROCm0,ROCm1,ROCm4"},
-		{"reserved/moe-ngram/card-subset/general-planner", amdPlanMoENgram, oneLaunchReservedLazy, 28000, true, "all"},
+		{"reserved/moe-ngram/card-subset/experts-in-ram", amdPlanMoENgram, oneLaunchReservedLazy, 28000, true, "ROCm4,ROCm0,ROCm1,ROCm2,ROCm3,ROCm5"},
+		{"reserved/moe-ngram/card-subset/general-planner", amdPlanMoENgram, oneLaunchReservedGeneral, 28000, true, "all"},
 	} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.name}}, func(t *testing.T) {
 			if c.subset == "general" {
@@ -552,19 +565,22 @@ func TestDryRunWithTheCardSubsetPlanner(t *testing.T) {
 		plans     int
 		devices   []int
 		refused   bool
+		cardsOnly bool
 	}{
 		{name: "saved result", computeMB: 600, results: []placement.LayoutResult{amdPlanLayoutResult("layer", []int{16, 8, 8, 4}, []float64{12.5, 12, 12, 12.5}, 400, 25)},
 			line: "layer split on 4 of 6 cards", plans: 1, devices: []int{4, 0, 1, 2}},
 		{name: "saved result refused", computeMB: 25370, results: []placement.LayoutResult{amdPlanLayoutResult("layer", []int{16, 8, 8, 4}, []float64{12.5, 12, 12, 12.5}, 400, 25)},
 			line: "less context on the same cards after a memory refusal", plans: 1, devices: []int{4, 0, 1, 2}},
-		{name: "general planner", computeMB: 28000, line: "so the general planner runs", plans: 1},
+		{name: "experts in RAM", computeMB: 28000, line: "stay in RAM", plans: 1, devices: []int{4, 0, 1, 2, 3, 5}},
+		{name: "general planner", computeMB: 28000, line: "so the general planner runs", plans: 1, cardsOnly: true},
 		{name: "not its class", computeMB: 5000, args: []string{"--kv", "cpu"}, line: "the KV cache is not on the cards, so the general planner runs", plans: 1},
 		{name: "planned twice", computeMB: 1000000, line: "layer split on 3 of 6 cards", plans: 2, devices: []int{0, 1, 4}, refused: true},
 	} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.name}}, func(t *testing.T) {
 			t.Setenv("GGRUN_PLANNER", "subset")
-			model := amdPlanMoENgram()
-			req, in, _ := oneLaunchInputs(t, oneLaunchAMD6Lazy, model, c.computeMB, append([]string{model.Path, "--gpus", amd}, c.args...))
+			model, host := amdPlanMoENgram(), oneLaunchAMD6Lazy
+			host.cardsOnly = c.cardsOnly
+			req, in, _ := oneLaunchInputs(t, host, model, c.computeMB, append([]string{model.Path, "--gpus", amd}, c.args...))
 			for _, result := range c.results {
 				saveLayoutResult(t, "cache", result)
 			}

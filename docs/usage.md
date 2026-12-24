@@ -132,12 +132,21 @@ the largest context those cards hold. The others stay free. With `--ctx-size` th
 are chosen for that context instead. A layout measured earlier and saved with
 `ggrun layout-result add` goes before this rule: the fastest that fits, or one on fewer
 cards that is at most 3% slower. One line of the launch and of `ggrun dry-run` names the
-cards and the reason. All other launches are planned as on other vendors' cards: dense
-models, models that do not fit (the line then says which context would), an automatic
-context capped below that size, and launches with a draft model, a vision projector,
-`--kv cpu` or placement flags such as `--tensor-split`. So is a launch whose layouts all
-fail the memory check before the load. `GGRUN_PLANNER=general` plans every launch that
-way; `GGRUN_PLANNER_LAYOUT=layer:4` asks for four cards.
+cards and the reason.
+
+An MoE model that does not fit there with this context goes on all selected cards, the
+one with the fastest link first. Every layer and its context stay on the cards; only the
+experts of the first layers stay in RAM, of as few layers as possible. The context is
+then exactly the size named above. The batch size (`-ub`) is the largest of 2048, 1024
+and 512 that does not push many more experts into RAM. The line says how many layers have their experts in RAM, and which
+context would fit without that.
+
+All other launches are planned as on other vendors' cards: dense models, models that
+need more RAM than is free, an automatic context capped below that size, and launches
+with a draft model, a vision projector, `--kv cpu` or placement flags such as
+`--tensor-split`. So is a launch whose layouts all fail the memory check before the load.
+`GGRUN_PLANNER=general` plans every launch that way; `GGRUN_PLANNER_LAYOUT=layer:4` asks
+for four cards.
 
 **Temperature stop.** A launch on selected AMD cards (`amd:`, `pci:`) always
 runs with one. Each card stops 10 °C below its own critical junction temperature and at

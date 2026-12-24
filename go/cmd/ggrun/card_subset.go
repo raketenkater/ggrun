@@ -106,6 +106,17 @@ func usesCardSubset(strategy *placement.Strategy) bool {
 	return strategy != nil && len(strategy.Devices) > 0
 }
 
+// hostExpertCardPlan reports a card-subset plan that leaves experts in RAM.
+func hostExpertCardPlan(strategy *placement.Strategy) bool {
+	return usesCardSubset(strategy) && strategy.NCPUMoE > 0
+}
+
+// anotherCardSet reports that recovery left the cards, or the kind of card plan,
+// it was working on, so its count of re-plans starts over.
+func anotherCardSet(next, last *placement.Strategy) bool {
+	return len(next.Devices) != len(last.Devices) || usesCardSubset(next) && hostExpertCardPlan(next) != hostExpertCardPlan(last)
+}
+
 // cardSubsetAdvice is the last line of a launch that ran out of memory on a
 // card-subset plan: what the user can change. Empty for any other plan.
 func cardSubsetAdvice(strategy *placement.Strategy) string {
@@ -135,8 +146,9 @@ func userPlacedLayers(req *launchRequest) bool {
 }
 
 // replanCardSubset answers a refused card-subset plan: less context on the same
-// cards, then a larger set, then the general planner. device indexes the
-// launch's GPUs. It never returns an argv this launch refused.
+// cards, then a larger set, then experts in RAM, more of them after each
+// refusal, then the general planner. device indexes the launch's GPUs. It never
+// returns an argv this launch refused.
 func replanCardSubset(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities,
 	failed *placement.Strategy, failedArgs []string, device, deficitMB int, recovery *launchMemoryRecovery,
 ) (*placement.Strategy, []string, error) {

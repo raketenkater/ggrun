@@ -1821,7 +1821,7 @@ func scopedProbeBackendTagForStrategy(req *launchRequest, model *placement.Model
 		swaFull = strategy.SWAFull
 		policy = strategy.SparseLookupPolicy
 	}
-	tag = placement.CardSubsetScopedTag(placement.ScopedBackendFeatureTag(tag, swaFull), usesCardSubset(strategy))
+	tag = placement.CardSubsetScopedTag(placement.ScopedBackendFeatureTag(tag, swaFull), strategy)
 	return placement.SparseLookupScopedTag(tag, policy)
 }
 
@@ -5688,7 +5688,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 				if rerr != nil {
 					return nil, strategy, serverArgs, &preflightUnresolvedError{fmt.Errorf("memory preflight recovery failed closed: %w%s", rerr, cardSubsetAdvice(strategy))}
 				}
-				if len(next.Devices) != len(strategy.Devices) {
+				if anotherCardSet(next, strategy) {
 					preflightReplans = 0 // each card set, and then the general planner, starts over
 				}
 				strategy, serverArgs = next, nextArgs
@@ -5704,7 +5704,8 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 			// This argv passed exact preflight. Record its automatic context so the
 			// measured re-plan below can refine placement without spending that
 			// proof on a larger context. Only measured evidence counts as proof.
-			if preflight.Evidence.Level != memoryEvidenceNone {
+			// A card plan's batch size and experts in RAM bind no other planner.
+			if preflight.Evidence.Level != memoryEvidenceNone && !hostExpertCardPlan(strategy) {
 				memoryRecovery.acceptContext(strategy)
 			}
 			if preflight.Evidence.Level == memoryEvidenceOraclePlanned {

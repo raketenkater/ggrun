@@ -1,0 +1,151 @@
+package placement
+
+import (
+	"math"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/raketenkater/ggrun/pkg/detect"
+)
+
+// hostSubsetTest is a model of 48 layers with 4200 MiB of experts each, more
+// than six cards hold, on cards of these widths.
+func hostSubsetTest(t *testing.T, widths ...int) (*detect.Capabilities, *ModelProfile, Options) {
+	caps := subsetTestCaps(widths...)
+	caps.RAM = detect.RAMInfo{TotalMB: 262144, FreeMB: 235520}
+	return caps, subsetTestModel(48, 4200), subsetTestOptions(t)
+}
+
+// recordHostSteps stores buffers measured under plans with experts in RAM, by
+// ubatch. The first card's is larger: it copies the experts in.
+func recordHostSteps(t *testing.T, caps *detect.Capabilities, model *ModelProfile, opts Options, s *Strategy, ownerMB map[int]int) {
+	t.Helper()
+	for step, mb := range ownerMB {
+		buffers := map[int]int{}
+		for _, dev := range s.Devices {
+			buffers[dev] = mb
+		}
+		buffers[s.Devices[0]] += 3500
+		if err := RecordMeasuredComputeBuffers(opts.CacheDir, model, s.ContextSize, step, s.KVQuality, s.KVPlacement,
+			cardLayoutScopedTag(ScopedBackendCacheTag("rocm", ""), s.NCPUMoE), caps.GPUs, s.Parallel, buffers); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Every selected card carries layers, the one with the best link first, and no
+// split in that order would do with one layer fewer in RAM.
+func TestHostExpertsUseEveryCardAndFewLayers(t *testing.T) {
+	widths, last := []int{8, 4, 16, 8, 4, 4}, math.MaxInt
+	for n := 1; n <= len(widths); n++ {
+		caps, model, opts := hostSubsetTest(t, widths[:n]...)
+		s := mustCompute(t, caps, model, opts)
+		want := []int{0, 1, 2, 3, 4, 5}[:n]
+		if n > 2 {
+			want = slices.Concat([]int{2, 0, 1}, want[3:])
+		}
+		if !slices.Equal(s.Devices, want) || s.NCPUMoE < 1 || s.NCPUMoE >= last || s.ContextSize != cardSubsetContextFloor || s.KVPlacement != "gpu" {
+			t.Fatalf("%d cards: devices %v, %d layers in RAM after %d, %d tokens (%s)", n, s.Devices, s.NCPUMoE, last, s.ContextSize, s.LayoutNote)
+		}
+		last = s.NCPUMoE
+
+		slotMB := func(il, inRAM int) float64 {
+			switch {
+			case il == model.NumLayers:
+				return 500
+			case il < inRAM:
+				return 65 + 13.0/1024*float64(s.ContextSize)/48
+			}
+			return 4265 + 13.0/1024*float64(s.ContextSize)/48
+		}
+		view, _ := deviceView(s, nil)
+		cut, _ := residentCutOfSplit(view.TensorSplit, model.NumLayers)
+		// Fill card after card with what each has beside its fixed need.
+		slot := 0
+		for i, dev := range s.Devices {
+			room := float64(s.PlanFreeVRAM[dev] - s.subsetNeedMB[dev])
+			for il := cut[i]; il < cut[i+1]; il++ {
+				room += slotMB(il, s.NCPUMoE)
+			}
+			for ; slot <= model.NumLayers && slotMB(slot, s.NCPUMoE-1) <= room; slot++ {
+				room -= slotMB(slot, s.NCPUMoE-1)
+			}
+		}
+		if s.NCPUMoE > 1 && slot > model.NumLayers {
+			t.Errorf("%d cards hold the model with %d layers in RAM, planned %d", n, s.NCPUMoE-1, s.NCPUMoE)
+		}
+	}
+}
+
+// Without measurements the buffers of a large step look several times too big.
+// Measured, the largest step wins unless it moves too many experts into RAM.
+func TestHostExpertsWeighTheSteps(t *testing.T) {
+	for name, c := range map[string]struct {
+		ownerMB map[int]int
+		want    int
+	}{
+		"all measured":              {map[int]int{512: 400, 1024: 700, 2048: 1400}, 2048},
+		"the largest is too costly": {map[int]int{512: 400, 1024: 700, 2048: 16000}, 1024},
+	} {
+		t.Run(name, func(t *testing.T) {
+			caps, model, opts := hostSubsetTest(t, 8, 8, 4, 4, 16, 8)
+			cold := mustCompute(t, caps, model, opts)
+			recordHostSteps(t, caps, model, opts, cold, c.ownerMB)
+			s := mustCompute(t, caps, model, opts)
+			if s.UBatchSize != c.want || s.BatchSize != 2048 || s.NCPUMoE >= cold.NCPUMoE || !strings.Contains(s.LayoutNote, "stay in RAM") {
+				t.Fatalf("step %d of %d with %d layers in RAM, cold step %d with %d (%s)", s.UBatchSize, s.BatchSize, s.NCPUMoE, cold.UBatchSize, cold.NCPUMoE, s.LayoutNote)
+			}
+		})
+	}
+}
+
+// What the user typed stays as typed.
+func TestHostExpertsKeepTypedValues(t *testing.T) {
+	caps, model, opts := hostSubsetTest(t, 8, 8, 4, 4, 16, 8)
+	opts.ContextSize = 65536
+	opts.UBatchSize, opts.UBatchSizeExplicit = 768, true
+	opts.BatchSize, opts.BatchSizeExplicit = 1536, true
+	s := mustCompute(t, caps, model, opts)
+	if s.NCPUMoE == 0 || s.ContextSize != 65536 || s.ContextAuto || s.UBatchSize != 768 || s.BatchSize != 1536 || s.KVPlacement != "gpu" {
+		t.Fatalf("%d layers in RAM, %d tokens (auto %v), batch %d/%d, KV %s (%s)", s.NCPUMoE, s.ContextSize, s.ContextAuto, s.BatchSize, s.UBatchSize, s.KVPlacement, s.LayoutNote)
+	}
+	opts = subsetTestOptions(t)
+	opts.CardSubset.Mode, opts.CardSubset.Cards = "layer", 3
+	if s := mustCompute(t, caps, model, opts); s.NCPUMoE == 0 || !slices.Equal(s.Devices, []int{4, 0, 1}) {
+		t.Fatalf("restricted to three cards: %v with %d layers in RAM (%s)", s.Devices, s.NCPUMoE, s.LayoutNote)
+	}
+}
+
+// A card that was short leaves more experts in RAM, not less context.
+func TestHostExpertsAnswerAShortage(t *testing.T) {
+	caps, model, opts := hostSubsetTest(t, 8, 8, 4, 4, 16, 8)
+	opts.UBatchSize, opts.UBatchSizeExplicit = 1024, true
+	first := mustCompute(t, caps, model, opts)
+	short := 1
+	for _, dev := range first.Devices {
+		short += first.PlanFreeVRAM[dev] - first.subsetNeedMB[dev]
+	}
+	opts.CardSubset.Refused = []CardSubsetRefusal{{Plan: first, Device: 2, DeficitMB: short}}
+	next := mustCompute(t, caps, model, opts)
+	if next.NCPUMoE <= first.NCPUMoE || next.ContextSize != first.ContextSize {
+		t.Fatalf("%d layers in RAM with %d tokens after %d with %d", next.NCPUMoE, next.ContextSize, first.NCPUMoE, first.ContextSize)
+	}
+}
+
+// Buffers measured with experts in RAM price no plan without them.
+func TestHostExpertsEvidenceHasItsOwnScope(t *testing.T) {
+	caps, _, opts := hostSubsetTest(t, 8, 8, 4, 4, 16)
+	model := subsetTestModel(48, 1200) // fits
+	s := mustCompute(t, caps, model, opts)
+	host := *s
+	host.NCPUMoE = 3
+	recordHostSteps(t, caps, model, opts, &host, map[int]int{s.UBatchSize: 12000})
+	same := mustCompute(t, caps, model, opts)
+	if s.NCPUMoE != 0 || !slices.Equal(same.Args("m.gguf", 8081), s.Args("m.gguf", 8081)) {
+		t.Fatalf("changed\n%v\nto\n%v", s.Args("m.gguf", 8081), same.Args("m.gguf", 8081))
+	}
+	if a, b := VerifiedScopeKeyFor("key", s), VerifiedScopeKeyFor("key", &host); a == b || a == "key" || b == "key" {
+		t.Fatalf("verified records share a key: %q %q", a, b)
+	}
+}

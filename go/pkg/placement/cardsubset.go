@@ -20,7 +20,9 @@ import (
 // of spreading the model over every selected card. A saved measurement of this
 // model, engine build and kind of cards wins; without one the rule is a layer
 // split on the fewest cards that hold the context floor, best links first.
-// Every other request is "not mine" and keeps the general planner.
+// When the cards do not hold it, the experts of the first layers stay in RAM
+// (cardsubset_host.go). Every other request is "not mine" and keeps the general
+// planner.
 //
 // The planner only chooses the layout. Each candidate is priced by one ordinary
 // exact-context pass (computeResolvedStrategyCore calls planCardSubsetLayout),
@@ -71,29 +73,57 @@ func ParseCardSubsetLayout(value string) (mode string, cards int, err error) {
 	return mode, cards, nil
 }
 
-// CardSubsetScopedTag adds the planner's scope to an evidence tag.
-func CardSubsetScopedTag(tag string, subset bool) string {
-	if !subset || strings.Contains(tag, cardSubsetTag) {
+// CardSubsetScopedTag adds the scope of a card-subset plan to an evidence tag.
+func CardSubsetScopedTag(tag string, s *Strategy) string {
+	if s == nil || len(s.Devices) == 0 {
 		return tag
 	}
-	return tag + cardSubsetTag
+	return cardLayoutScopedTag(tag, s.NCPUMoE)
+}
+
+func cardLayoutScopedTag(tag string, hostLayers int) string {
+	scope := cardLayoutTag(hostLayers)
+	if strings.Contains(tag, scope) {
+		return tag
+	}
+	return tag + scope
+}
+
+// cardLayoutTag is the evidence scope of this planner's plans with the experts
+// of so many layers in RAM.
+func cardLayoutTag(hostLayers int) string {
+	if hostLayers > 0 {
+		return cardSubsetHostTag
+	}
+	return cardSubsetTag
+}
+
+// cardLayoutTagIn is the scope an evidence tag or record names, "" for the
+// general planner's.
+func cardLayoutTagIn(text string) string {
+	for _, tag := range []string{cardSubsetTag, cardSubsetHostTag} {
+		if strings.Contains(text, tag) {
+			return tag
+		}
+	}
+	return ""
 }
 
 // VerifiedScopeKeyFor is the verified-config key a plan is stored under: the
 // launch's own, or one derived from it for a card-subset plan, so neither
 // planner replays or overwrites the other's record.
 func VerifiedScopeKeyFor(scopeKey string, s *Strategy) string {
-	if scopeKey == "" || s == nil || len(s.Devices) == 0 {
+	if s == nil || len(s.Devices) == 0 {
 		return scopeKey
 	}
-	return cardSubsetScopeKey(scopeKey)
+	return cardSubsetScopeKey(scopeKey, s.NCPUMoE)
 }
 
-func cardSubsetScopeKey(scopeKey string) string {
+func cardSubsetScopeKey(scopeKey string, hostLayers int) string {
 	if scopeKey == "" {
 		return ""
 	}
-	return specHash(scopeKey, cardSubsetTag)
+	return specHash(scopeKey, cardLayoutTag(hostLayers))
 }
 
 // subsetRequest is what one exact-context pass must place.
@@ -101,8 +131,11 @@ type subsetRequest struct {
 	devices            []int // the card set in split order; nil lets the rule choose
 	bounds             []int // a measured cut to keep; nil cuts anew
 	minCards, maxCards int
-	shortMB            map[int]int // per card: what refused plans needed beyond the cold price
-	priceOnly          bool        // the cold price of the given cut, without a fit check
+	shortMB            map[int]int // per card: what refused plans needed beyond the price
+	priceOnly          bool        // the price of the given cut, without a fit check
+	// hostLayers leaves the experts of at least so many layers in RAM; with
+	// priceOnly, of exactly so many. 0 keeps every expert on the cards.
+	hostLayers int
 }
 
 var errSubsetNoFit = errors.New("no card set holds the model at this context")
@@ -238,13 +271,18 @@ func planCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options
 	}
 
 	s, why, err := p.choose()
+	if errors.Is(err, errSubsetNoFit) {
+		p.minCard = max(1, cs.Cards) // a refusal may have raised it
+		largest := p.largestResident()
+		if s := p.hostExperts(); s != nil {
+			return s, p.hostExpertsNote(s, largest)
+		}
+		return nil, p.noFitNote(largest)
+	}
 	if s == nil {
 		// Anything but a lack of card memory is the general planner's to report.
 		var foreign subsetForeignError
-		switch {
-		case errors.Is(err, errSubsetNoFit):
-			return nil, p.noFitNote()
-		case errors.As(err, &foreign):
+		if errors.As(err, &foreign) {
 			return nil, subsetForeignNote(foreign)
 		}
 		return nil, ""
@@ -279,10 +317,16 @@ func (p *subsetPlanner) choose() (s *Strategy, why string, err error) {
 		last := refused[len(refused)-1].Plan
 		learned, repeats := false, 0
 		for _, r := range refused {
+			if r.Plan.NCPUMoE > 0 {
+				continue
+			}
 			learned = p.learnShortage(r)
 			if slices.Equal(r.Plan.Devices, last.Devices) {
 				repeats++
 			}
+		}
+		if last.NCPUMoE > 0 {
+			return nil, "", errSubsetNoFit // that plan exists because the cards do not hold the model
 		}
 		if p.auto {
 			limit := last.ContextSize - 1
@@ -316,9 +360,9 @@ func (p *subsetPlanner) choose() (s *Strategy, why string, err error) {
 	return p.final(s, nil), why, nil
 }
 
-// learnShortage records what a refused plan's card needs beyond its cold price,
-// which is what a pass at another context charges it. It reports whether the
-// refusal said anything the price did not.
+// learnShortage records what a refused plan's card needs beyond its price (see
+// cardSubsetBudgets for which price that is). It reports whether the refusal
+// said anything the price did not.
 func (p *subsetPlanner) learnShortage(r CardSubsetRefusal) bool {
 	if r.Device < 0 || r.DeficitMB <= 0 {
 		return false
@@ -329,7 +373,7 @@ func (p *subsetPlanner) learnShortage(r CardSubsetRefusal) bool {
 		return false
 	}
 	priced, err := p.try(r.Plan.ContextSize, r.Plan.Parallel,
-		subsetRequest{devices: r.Plan.Devices, bounds: bounds, priceOnly: true}, r.Plan)
+		subsetRequest{devices: r.Plan.Devices, bounds: bounds, priceOnly: true, hostLayers: r.Plan.NCPUMoE}, r.Plan)
 	if err != nil {
 		return false
 	}
@@ -408,7 +452,7 @@ func (p *subsetPlanner) final(s *Strategy, result *Strategy) *Strategy {
 		req.bounds, _ = residentCutOfSplit(view.TensorSplit, p.model.NumLayers)
 	}
 	o := p.options(s.ContextSize, s.Parallel, req, s)
-	o.VerifiedConfigScopeKey = cardSubsetScopeKey(p.opts.VerifiedConfigScopeKey)
+	o.VerifiedConfigScopeKey = cardSubsetScopeKey(p.opts.VerifiedConfigScopeKey, 0)
 	if result == nil && p.opts.RuntimePolicy == nil {
 		natural := o
 		natural.BatchSize, natural.UBatchSize = p.opts.BatchSize, p.opts.UBatchSize
@@ -480,17 +524,20 @@ func (p *subsetPlanner) savedResult() (*Strategy, string) {
 }
 
 func (p *subsetPlanner) note(s *Strategy, why string) string {
-	names := make([]string, len(s.Devices))
-	for i, dev := range s.Devices {
-		names[i] = deviceName(s.BackendTag, dev)
-	}
 	free := len(p.gpus) - len(s.Devices)
 	cards := "cards stay"
 	if free == 1 {
 		cards = "card stays"
 	}
-	return fmt.Sprintf("layout: %s split on %d of %d cards (%s), %d tokens; %s; %d %s free%s",
-		s.SplitMode, len(s.Devices), len(p.gpus), strings.Join(names, ", "), s.ContextSize, why, free, cards, p.unusableNote(s))
+	return fmt.Sprintf("layout: %s, %d tokens; %s; %d %s free%s", p.splitNote(s), s.ContextSize, why, free, cards, p.unusableNote(s))
+}
+
+func (p *subsetPlanner) splitNote(s *Strategy) string {
+	names := make([]string, len(s.Devices))
+	for i, dev := range s.Devices {
+		names[i] = deviceName(s.BackendTag, dev)
+	}
+	return fmt.Sprintf("%s split on %d of %d cards (%s)", s.SplitMode, len(s.Devices), len(p.gpus), strings.Join(names, ", "))
 }
 
 // unusableNote names a faster saved result whose split mode cannot be planned
@@ -505,9 +552,9 @@ func (p *subsetPlanner) unusableNote(chosen *Strategy) string {
 	return ""
 }
 
-// noFitNote states the largest context the selected cards would hold.
-func (p *subsetPlanner) noFitNote() string {
-	p.minCard = max(1, p.opts.CardSubset.Cards)
+// largestResident is the largest context below the floor that the selected
+// cards would hold with every expert, 0 for none.
+func (p *subsetPlanner) largestResident() int {
 	best := 0
 	for low, high := 1, (p.floor-1)/contextGranularity; low <= high; {
 		mid := low + (high-low)/2
@@ -517,18 +564,23 @@ func (p *subsetPlanner) noFitNote() string {
 			high = mid - 1
 		}
 	}
-	largest := "no context stays"
-	if best > 0 {
-		largest = fmt.Sprintf("%d tokens is the largest context that stays", best)
+	return best
+}
+
+// noFitNote says why the general planner runs and what the cards would hold.
+func (p *subsetPlanner) noFitNote(largest int) string {
+	stays := "no context stays"
+	if largest > 0 {
+		stays = fmt.Sprintf("%d tokens is the largest context that stays", largest)
 	}
 	basis := "by estimate"
 	if len(p.opts.CardSubset.Refused) > 0 {
 		basis = "after a memory refusal"
 	}
 	if n := p.opts.CardSubset.Cards; n > 0 {
-		return fmt.Sprintf("layout: %s %s:%d does not hold %d tokens, so the general planner runs; %s fully in the memory of %d cards", basis, layoutSplitLayer, n, p.floor, largest, n)
+		return fmt.Sprintf("layout: %s %s:%d does not hold %d tokens, so the general planner runs; %s fully in the memory of %d cards", basis, layoutSplitLayer, n, p.floor, stays, n)
 	}
-	return fmt.Sprintf("layout: %s the selected cards do not hold %d tokens, so the general planner runs; %s fully in card memory", basis, p.floor, largest)
+	return fmt.Sprintf("layout: %s the selected cards do not hold %d tokens, so the general planner runs; %s fully in card memory", basis, p.floor, stays)
 }
 
 // planCardSubsetLayout is the planner's part of one exact-context pass: it
@@ -577,7 +629,10 @@ func planCardSubsetLayout(s *Strategy, caps *detect.Capabilities, model *ModelPr
 		}
 		return ok
 	}
-	if req.devices != nil {
+	hostLayers := 0
+	if req.hostLayers > 0 {
+		devices, bounds, hostLayers = hostExpertCut(req, model, caps.GPUs, slotMB, cards)
+	} else if req.devices != nil {
 		take(req.devices)
 	} else {
 		order := rankCards(caps.GPUs)
@@ -605,11 +660,17 @@ func planCardSubsetLayout(s *Strategy, caps *detect.Capabilities, model *ModelPr
 			return errSubsetNoFit
 		}
 	}
-	// Every weight but the input embeddings (and a host lookup table) is copied
-	// to the cards, so the file is read once: load it, unless mmap was asked for
-	// or the host part does not fit in free RAM.
-	s.PlannedHostFootprintMB = residentHostFootprintMB(model, s.UBatchSize, totalSizeMB, 0, s.MaxCheckpoints, s.Parallel, s.ContextSize, s.MeasuredCheckpointMB)
-	s.MMap = opts.ForceMMap || (!opts.NoMMap && s.PlannedHostFootprintMB > caps.RAM.FreeMB)
+	if hostLayers > 0 {
+		if err := chargeHostExperts(s, caps, model, hostLayers, totalSizeMB, kvTotalMB, opts); err != nil {
+			return err
+		}
+	} else {
+		// Every weight but the input embeddings (and a host lookup table) is copied
+		// to the cards, so the file is read once: load it, unless mmap was asked for
+		// or the host part does not fit in free RAM.
+		s.PlannedHostFootprintMB = residentHostFootprintMB(model, s.UBatchSize, totalSizeMB, 0, s.MaxCheckpoints, s.Parallel, s.ContextSize, s.MeasuredCheckpointMB)
+		s.MMap = opts.ForceMMap || (!opts.NoMMap && s.PlannedHostFootprintMB > caps.RAM.FreeMB)
+	}
 	if os.Getenv("GGRUN_TRACE_PLACEMENT") != "" {
 		for i, dev := range devices {
 			fmt.Fprintf(os.Stderr, "[trace] card subset ctx=%d gpu%d: slots %d-%d free=%d fixed=%d need=%d\n",
@@ -623,13 +684,14 @@ func planCardSubsetLayout(s *Strategy, caps *detect.Capabilities, model *ModelPr
 // runtime overhead, the runtime growth and the compute buffer. The buffer is the
 // one measured while the card owned layers, otherwise the cold estimate or a
 // larger measured peer; never less than the cold price plus a refused plan's
-// shortage.
+// shortage. With experts in RAM the shortage is learnt against, and added to,
+// the measured price: at those batch sizes the cold one is several times as high.
 func cardSubsetBudgets(s *Strategy, caps *detect.Capabilities, model *ModelProfile, opts Options) []residentCard {
 	overhead := PlanningCUDAOverheadByGPU(opts.CacheDir, caps.GPUs)
 	pc := opts.loadProbeCacheForStrategy(model, s, caps.GPUs)
 	var related, newer map[int]int
 	if !opts.SkipCachedConfig {
-		tag := CardSubsetScopedTag(opts.BackendTag, true)
+		tag := cardLayoutScopedTag(opts.BackendTag, opts.subset.hostLayers)
 		related = RelatedModelRuntimeGraphGrowth(opts.CacheDir, model, caps.GPUs, s.Parallel, tag)
 		if pc != nil {
 			newer = newerAbortEstimates(opts.CacheDir, model, caps.GPUs, s.Parallel, tag, pc.ModTime)
@@ -641,7 +703,7 @@ func cardSubsetBudgets(s *Strategy, caps *detect.Capabilities, model *ModelProfi
 		compute := firstLaunchComputeBufMBForGPUParallelAtContext(model, s.UBatchSize, max(1, s.Parallel), s.ContextSize, i, order)
 		growth := related[g.Index]
 		cold := compute + growth
-		if pc != nil && !opts.subset.priceOnly {
+		if pc != nil && (!opts.subset.priceOnly || opts.subset.hostLayers > 0) {
 			if mb, ok := pc.layerOwnerComputeMB(g.Index); ok && mb > 0 {
 				compute = mb
 			} else {
@@ -652,7 +714,9 @@ func cardSubsetBudgets(s *Strategy, caps *detect.Capabilities, model *ModelProfi
 			}
 		}
 		need := compute + growth
-		if short := opts.subset.shortMB[g.Index]; short > 0 {
+		if short := opts.subset.shortMB[g.Index]; short > 0 && opts.subset.hostLayers > 0 {
+			need += short
+		} else if short > 0 {
 			need = max(need, cold+short)
 		}
 		cards[i] = residentCard{FreeMB: g.VRAMFreeMB(), FixedMB: overhead[g.Index] + need + 1} // 1: weights and KV round up
@@ -749,5 +813,5 @@ func sameCardLayout(saved, decided *Strategy) bool {
 	return slices.Equal(saved.Devices, decided.Devices) && saved.SplitMode == decided.SplitMode &&
 		splitCompactKey(saved.TensorSplit) == splitCompactKey(decided.TensorSplit) &&
 		saved.ContextSize == decided.ContextSize && saved.Parallel == decided.Parallel &&
-		saved.BatchSize == decided.BatchSize && saved.UBatchSize == decided.UBatchSize
+		saved.BatchSize == decided.BatchSize && saved.UBatchSize == decided.UBatchSize && saved.NCPUMoE == decided.NCPUMoE
 }

@@ -192,7 +192,7 @@ func sparseLookupEmbeddingView(model *ModelProfile) *ModelProfile {
 // Compute's own and are returned unchanged, so the view is never applied twice.
 func strategyAccounting(model *ModelProfile, s *Strategy, opts Options) (*ModelProfile, Options) {
 	if s != nil && len(s.Devices) > 0 && opts.subset == nil {
-		opts.subset = &subsetRequest{} // reads the card-subset plans' evidence
+		opts.subset = &subsetRequest{hostLayers: s.NCPUMoE} // reads the card-subset plans' evidence
 	}
 	if model == nil || s == nil || opts.sparseLookupPolicy != "" {
 		return model, opts

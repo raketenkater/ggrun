@@ -24,6 +24,7 @@
   work on hosts whose GPUs are all AMD, and identical AMD cards can be selected on
   a Vulkan build, each with its own memory admission.
 - Card choice for MoE models that fit in the memory of the selected AMD cards (`amd:`, `pci:` or `RESERVED_GPUS`): the launch uses the fewest cards that hold the model and its context, or the fastest layout saved with `ggrun layout-result add` (one on fewer cards if it is at most 3% slower), and says which and why; `GGRUN_PLANNER=general` turns it off.
+- MoE models too large for the selected AMD cards keep every layer and the context on the cards; only the experts of the first layers, as few as possible, stay in RAM, and the launch says how many.
 - Temperature stop on every launch that selects AMD cards (Linux): each card stops 10 °C below its own critical junction temperature and at its critical memory temperature; `AMD_JUNCTION_STOP_C` or `AMD_JUNCTION_CRIT_MARGIN_C` replace that margin and `AMD_MEM_STOP_C` lowers the memory stop; a card that cannot be read or is in use is refused; `AMD_POWER_CAP_W` and `AMD_FAN_SERVICE` add checks. After a stop ggrun exits with status 4.
 - `RESERVED_GPUS` (GPU UUIDs or `pci:<address>`) keeps cards free of launches without `--gpus`; when only AMD cards are left, plain `ggrun <model>` runs on them with the `llama-server` that `AMD_LLAMA_SERVER` names (Linux).
 

@@ -965,9 +965,11 @@ func backendCacheTag(opts Options) string {
 	if tag == "" {
 		tag = opts.BackendTag
 	}
-	return SparseLookupScopedTag(
-		CardSubsetScopedTag(ScopedBackendFeatureTag(ScopedBackendCacheTag(tag, opts.WorkloadProfile), opts.SWAFull), opts.subset != nil),
-		opts.sparseLookupPolicy)
+	tag = ScopedBackendFeatureTag(ScopedBackendCacheTag(tag, opts.WorkloadProfile), opts.SWAFull)
+	if opts.subset != nil {
+		tag = cardLayoutScopedTag(tag, opts.subset.hostLayers)
+	}
+	return SparseLookupScopedTag(tag, opts.sparseLookupPolicy)
 }
 
 // ScopedBackendFeatureTag isolates allocation evidence that changes when a
@@ -2089,7 +2091,8 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 				}
 				// For MoE, rebuild the -ot from the saved GPU assignment layout
 				// when the exact OTString was not persisted (legacy fallback).
-				if restored != nil && restored.Type == MoEOffload && restored.OTString == "" {
+				// A card-subset plan has none.
+				if restored != nil && restored.Type == MoEOffload && restored.OTString == "" && len(restored.Devices) == 0 {
 					ot, ok := rebuildOTStringFromAssignments(vc, caps, model.NumLayers, opts.BackendTag)
 					if !ok {
 						fmt.Fprintln(os.Stderr, "[verified] saved config names no backend dialect and this launch gives none; re-planning")
@@ -8273,8 +8276,8 @@ func newerAbortEstimates(cacheDir string, model *ModelProfile, gpus []detect.GPU
 }
 
 // relatedGrowthEvidence reads every probe file of the model on these GPUs. Of
-// the backend tag only the card-subset scope counts: growth under one planner's
-// plans says nothing about the other's.
+// the backend tag only the card-subset scope counts: growth under one kind of
+// plans says nothing about another's.
 func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.GPU, parallel int, backendTag string) (measured map[int]int, newestMeasured map[int]time.Time, estimates map[int][]carriedEstimate) {
 	if model == nil || cacheDir == "" {
 		return nil, nil, nil
@@ -8284,7 +8287,7 @@ func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.G
 	// across re-measurements of the link, so only the STABLE identity must match.
 	wantSig := gpuIdentityHash(gpus)
 	wantParallel := probeParallelKey(parallel)
-	wantSubset := strings.Contains(backendTag, cardSubsetTag)
+	wantLayout := cardLayoutTagIn(backendTag)
 	exactByDevice := map[int]int{}
 	// An abort's estimate is carried only while it is the newest evidence for
 	// its device. Automatic context lands on a different key from launch to
@@ -8314,7 +8317,7 @@ func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.G
 		var headerKV, sig string
 		var par int
 		fileSchema := 1
-		matched, subset := false, false
+		matched, layout := false, ""
 		hasEstimate := map[int]bool{}
 		growth := map[int]int{}
 		for _, line := range lines {
@@ -8333,7 +8336,7 @@ func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.G
 			}
 			// Key line: "# ctx=.. ubatch=.. kv_quality=.. kv_placement=.. backend=.. gpu_sig=.. parallel=.."
 			if strings.HasPrefix(line, "# ctx=") {
-				subset = strings.Contains(line, cardSubsetTag)
+				layout = cardLayoutTagIn(line)
 				for _, kv := range strings.Fields(line) {
 					switch {
 					case strings.HasPrefix(kv, "gpu_sig="):
@@ -8366,7 +8369,7 @@ func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.G
 				}
 			}
 		}
-		if !matched || subset != wantSubset {
+		if !matched || layout != wantLayout {
 			continue
 		}
 		// Same reasoning as loadProbeCache: an ungated growth figure carried

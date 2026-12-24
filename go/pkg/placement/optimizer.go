@@ -387,7 +387,7 @@ func estimatedModelShares(model *ModelProfile, s *Strategy, gpus []detect.GPU, t
 	}
 	if len(s.Devices) > 0 {
 		view, _ := deviceView(s, gpus)
-		if mb, ok := residentDeviceWeightMB(model, kvShapeForStrategy(s, false), view.TensorSplit); ok {
+		if mb, ok := residentDeviceWeightMB(model, kvShapeForStrategy(s, false), view.TensorSplit, s.NCPUMoE); ok {
 			return onDevices(s, mb, n)
 		}
 	}

@@ -167,7 +167,7 @@ func cmdMemoryProbe(args []string) {
 			}
 			progress.record(strategy, next, outcome.DeficitMB,
 				contextReclaimTokens(model, strategy, serverArgs, outcome.DeficitMB, outcome.Device))
-			if len(next.Devices) != len(strategy.Devices) {
+			if anotherCardSet(next, strategy) {
 				maxAttempts = attempt + memoryProbeMaxAttempts // each card set starts over
 			}
 			strategy = next
@@ -183,7 +183,7 @@ func cmdMemoryProbe(args []string) {
 		// recompute walks back to a context or ubatch this probe already
 		// disproved, the argv differs so the identity check below never matches,
 		// and the loop burns its whole attempt budget.
-		if outcome.Evidence.Level != memoryEvidenceNone {
+		if outcome.Evidence.Level != memoryEvidenceNone && !hostExpertCardPlan(strategy) {
 			recovery.acceptContext(strategy)
 		}
 		opts := memoryProbeRecomputeOptions(req, model, be, cfg.CacheDir, recovery)
