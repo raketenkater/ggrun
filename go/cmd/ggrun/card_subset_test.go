@@ -153,7 +153,7 @@ func TestCardSubsetPlansOnlyItsClass(t *testing.T) {
 			}
 			c.cards = max(c.cards, 0)
 			var plans [2]string
-			for i, planner := range []string{"", "subset"} {
+			for i, planner := range []string{"general", ""} {
 				c.planner = planner
 				record := amdPlanDryRun(t, c)
 				if record.Plan == nil {
