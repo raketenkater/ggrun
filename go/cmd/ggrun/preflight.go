@@ -200,6 +200,42 @@ func waitForPredecessorPort(host string, port int, timeout time.Duration, warn i
 	}
 }
 
+// portSearchSpan is how far above a taken port ggrun looks for a free one.
+const portSearchSpan = 20
+
+// moveFromTakenPort gives a launch whose port was not typed, and on which
+// another server answers, the next free port and prints one line about it. With
+// none free the port stays, and the launch refuses it as it would a typed one.
+func moveFromTakenPort(req *launchRequest, out io.Writer) bool {
+	taken := func(port int) bool {
+		return guardPortFree(port, "launch") != nil || predecessorHoldsPort(net.JoinHostPort(req.Host, strconv.Itoa(port)))
+	}
+	if req.portTyped || !taken(req.Port) {
+		return false
+	}
+	for port := req.Port + 1; port <= req.Port+portSearchSpan && port <= 65535; port++ {
+		if req.RemoteClaude.Headless && port == req.RemoteClaude.Port {
+			continue // the gateway's own port
+		}
+		if taken(port) || backendPortBusy(net.JoinHostPort(req.Host, strconv.Itoa(port)), bindStyleUnknown) != nil {
+			continue
+		}
+		fmt.Fprintf(out, "[launch] port %d is taken by another server; using port %d instead\n", req.Port, port)
+		req.movedFromPort, req.Port = req.Port, port
+		return true
+	}
+	return false
+}
+
+// evidenceArgs is the server argv as launch evidence is keyed: a port ggrun
+// moved is written back, so the move repeats no first-start check.
+func evidenceArgs(req *launchRequest, args []string) []string {
+	if req == nil || req.movedFromPort == 0 {
+		return args
+	}
+	return setArgValue(args, "--port", strconv.Itoa(req.movedFromPort))
+}
+
 // portBindStyle is the reuse option a backend's HTTP listener sets. On Linux a
 // bind passes the previous server's TIME_WAIT sockets only when both carry the
 // same one, so the probe must bind with the backend's option, not ggrun's.
@@ -742,7 +778,7 @@ func guardedProbeCoverageComplete(summary memprobe.Summary, guardInstalled, cgro
 }
 
 func runGuardedAllocationPreflight(req *launchRequest, be *backendInfo, cfg *configForPreflight, caps *detect.Capabilities, model *placement.ModelProfile, serverArgs []string) (memoryPlanEvidence, error) {
-	key := memoryEvidenceKey(be, model, caps, serverArgs)
+	key := memoryEvidenceKey(be, model, caps, evidenceArgs(req, serverArgs))
 	if evidence, ok := loadMemoryEvidence(cfg.CacheDir, key); ok {
 		cfg.Work.record(launchWorkRecord{Kind: "cached-evidence", Model: modelBasename(model), Backend: backendIdentity(be),
 			ArgvHash: argvHash(serverArgs), EvidenceKey: key, Outcome: "reused"})

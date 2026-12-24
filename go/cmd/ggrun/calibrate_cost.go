@@ -156,7 +156,7 @@ func candidateAllocationEvidenceCached(req *launchRequest, cfg *config.Config, b
 	if runtimeCaps == nil {
 		runtimeCaps = caps
 	}
-	_, ok := loadMemoryEvidence(cfg.CacheDir, memoryEvidenceKey(be, model, runtimeCaps, args))
+	_, ok := loadMemoryEvidence(cfg.CacheDir, memoryEvidenceKey(be, model, runtimeCaps, evidenceArgs(req, args)))
 	return ok
 }
 
