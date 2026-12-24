@@ -734,3 +734,14 @@ func TestReservedGPUKeysDefaultUnsetAndRoundTrip(t *testing.T) {
 		t.Fatalf("malformed: %v", err)
 	}
 }
+
+// A margin set to 0 is a choice and survives a save; an unset one is not.
+func TestJunctionMarginZeroIsKept(t *testing.T) {
+	var unset, zero Config
+	if err := setConfigValue(&zero, "AMD_JUNCTION_CRIT_MARGIN_C", "0", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if unset.AMDJunctionCritMarginZero || !zero.AMDJunctionCritMarginZero {
+		t.Fatalf("unset %v, zero %v", unset.AMDJunctionCritMarginZero, zero.AMDJunctionCritMarginZero)
+	}
+}

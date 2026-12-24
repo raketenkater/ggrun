@@ -135,8 +135,8 @@ fail the memory check before the load. `GGRUN_PLANNER=general` plans every launc
 way; `GGRUN_PLANNER_LAYOUT=layer:4` asks for four cards.
 
 **Temperature stop.** A launch on selected AMD cards (`amd:`, `pci:`) always
-runs with one. Each card stops at its own critical junction and memory
-temperature as amdgpu reports them (`temp2_crit` and `temp3_crit` in the card's hwmon
+runs with one. Each card stops 10 °C below its own critical junction temperature and at
+its critical memory temperature, as amdgpu reports them (`temp2_crit` and `temp3_crit` in the card's hwmon
 directory). ggrun reads the cards before every backend start, and a second ggrun process
 (`ggrun __amd-watchdog`) reads them once a second while the backend runs. When a card
 reaches its stop, or can no longer be read (a read that hangs for 3 seconds counts),
@@ -153,7 +153,9 @@ out with `--gpus`. A card the driver has suspended while the server is idle is o
 a fault; the start check wakes it. A card whose temperature or critical value cannot be
 read is refused, and so is a card with more than 512 MiB in use by something else, a
 display included. The dry run prints the stop values and refuses an unreadable card too;
-a hot or busy card it only reports. These config keys tighten the checks:
+a hot or busy card it only reports. These config keys set the checks; with neither `AMD_JUNCTION_STOP_C` nor
+`AMD_JUNCTION_CRIT_MARGIN_C` set, the margin is 10. A set value always wins, also one
+that stops later than the default; `AMD_JUNCTION_CRIT_MARGIN_C=0` stops at critical:
 
 | Key | Effect |
 |---|---|
