@@ -170,7 +170,8 @@ that stops later than the default; `AMD_JUNCTION_CRIT_MARGIN_C=0` stops at criti
 | `AMD_POWER_CAP_W` | refuse, or stop, while a card's power cap is above this |
 | `AMD_FAN_SERVICE` | refuse to start a backend unless this systemd unit is active |
 
-The lowest stop wins; a value above a card's critical temperature changes nothing. On a
+The lowest set stop wins,
+and no stop lies above a card's critical temperature. On a
 host where detection knows the AMD GPUs only by name (no `amd:` or `pci:` selection),
 the same stop runs when the launch uses all of them and they can be read; otherwise the
 launch starts as before and one line says that no temperature stop runs. There is none

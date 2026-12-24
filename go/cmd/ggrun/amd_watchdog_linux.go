@@ -42,7 +42,7 @@ import (
 // stop or a trip happened, and stops the backend (its whole scope) when the
 // watchdog fails to arm or ends while the backend runs.
 
-// amdStopGrace is short because the default stop is the critical temperature.
+// amdStopGrace is short because a stop may be set at the critical temperature.
 // llama-server ends at once on a second signal. A hot or unreadable card gets
 // amdHotStopGrace, so its server is killed at most 4 s after the reading.
 const (
