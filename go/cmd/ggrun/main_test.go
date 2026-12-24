@@ -3520,7 +3520,9 @@ func TestRuntimeOOMInvalidatesActiveProfileAndPlacementCache(t *testing.T) {
 	caps := &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 128000}, CPU: detect.CPUInfo{Model: "cpu", Cores: 8}}
 	req := &launchRequest{CtxFlag: "4096", KVQuality: "q8_0", KVPlacement: "gpu", Parallel: 1}
 	req.ProfilePolicyIdentity = requestedLaunchPolicyIdentity(req, model)
-	args := []string{"llama-server", "-m", model.Path, "--ctx-size", "4096"}
+	// The profile is keyed on the configured port; the OOM comes from a launch
+	// that was moved off it.
+	args := []string{"llama-server", "-m", model.Path, "--ctx-size", "4096", "--port", "8081"}
 	scope := launchProfileScope(req, model, backend, caps)
 	store := controller.Store{CacheDir: cacheDir}
 	profile, err := store.Begin(controller.Profile{Scope: scope, ArgsHash: controller.HashArgs(args)})
@@ -3540,7 +3542,8 @@ func TestRuntimeOOMInvalidatesActiveProfileAndPlacementCache(t *testing.T) {
 	if err := placement.SavePlacementCache(placementPath, placement.StrategyToCacheEntry(strategy)); err != nil {
 		t.Fatal(err)
 	}
-	if err := invalidateRuntimeOOMLaunch(req, cfg, model, backend, caps, strategy, args, "CUDA OOM"); err != nil {
+	req.movedFromPort = 8081
+	if err := invalidateRuntimeOOMLaunch(req, cfg, model, backend, caps, strategy, setArgValue(args, "--port", "8082"), "CUDA OOM"); err != nil {
 		t.Fatal(err)
 	}
 	record, err := store.Load(scope)

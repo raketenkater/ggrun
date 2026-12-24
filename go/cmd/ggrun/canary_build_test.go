@@ -33,7 +33,7 @@ func TestActiveProfileIsBoundToTheEngineBuild(t *testing.T) {
 	caps := &detect.Capabilities{}
 	req := &launchRequest{Host: u.Hostname(), Port: port, NoCachedConfig: true}
 	req.ProfilePolicyIdentity = requestedLaunchPolicyIdentity(req, model)
-	args := []string{"llama-server", "-m", model.Path}
+	args := []string{"llama-server", "-m", model.Path, "--port", "8081"}
 	strategy := &placement.Strategy{}
 	scope := launchProfileScope(req, model, built, caps)
 	store := controller.Store{CacheDir: cfg.CacheDir}
@@ -51,6 +51,13 @@ func TestActiveProfileIsBoundToTheEngineBuild(t *testing.T) {
 	}
 	if err := verifyAndActivateLaunch(req, cfg, model, built, caps, strategy, args, "", nil); err != nil {
 		t.Fatalf("same build, same command: the check ran again: %v", err)
+	}
+	// A launch ggrun moved off port 8081 is the same launch.
+	moved := *req
+	moved.movedFromPort = 8081
+	served := setArgValue(args, "--port", u.Port())
+	if err := verifyAndActivateLaunch(&moved, cfg, model, built, caps, strategy, served, "", nil); err != nil {
+		t.Fatalf("a moved port ran the check again: %v", err)
 	}
 	updated := &backendInfo{Tag: "llama", Identity: "backend-build-b"}
 	if err := verifyAndActivateLaunch(req, cfg, model, updated, caps, strategy, args, "", nil); err == nil {

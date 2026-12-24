@@ -74,6 +74,15 @@ func TestTakenPortMovesUnlessTyped(t *testing.T) {
 		t.Fatalf("the server argv was rewritten: %v", argv)
 	}
 	moved := req.Port
+	// The gateway's own port is not taken for the model server.
+	gate, err := parseLaunchArgs([]string{"m.gguf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate.RemoteClaude.Headless, gate.RemoteClaude.Port = true, moved
+	if !moveFromTakenPort(gate, io.Discard) || gate.Port <= moved {
+		t.Fatalf("gateway port %d: the model server got %d", moved, gate.Port)
+	}
 	if moveFromTakenPort(req, &out) || req.Port != moved {
 		t.Fatalf("a free port moved: %d", req.Port)
 	}

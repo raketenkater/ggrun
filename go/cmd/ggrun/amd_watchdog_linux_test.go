@@ -823,6 +823,9 @@ func TestAMDHostChecks(t *testing.T) {
 	if h.Root != "/" || h.FanService != "case-fans" || h.BusyMiB != amdBusyMiB || h.Limits != (amdLimits{JunctionStopC: 90, JunctionCritMarginC: 12, MemStopC: 80, MaxCapW: 150}) {
 		t.Fatalf("from config: %+v", h)
 	}
+	if got := amdHostChecksFromConfig(&config.Config{AMDJunctionCritMarginZero: true}).Limits; got != (amdLimits{MarginZero: true}) {
+		t.Fatalf("a margin of 0 from config: %+v", got)
+	}
 	fans := true
 	h.Root, h.FanActive = root, func(string) (bool, error) { return fans, nil }
 	w := amdWatch{Cards: []string{c.pci}, Selected: true}
