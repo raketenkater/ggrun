@@ -59,20 +59,26 @@ scenario suspended  'mkdir $R/sys/bus/pci/devices/$A/power; echo suspended > $R/
   rm $R/sys/bus/pci/devices/$A/hwmon/hwmon3/temp2_input; sleep 1; ok "suspended: backend kept" "kill -0 $T && grep -q -F \"$A suspended: true\" $R.log"
   echo active > $R/sys/bus/pci/devices/$A/power/runtime_status' 8 "$A temp2_input unreadable"
 scenario cap        'echo 180000000 > $R/sys/bus/pci/devices/$A/hwmon/hwmon3/power1_cap' 9 "power cap 180 W > 100 W"
-# No configured limit: each card's own critical values are the stops.
-R=$W/defaults
-card "$R" $A 110; card "$R" $B 100
-sleep 60 & T=$!
-echo 101000 > "$R/sys/bus/pci/devices/$A/hwmon/hwmon3/temp2_input"
-"$BIN" __amd-watchdog --pid $T --card $A --card $B --sysfs-root "$R" --interval 200ms --grace 1s --log "$R.log" > "$R.out" & WD=$!
-for _ in $(seq 50); do grep -q armed "$R.out" 2>/dev/null && break; sleep 0.1; done
-sleep 0.5
-ok "defaults: 101 C is below a critical 110 C" "kill -0 $T"
-echo 101000 > "$R/sys/bus/pci/devices/$B/hwmon/hwmon3/temp2_input"
-wait $WD; rc=$?
-ok "defaults: 101 C stops at a critical 100 C (exit 6)" "[ $rc = 6 ] && grep -q -F '$B junction 101 C >= stop 100 C' $R.log"
-ok "defaults: backend stopped" "! kill -0 $T"
-wait $T 2>/dev/null
+# No configured limit: 10 C below each card's critical junction temperature. A margin of 0: the critical value.
+limits() { # name stopA stopB [watchdog flags]
+  local name=$1 a=$2 b=$3; shift 3
+  R=$W/$name
+  card "$R" $A 110; card "$R" $B 100
+  sleep 60 & T=$!
+  echo $(((a - 1) * 1000)) > "$R/sys/bus/pci/devices/$A/hwmon/hwmon3/temp2_input"
+  echo $(((b - 1) * 1000)) > "$R/sys/bus/pci/devices/$B/hwmon/hwmon3/temp2_input"
+  "$BIN" __amd-watchdog --pid $T --card $A --card $B "$@" --sysfs-root "$R" --interval 200ms --grace 1s --log "$R.log" > "$R.out" & WD=$!
+  for _ in $(seq 50); do grep -q armed "$R.out" 2>/dev/null && break; sleep 0.1; done
+  sleep 0.5
+  ok "$name: 1 C below $a and $b C is no trip" "kill -0 $T"
+  echo $((b * 1000)) > "$R/sys/bus/pci/devices/$B/hwmon/hwmon3/temp2_input"
+  wait $WD; rc=$?
+  ok "$name: stops at $b C on a critical 100 C (exit 6)" "[ $rc = 6 ] && grep -q -F '$B junction $b C >= stop $b C' $R.log"
+  ok "$name: backend stopped" "! kill -0 $T"
+  wait $T 2>/dev/null
+}
+limits defaults 100 90
+limits margin-0 110 100 --junction-crit-margin 0
 # No card: the watchdog refuses to run.
 sleep 60 & T=$!
 "$BIN" __amd-watchdog --pid $T --sysfs-root "$W/normal" > /dev/null; rc=$?
