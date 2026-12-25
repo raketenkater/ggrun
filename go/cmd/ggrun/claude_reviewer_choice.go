@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/placement"
 )
@@ -62,10 +63,16 @@ func claudeReviewerChoicePath(cacheDir, scope string) string {
 // launch: any --claude-reviewer value or a set GGRUN_CLAUDE_AUTO_REVIEWER.
 // Either overrides the remembered answer.
 func claudeReviewerChoiceExplicit(req *launchRequest) bool {
-	if req != nil && req.ClaudeReviewerOverride != "" {
+	if req != nil && req.ClaudeReviewerOverride != "" && !savedReviewer(req) {
 		return true
 	}
 	return strings.TrimSpace(os.Getenv("GGRUN_CLAUDE_AUTO_REVIEWER")) != ""
+}
+
+// savedReviewer says that CLAUDE_REVIEWER names the reviewer, not the command
+// line. It speaks for every launch, so an answer for one scope stands above it.
+func savedReviewer(req *launchRequest) bool {
+	return req.config != nil && req.config.Option("CLAUDE_REVIEWER") != config.Auto && !userExplicitBackendFlag(req, "--claude-reviewer")
 }
 
 // loadClaudeReviewerChoice returns the remembered choice for scope, "" when
@@ -133,7 +140,7 @@ func saveClaudeReviewerChoice(cacheDir, scope, choice string) error {
 // choice wins for later launches too. --claude-reviewer off needs no record,
 // and the env only overrides the record for the launch it is set on.
 func forgetClaudeSelfClassifyForExplicitReviewer(req *launchRequest, cacheDir string, model *placement.ModelProfile, caps *detect.Capabilities, output io.Writer) {
-	if req == nil || !req.ClaudeCode || req.ClaudeReviewerOverride == "" || req.ClaudeReviewerOverride == claudeReviewerOff {
+	if req == nil || !req.ClaudeCode || req.ClaudeReviewerOverride == "" || req.ClaudeReviewerOverride == claudeReviewerOff || savedReviewer(req) {
 		return
 	}
 	path := claudeReviewerChoicePath(cacheDir, claudeReviewerChoiceScope(req, model, caps))

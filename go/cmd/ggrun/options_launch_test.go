@@ -96,13 +96,14 @@ func withoutRecurrentState() *placement.ModelProfile {
 	return m
 }
 
-// smallLookupTable is a model whose table also fits in RAM.
+// smallLookupTable is a model with a lookup table that also fits in RAM.
 func smallLookupTable() *placement.ModelProfile {
 	const table = 1 << 30
-	m := amdPlanMoELookup()
-	m.SizeBytes -= m.SparseLookupBytes - table
-	m.TotalSizeMB = int(m.SizeBytes >> 20)
-	m.SparseLookupBytes, m.SparseLookupRanges[0].Bytes = table, table
+	m, from := amdPlanDense27B(), amdPlanMoELookup()
+	m.SizeBytes += table
+	m.TotalSizeMB += table >> 20
+	m.SparseLookupBytes, m.SparseLookupKind, m.SparseLookupRanges = table, from.SparseLookupKind, from.SparseLookupRanges
+	m.SparseLookupRanges[0].Bytes = table
 	return m
 }
 
@@ -115,7 +116,12 @@ var serverOptions = []struct {
 	host       oneLaunchHost
 	model      func() *placement.ModelProfile
 }{
+	{"batch-size", "1024", "512", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"ubatch-size", "256", "128", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"threads", "3", "5", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"mmap", "off", "on", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"cache-ram", "1024", "2048", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"ctx-checkpoints", "4", "8", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"flash-attn", "off", "auto", "auto", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"op-offload", "off", "on", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"cpu-range", "0-1", "0-3", "", oneLaunchNVIDIA24, amdPlanDense27B},
@@ -124,7 +130,7 @@ var serverOptions = []struct {
 	{"spec-draft-n-max", "5", "7", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"spec-draft-ngl", "5", "7", "auto", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"mlock", "on", "off", "", oneLaunchNVIDIA24, amdPlanDense27B},
-	{"lazy-mode", "off", "on", "", oneLaunchNVIDIA3, smallLookupTable},
+	{"lazy-mode", "off", "on", "", oneLaunchNVIDIA24, smallLookupTable},
 	{"checkpoint-min-step", "300", "700", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"cache-reuse", "64", "128", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"verbosity", "3", "2", "", oneLaunchNVIDIA24, amdPlanDense27B},
@@ -177,8 +183,8 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 				check(flag, value(false, flag), "off")
 			}
 			over := typed(o.Flags[0], c.flag)
-			if o.Kind == config.Switch && len(o.NoValue) == 0 && c.flag == "off" {
-				c.flag = "" // the server has no word for it
+			if o.Kind == config.Switch && len(o.NoValue) == 0 && c.flag == "off" || c.option == "mmap" {
+				c.flag = "" // the server gets no word for it
 			}
 			setAdvanced(t, o.Label, c.file)
 			check("terminal interface", value(false, screen...), c.file)

@@ -111,6 +111,12 @@ func TestTypedFlagWinsOverContradictingSavedValue(t *testing.T) {
 		{"several agents", "PARALLEL=4", "", "--claude-profile agent-parallel", "--claude-profile agent-parallel", ""},
 		{"server program", "BACKEND=ik_llama", "", "--server-bin srv", "--server-bin srv", "BACKEND=ik_llama gives way to --server-bin srv"},
 		{"backend", "LLAMA_SERVER=srv", "", "--backend ik_llama", "--backend ik_llama", ""}, // used if it is one
+		{"a card by number", "CPU_ONLY=on", "", "--gpus 1", "--gpus 1", "CPU_ONLY=on gives way to --gpus 1"},
+		{"layers on a card", "CPU_ONLY=on", "", "-ngl 20", "-ngl 20", "CPU_ONLY=on gives way to -ngl 20"},
+		{"no layer on a card", "CPU_ONLY=on", "", "-ngl 0", "--cpu -ngl 0", ""},
+		{"cache on a card", "CPU_ONLY=on", "", "--kv-placement gpu", "--kv-placement gpu", "CPU_ONLY=on gives way to --kv-placement gpu"},
+		{"no card, saved cache", "KV_PLACEMENT=gpu", "", "--cpu", "--cpu", "KV_PLACEMENT=gpu gives way to --cpu"},
+		{"native loading", "MMAP=off", "", "--load-mode mlock", "--load-mode mlock", "MMAP=off gives way to --load-mode mlock"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			optionFile(t, c.file)

@@ -30,7 +30,8 @@
 
 - A backend that dies or hangs while serving, also beside Claude Code, is restarted with the same command, at most 3 times an hour and only after its process is gone and its cards have room for it; `SERVE_HANG_TIMEOUT` (seconds, default `auto`, 0 = off) sets the hang limit.
 - A GPU that drops off the PCI bus while serving stops the server and is named; ggrun then exits with status 4, as it does when the restarts are used up or a temperature watchdog stopped the server.
-- `--yes` (`-y`) answers a launch's questions, and `UBATCH_SIZE` is a config key.
+- `--yes` (`-y`) answers a launch's questions.
+- Config keys for options of a launch: `BATCH_SIZE`, `CACHE_RAM`, `CALIBRATE`, `CLAUDE_MAX_ACTIVE`, `CLAUDE_PROFILE`, `CLAUDE_REVIEWER`, `CPU_ONLY`, `CTX_CHECKPOINTS`, `FORCE_SPEC_MOE`, `MMAP`, `NO_CACHED_CONFIG`, `THREADS` and `UBATCH_SIZE`.
 - Config keys for options of `llama-server`: `CACHE_REUSE`, `CHECKPOINT_MIN_STEP`, `CONTEXT_SHIFT`, `CPU_RANGE`, `FLASH_ATTN`, `LAZY_MODE`, `MLOCK`, `OP_OFFLOAD`, `SPEC_DRAFT_N_MAX`, `SPEC_DRAFT_NGL`, `THREADS_BATCH` and `VERBOSITY`. One that the backend or the model cannot do is left out, and the launch names it.
 - TUI: Settings → Advanced (`s`, then `a`) for options that have no row elsewhere.
 - `auto` as the value of a flag or config key gives that value back to ggrun.

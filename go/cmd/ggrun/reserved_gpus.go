@@ -59,8 +59,8 @@ func selectDefaultGPUs(req *launchRequest, cfg *config.Config, caps *detect.Capa
 		req.ServerBin, req.ServerBinExplicit, req.amdDefaultServer = bin, true, true
 		engine = bin + " (AMD_LLAMA_SERVER)"
 	}
-	if req.ClaudeCode && !req.ClaudeReviewerDisabled && req.ClaudeReviewerOverride == "" {
-		// A reviewer asked for by name is refused with the selection.
+	if req.ClaudeCode && !req.ClaudeReviewerDisabled && (req.ClaudeReviewerOverride == "" || savedReviewer(req)) {
+		// A reviewer typed by name is refused with the selection.
 		req.ClaudeReviewerDisabled = true
 		notes = append(notes, "Claude Code reviewer off (reviews use the main model): it is not supported beside an AMD selection yet")
 	}
@@ -331,6 +331,12 @@ func reservedGPUsUnsupported(command, fix string, cfg *config.Config, req *launc
 // only size a model; it prints which cards that are when the reservation
 // changes them.
 func freeGPUsView(command string, cfg *config.Config, gpus string, cpuOnly bool, caps *detect.Capabilities, read detect.CardReaders) (*detect.Capabilities, error) {
+	if cfg != nil && !cpuOnly && strings.TrimSpace(gpus) == "" && cfg.Option("CPU_ONLY") == "on" {
+		fmt.Fprintf(os.Stderr, "[%s] a launch without --gpus uses no GPU (CPU_ONLY)\n", command)
+		view := *caps
+		view.GPUs = nil
+		return &view, nil
+	}
 	free, err := freeGPUs(cfg, gpus, cpuOnly, caps, read)
 	if err != nil {
 		return nil, err

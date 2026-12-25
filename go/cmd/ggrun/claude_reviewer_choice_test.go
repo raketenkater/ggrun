@@ -161,6 +161,40 @@ func TestExplicitReviewerFlagOverridesSavedSelfClassify(t *testing.T) {
 	}
 }
 
+// Invariant: CLAUDE_REVIEWER in the config speaks for every launch, so it
+// neither overrides nor erases the answer given for one scope; the flag does.
+func TestConfiguredReviewerKeepsSavedSelfClassify(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("GGRUN_CLAUDE_AUTO_REVIEWER", "")
+	optionConfigFile(t, "CLAUDE_REVIEWER=qwen2b")
+	cacheDir := t.TempDir()
+	model, caps := choiceTestScope()
+	approveSelfClassifyInteractively(t, cacheDir, model, caps)
+	path := claudeReviewerChoicePath(cacheDir, claudeReviewerChoiceScope(&launchRequest{}, model, caps))
+	launch := func(args ...string) *launchRequest {
+		req, err := parseLaunchArgs(append([]string{"m.gguf", "--claude-code"}, args...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req.ClaudeReviewerOverride == "" {
+			t.Fatalf("%v: no reviewer in the request", args)
+		}
+		return req
+	}
+
+	configured := launch()
+	forgetClaudeSelfClassifyForExplicitReviewer(configured, cacheDir, model, caps, io.Discard)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the configured reviewer erased the answer: %v", err)
+	}
+	if !applyRememberedClaudeSelfClassify(configured, cacheDir, model, caps, io.Discard) || !configured.ClaudeReviewerDisabled {
+		t.Fatal("the configured reviewer overrode the answer for this scope")
+	}
+	if typed := launch("--claude-reviewer", "qwen"); applyRememberedClaudeSelfClassify(typed, cacheDir, model, caps, io.Discard) || typed.ClaudeReviewerDisabled {
+		t.Fatal("the typed reviewer did not override the answer")
+	}
+}
+
 // Invariant: GGRUN_CLAUDE_AUTO_REVIEWER overrides the saved answer for the
 // launch it is set on and never erases it.
 func TestReviewerEnvOverridesSavedSelfClassify(t *testing.T) {

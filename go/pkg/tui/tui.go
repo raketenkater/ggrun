@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -149,6 +150,9 @@ type Model struct {
 	// Inputs
 	input     textinput.Model
 	inputMode string
+
+	// startCfg is the config this session started with, and what was saved since.
+	startCfg *config.Config
 
 	// Settings screen (arrow-navigable list of all config options)
 	settingsCfg      *config.Config
@@ -351,7 +355,10 @@ func sessionModel() Model {
 		ramLimitPercent: cfg.RAMLimitPercent,
 		ramBudgetMB:     config.ParseBudgetMB(cfg.RamBudget),
 		spinner:         spin,
+		startCfg:        cfg,
 	}
+	m.claudeReviewer, m.claudeProfile = m.saved("CLAUDE_REVIEWER"), m.saved("CLAUDE_PROFILE")
+	m.noCachedConfig = m.saved("NO_CACHED_CONFIG") == "on"
 	m.modelUsage = modelusage.Load(cfg.CacheDir)
 	m.whatsNew = takeWhatsNew(cfg.CacheDir)
 	if m.port <= 0 {
@@ -380,6 +387,17 @@ func sessionModel() Model {
 	return m
 }
 
+// saved is the value of a config key, "" while ggrun decides.
+func (m Model) saved(key string) string {
+	if m.startCfg == nil {
+		return ""
+	}
+	if v := m.startCfg.Option(key); v != config.Auto {
+		return v
+	}
+	return ""
+}
+
 // detectHardware is the hardware a launch from this session uses: all detected
 // GPUs when the TUI was opened with --gpus or --cpu (restrictedCapabilities
 // narrows them) or RESERVED_GPUS is not set, otherwise the cards it leaves.
@@ -392,6 +410,11 @@ func unreservedHardware(caps *detect.Capabilities, read detect.CardReaders) *det
 	cfg, err := config.Load()
 	if err != nil || hardwareRestriction.gpus != "" || hardwareRestriction.cpuOnly {
 		return caps
+	}
+	if caps != nil && cfg.Option("CPU_ONLY") == "on" {
+		cpu := *caps
+		cpu.GPUs = nil
+		return &cpu
 	}
 	free, err := detect.ReserveGPUs(cfg.ReservedGPUs, caps, read)
 	if err != nil {
@@ -1082,14 +1105,14 @@ func (m *Model) applyLaunchRequestFields(req *LaunchRequest) {
 	m.claudeCode = req.ClaudeCode
 	m.claudeHeadless = req.ClaudeHeadless
 	m.gatewayHost, m.gatewayPort, m.gatewayURL, m.gatewayTokenFile = req.GatewayHost, req.GatewayPort, req.GatewayURL, req.GatewayTokenFile
-	m.claudeProfile = req.ClaudeProfile
-	m.claudeReviewer = req.ClaudeReviewerOverride
+	m.claudeProfile = cmp.Or(req.ClaudeProfile, m.saved("CLAUDE_PROFILE"))
+	m.claudeReviewer = cmp.Or(req.ClaudeReviewerOverride, req.Options["claude-reviewer"], m.saved("CLAUDE_REVIEWER"))
 	if req.SupportSet || req.SupportExpert != "" {
 		m.supportExpert = req.SupportExpert
 		m.supportOnline = req.SupportOnline
 	}
 	m.supportSet = req.SupportSet
-	m.noCachedConfig = req.NoCachedConfig
+	m.noCachedConfig = req.NoCachedConfig || m.saved("NO_CACHED_CONFIG") == "on" && req.Options["no-cached-config"] == ""
 	m.chatTemplate = req.ChatTemplate
 	m.resumeSession, m.resumeRun, m.resumeCached = req.ResumeSession, "", 0
 }
@@ -3557,12 +3580,21 @@ func (m *Model) applySetting(row settingRow, val string) {
 		return
 	}
 	row.set(m.settingsCfg, val)
+	if m.startCfg != nil {
+		row.set(m.startCfg, val)
+	}
 	if err := persistConfig(func(c *config.Config) { row.set(c, val) }); err != nil {
 		m.message = fmt.Sprintf("Warning: %s set to %s for this session — save failed: %v", row.label, val, err)
 		m.messageType = "warning"
 	} else {
 		m.message = fmt.Sprintf("Saved: %s = %s", row.label, val)
 		m.messageType = "info"
+	}
+	if o := row.option; o != nil && o.Key == "CPU_ONLY" { // fits and recommendations change
+		m.caps = detectHardware()
+		m.models = loadRecognizedModels(m.modelDir, m.cacheDir, m.backend, m.caps)
+		m.rebuildMainList()
+		m.refreshRecommendations()
 	}
 	switch row.label {
 	case "Context":
@@ -4162,7 +4194,7 @@ func (m Model) buildLaunchRequest() *LaunchRequest {
 			parallel = n
 		}
 	}
-	return &LaunchRequest{
+	req := &LaunchRequest{
 		GPUs:        hardwareRestriction.gpus,
 		CPUOnly:     hardwareRestriction.cpuOnly,
 		ModelPath:   model.Path,
@@ -4205,6 +4237,42 @@ func (m Model) buildLaunchRequest() *LaunchRequest {
 		SupportSet:             m.supportSet,
 		NoCachedConfig:         m.noCachedConfig,
 		ChatTemplate:           m.chatTemplate,
+	}
+	m.overSaved(req)
+	return req
+}
+
+// overSaved leaves a choice that shows the saved value to the config file, so
+// that it does not count as typed, and makes a row set back to automatic a flag,
+// which wins over the saved value.
+func (m Model) overSaved(req *LaunchRequest) {
+	back := func(option, value string) {
+		if req.Options == nil {
+			req.Options = map[string]string{}
+		}
+		req.Options[option] = value
+	}
+	if saved := m.saved("CLAUDE_REVIEWER"); saved != "" {
+		switch req.ClaudeReviewerOverride {
+		case saved:
+			req.ClaudeReviewerOverride = ""
+		case "", config.Auto:
+			back("claude-reviewer", config.Auto)
+		}
+	}
+	if saved := m.saved("CLAUDE_PROFILE"); saved != "" {
+		switch req.ClaudeProfile {
+		case saved:
+			req.ClaudeProfile = ""
+		case "":
+			req.ClaudeProfile = "agent-parallel" // the flag has no word for automatic
+		}
+	}
+	if m.saved("NO_CACHED_CONFIG") == "on" && !req.NoCachedConfig {
+		back("no-cached-config", "off")
+	}
+	if m.saved("VISION") == "on" && !req.Vision {
+		back("vision", "off")
 	}
 }
 
@@ -4267,6 +4335,9 @@ type LaunchRequest struct {
 	// measurements without deleting them (the "launch without cached config"
 	// escape hatch for a stale placement or probe).
 	NoCachedConfig bool
+	// Options are this launch's values of options that have no field here, by
+	// their names in config.Options.
+	Options map[string]string
 	// ChatTemplate forces a corrected chat template from the data-driven
 	// catalog (pkg/chattemplate), mirroring the CLI's --chat-template <name>.
 	// Empty means auto-match. Per-launch only.
@@ -4411,6 +4482,12 @@ func (req *LaunchRequest) LaunchArgs() []string {
 		// the command line share one implementation.
 		if req.ResumeSession != "" {
 			args = append(args, "--claude-resume", req.ResumeSession)
+		}
+	}
+	for _, o := range config.Options {
+		value, set := req.Options[o.Name]
+		if set && (req.ClaudeCode || !strings.HasPrefix(o.Name, "claude-")) {
+			args = append(args, o.Typed(value)...)
 		}
 	}
 	return args

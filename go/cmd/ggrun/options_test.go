@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/raketenkater/ggrun/pkg/config"
+	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/placement"
 	"github.com/raketenkater/ggrun/pkg/tui"
 )
@@ -33,7 +34,6 @@ func optionConfigFile(t *testing.T, lines ...string) {
 var optionGaps = map[string]string{
 	"gpus":                  "key, row",
 	"reserved-gpus":         "flag, row",
-	"cpu":                   "key, row",
 	"planner":               "flag, key, row",
 	"planner-layout":        "flag, key, row",
 	"tensor-split":          "key, row",
@@ -45,17 +45,11 @@ var optionGaps = map[string]string{
 	"n-cpu-moe":             "key, row",
 	"cpu-moe":               "key, row",
 	"kv-offload":            "key, row",
-	"batch-size":            "key, row",
-	"threads":               "key, row",
 	"model-draft":           "key, row",
 	"device-draft":          "key, row",
-	"force-spec-moe":        "key, row",
 	"mmproj":                "key, row",
-	"mmap":                  "key, row",
 	"ngram-staging":         "flag, row",
 	"ngram-stage-dir":       "flag, row",
-	"cache-ram":             "key, row",
-	"ctx-checkpoints":       "key, row",
 	"ram-budget":            "row",
 	"cgroup-headroom":       "row",
 	"amd-junction-stop":     "flag, row",
@@ -65,9 +59,7 @@ var optionGaps = map[string]string{
 	"amd-fan-service":       "flag, row",
 	"first-start-test":      "flag, key, row",
 	"first-start-test-time": "flag, key, row",
-	"calibrate":             "key, row",
 	"calibrate-time":        "flag, key, row",
-	"no-cached-config":      "key",
 	"max-restarts":          "flag, row",
 	"serve-hang-timeout":    "flag, row",
 	"health-timeout":        "flag, row",
@@ -76,9 +68,6 @@ var optionGaps = map[string]string{
 	"server-bin":            "row",
 	"amd-llama-server":      "flag, row",
 	"chat-template":         "key",
-	"claude-reviewer":       "key",
-	"claude-profile":        "key",
-	"claude-max-active":     "key, row",
 	"support-model":         "flag, row",
 	"search-backend":        "flag, row",
 	"search-searxng-url":    "flag, row",
@@ -561,6 +550,92 @@ func TestPlanBesideATypedPlacementIsNotKept(t *testing.T) {
 		_, err = os.Stat(path)
 		if kept := err == nil; kept != !userPlacedLayers(req) || kept != (typed == "" || typed == "--cache-reuse 64") {
 			t.Errorf("%q: kept %v", typed, kept)
+		}
+	}
+}
+
+// Commands that size a model see the hardware of a launch: without a GPU when
+// that is saved, with the typed cards otherwise.
+func TestSavedCPUOnlyReachesTheSizingCommands(t *testing.T) {
+	cfg := config.Defaults()
+	if err := cfg.SetOption("CPU_ONLY", "on", "config"); err != nil {
+		t.Fatal(err)
+	}
+	caps := &detect.Capabilities{GPUs: []detect.GPU{{Index: 0, VRAMTotalMB: 24564}}}
+	for gpus, want := range map[string]int{"": 0, "0": 1} {
+		view, err := freeGPUsView("recommend", cfg, gpus, false, caps, detect.CardReaders{})
+		if err != nil || len(view.GPUs) != want || len(caps.GPUs) != 1 {
+			t.Errorf("--gpus %q: %v, %v, want %d card(s)", gpus, view, err, want)
+		}
+	}
+}
+
+// A saved value gives the same request as the typed one, and a typed value wins
+// over another saved one, for every option that has a key and a flag. A typed
+// "off" wins over a saved "on" as well.
+func TestKeyAndFlagGiveTheSameLaunch(t *testing.T) {
+	isolateConfig(t)
+	samples := map[string][2]string{ // where the kind of the option does not say enough
+		"ctx-size": {"4096", "max"}, "kv-quality": {"mid", "low"}, "ram-budget": {"8G", "9G"},
+		"backend": {"ik_llama", "vulkan"}, "claude-profile": {"agent-interactive", "agent-parallel"},
+	}
+	// The marks of a typed value: what recovery leaves alone or a check refuses.
+	marks := []string{"BackendExplicit", "ServerBinExplicit", "SupportOnlineSet", "ClaudePenaltiesSet"}
+	launch := func(file string, args ...string) (map[string]any, *config.Config) {
+		t.Helper()
+		optionConfigFile(t, file)
+		args = append([]string{"m.gguf"}, args...)
+		req, err := parseLaunchArgs(args)
+		if err != nil {
+			t.Fatalf("%q %v: %v", file, args, err)
+		}
+		data, err := requestWithoutArgs(t, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data, req.config
+	}
+	for _, o := range config.Options {
+		if o.Key == "" || len(o.Flags) == 0 {
+			continue
+		}
+		values, ok := samples[o.Name]
+		switch {
+		case ok:
+		case o.Kind == config.Switch:
+			values = [2]string{"on", "off"}
+		case o.Kind == config.Choice:
+			choices := slices.DeleteFunc(o.Choices(), func(v string) bool { return v == config.Auto || v == "off" })
+			values = [2]string{choices[0], choices[len(choices)-1]}
+			if len(choices) == 1 {
+				values[1] = "off"
+			}
+		default:
+			values = [2]string{"7", "9"}
+		}
+		var mode []string
+		if strings.HasPrefix(o.Name, "claude-") {
+			mode = []string{"--claude-code"}
+		}
+		same := func(from string, got, want map[string]any, gotCfg, wantCfg *config.Config) {
+			t.Helper()
+			if !reflect.DeepEqual(got, want) || gotCfg.Option(o.Key) != wantCfg.Option(o.Key) && o.Route == config.FromConfig {
+				t.Errorf("%s: %s gives another launch:\n%v\n%v", o.Name, from, got, want)
+			}
+		}
+		plain, plainCfg := launch("", mode...)
+		saved, savedCfg := launch(o.Key+"="+values[0], mode...)
+		typed, typedCfg := launch("", append(slices.Clone(mode), o.Typed(values[0])...)...)
+		over, overCfg := launch(o.Key+"="+values[0], append(slices.Clone(mode), o.Typed(values[1])...)...)
+		other, otherCfg := launch("", append(slices.Clone(mode), o.Typed(values[1])...)...)
+		same("the typed value over the saved one", over, other, overCfg, otherCfg)
+		for _, mark := range marks {
+			saved[mark], typed[mark] = nil, nil
+			plain[mark] = nil
+		}
+		same("the saved value", saved, typed, savedCfg, typedCfg)
+		if reflect.DeepEqual(saved, plain) && savedCfg.Option(o.Key) == plainCfg.Option(o.Key) {
+			t.Errorf("%s=%s changes nothing", o.Key, values[0])
 		}
 	}
 }

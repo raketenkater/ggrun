@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -10,9 +11,6 @@ import (
 
 	"github.com/raketenkater/ggrun/pkg/config"
 )
-
-// rowGaps are values a settings row does not offer yet.
-var rowGaps = map[string][]string{"Speculative": {"dflash"}}
 
 // Every row that changes a setting stands for an option of config.Options, and
 // every option is where the list says it is.
@@ -33,7 +31,7 @@ func TestRowsAreOptions(t *testing.T) {
 			}
 			delete(rows, o.Label)
 			for _, v := range o.Values {
-				if o.Kind == config.Choice && !slices.Contains(row.options, v) && !slices.Contains(rowGaps[o.Label], v) {
+				if o.Kind == config.Choice && !slices.Contains(row.options, v) {
 					t.Errorf("%s: the row %q does not offer %s", o.Name, o.Label, v)
 				}
 			}
@@ -51,6 +49,51 @@ func TestRowsAreOptions(t *testing.T) {
 	}
 	for label := range rows {
 		t.Errorf("the Settings row %q belongs to no option", label)
+	}
+}
+
+// The page of a single launch starts from the saved values. A row set back to
+// automatic becomes a flag, which wins over the saved value.
+func TestPageRowsOverSavedValues(t *testing.T) {
+	path := isolatedModelDir(t)
+	if err := os.WriteFile(config.Path(), []byte("CLAUDE_REVIEWER=qwen2b\nCLAUDE_PROFILE=agent-interactive\nNO_CACHED_CONFIG=on\nVISION=on\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := InitialModel()
+	m.models, m.claudeCode, m.width = []ModelItem{{Name: "tiny", Path: path}}, true, 100
+	for _, want := range []string{"Qwen3.5-2B", "agent-interactive (", "ignore cached config"} {
+		if !strings.Contains(m.viewModelConfig(), want) {
+			t.Errorf("the page does not show the saved %q", want)
+		}
+	}
+	flags := func() string {
+		args := strings.Join(m.buildLaunchRequest().LaunchArgs(), " ")
+		var got []string
+		for _, f := range []string{"--claude-reviewer auto", "--claude-profile agent-parallel", "--no-cached-config=off", "--vision=off",
+			"--claude-reviewer", "--claude-profile", "--no-cached-config", "--vision"} {
+			if strings.Contains(args, f) {
+				args = strings.ReplaceAll(args, f, "")
+				got = append(got, f)
+			}
+		}
+		return strings.Join(got, ", ")
+	}
+	if got, want := flags(), "--no-cached-config, --vision"; got != want { // the switches repeat what is saved
+		t.Errorf("untouched rows give the flags %q, want %q", got, want)
+	}
+	// What a review or a missing engine brings back shows the same values.
+	replayed := m
+	replayed.applyLaunchRequestFields(m.buildLaunchRequest())
+	if replayed.claudeReviewer != "qwen2b" || replayed.claudeProfile != "agent-interactive" || !replayed.noCachedConfig || !replayed.vision {
+		t.Errorf("the replayed page lost saved values: %q %q %v %v", replayed.claudeReviewer, replayed.claudeProfile, replayed.noCachedConfig, replayed.vision)
+	}
+	m.claudeReviewer, m.claudeProfile, m.noCachedConfig, m.vision = "auto", "", false, false
+	if got, want := flags(), "--claude-reviewer auto, --claude-profile agent-parallel, --no-cached-config=off, --vision=off"; got != want {
+		t.Errorf("rows set back to automatic give %q, want %q", got, want)
+	}
+	replayed.applyLaunchRequestFields(m.buildLaunchRequest())
+	if replayed.claudeReviewer != "auto" || replayed.noCachedConfig || replayed.vision {
+		t.Errorf("the replayed page forgot the rows set back: %q %v %v", replayed.claudeReviewer, replayed.noCachedConfig, replayed.vision)
 	}
 }
 

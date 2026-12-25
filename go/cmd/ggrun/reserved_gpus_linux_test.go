@@ -1045,11 +1045,16 @@ func TestReservedGPUsInOtherCommands(t *testing.T) {
 }
 
 // A separate reviewer model is off beside the default selection, unless it was
-// asked for by name: then the selection refuses it, as a typed one does.
+// typed by name: then the selection refuses it. A saved one stands for every
+// launch, so it steps back here with the line.
 func TestReservedGPUsClaudeReviewer(t *testing.T) {
 	launchOrderTestEnv(t)
 	h := newReservedHost(t, map[string]string{synthNV0: reservedUUID})
 	cfg := loadConfigOrExit()
+	saved := config.Defaults()
+	if err := saved.SetOption("CLAUDE_REVIEWER", "qwen", "config"); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		name     string
 		req      launchRequest
@@ -1060,6 +1065,7 @@ func TestReservedGPUsClaudeReviewer(t *testing.T) {
 		{"automatic reviewer", launchRequest{ClaudeCode: true}, true, true},
 		{"already off", launchRequest{ClaudeCode: true, ClaudeReviewerDisabled: true}, true, false},
 		{"named reviewer", launchRequest{ClaudeCode: true, ClaudeReviewerOverride: "reviewer.gguf"}, false, false},
+		{"reviewer from the config", launchRequest{ClaudeCode: true, ClaudeReviewerOverride: "qwen", config: saved}, true, true},
 	} {
 		_, notes, err := selectDefaultGPUs(&c.req, cfg, h.detect(t), h.readers(t))
 		if err != nil || c.req.ClaudeReviewerDisabled != c.disabled || strings.Contains(strings.Join(notes, "\n"), "reviewer off") != c.note {

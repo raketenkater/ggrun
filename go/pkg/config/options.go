@@ -81,7 +81,7 @@ var Options = []Option{
 	{Name: "reserved-gpus", Group: "Cards and layout", Label: "Reserved cards", Kind: Text, Automatic: "none",
 		Help: "cards a launch without --gpus never uses: GPU UUIDs and pci:<address>", Key: "RESERVED_GPUS", Route: FromConfig},
 	{Name: "cpu", Group: "Cards and layout", Label: "CPU only", Kind: Switch, Automatic: "off when a GPU is found",
-		Help: "use no GPU", Flags: []string{"--cpu", "-cpu"}},
+		Help: "use no GPU", Flags: []string{"--cpu", "-cpu"}, Key: "CPU_ONLY", Screen: AdvancedScreen},
 	{Name: "planner", Group: "Cards and layout", Label: "Planner", Kind: Choice, Values: []string{"subset", "general"}, Automatic: "subset for MoE models on AMD cards",
 		Help: "subset picks as few cards as hold the model, general spreads it over all"},
 	{Name: "planner-layout", Group: "Cards and layout", Label: "Number of cards", Kind: Text, Automatic: "the fastest saved layout, else the fewest cards that fit",
@@ -130,11 +130,11 @@ var Options = []Option{
 		Help: "the server's own switch for the cache on the GPU", Flags: []string{"--kv-offload", "-kvo"}, NoValue: []string{"--no-kv-offload", "-nkvo"}, Route: PassedOn, Unplanned: true},
 
 	{Name: "batch-size", Group: "Batch and threads", Label: "Batch", Kind: Number, Min: 1, Automatic: "2048 to 8192, by what fits one card",
-		Help: "prompt tokens handed over at once", Flags: []string{"--batch-size", "-b"}},
+		Help: "prompt tokens handed over at once", Flags: []string{"--batch-size", "-b"}, Key: "BATCH_SIZE", Screen: AdvancedScreen},
 	{Name: "ubatch-size", Group: "Batch and threads", Label: "Reading step (ubatch)", Kind: Number, Min: 1, Automatic: "512 or 1024, by what fits one card",
 		Help: "prompt tokens computed in one step; more read faster and need more memory", Flags: []string{"--ubatch-size", "-ub"}, Key: "UBATCH_SIZE", Screen: AdvancedScreen},
 	{Name: "threads", Group: "Batch and threads", Label: "CPU threads", Kind: Number, Min: 1, Automatic: "the physical cores",
-		Help: "threads for writing and reading", Flags: []string{"--threads", "-t"}},
+		Help: "threads for writing and reading", Flags: []string{"--threads", "-t"}, Key: "THREADS", Screen: AdvancedScreen},
 	{Name: "threads-batch", Group: "Batch and threads", Label: "CPU threads for reading", Kind: Number, Min: 1, Automatic: "same as CPU threads",
 		Help: "threads for reading the prompt", Flags: []string{"--threads-batch", "-tb"}, Key: "THREADS_BATCH", Screen: AdvancedScreen, Route: PassedOn, Unplanned: true},
 
@@ -150,14 +150,14 @@ var Options = []Option{
 	{Name: "device-draft", Group: "Draft and vision", Label: "Draft card", Kind: Text, Automatic: "chosen by the planner",
 		Help: "device of the draft model, as the server lists it", Flags: []string{"--device-draft", "-devd", "--spec-draft-device"}, Route: PassedOn, Unplanned: true},
 	{Name: "force-spec-moe", Group: "Draft and vision", Label: "N-gram draft for MoE", Kind: Switch, Automatic: "off",
-		Help: "allow n-gram guessing for a MoE model", Flags: []string{"--force-spec-moe"}},
+		Help: "allow n-gram guessing for a MoE model", Flags: []string{"--force-spec-moe"}, Key: "FORCE_SPEC_MOE", Screen: AdvancedScreen},
 	{Name: "vision", Group: "Draft and vision", Label: "Vision", Kind: Switch, Automatic: "off",
 		Help: "load the image projector", Flags: []string{"--vision", "-vision"}, Key: "VISION", Screen: SettingsScreen},
 	{Name: "mmproj", Group: "Draft and vision", Label: "Projector file", Kind: Text, Values: []string{Auto}, Automatic: "found beside the model or downloaded",
 		Help: "GGUF file of the image projector", Flags: []string{"--mmproj"}},
 
 	{Name: "mmap", Group: "Loading", Label: "Map the model from disk", Kind: Switch, Automatic: "off while the RAM part fits",
-		Help: "read weights from disk when they are needed", Flags: []string{"--mmap"}, NoValue: []string{"--no-mmap"}},
+		Help: "read weights from disk when they are needed", Flags: []string{"--mmap"}, NoValue: []string{"--no-mmap"}, Key: "MMAP", Screen: AdvancedScreen},
 	{Name: "mlock", Group: "Loading", Label: "Lock in RAM", Kind: Switch, Automatic: "off",
 		Help: "never let the system move the weights out of RAM", Flags: []string{"--mlock"}, Key: "MLOCK", Screen: AdvancedScreen, Route: PassedOn},
 	{Name: "load-mode", Group: "Loading", Label: "Load mode", Kind: Choice, Values: []string{Auto, "none", "mmap", "mlock", "mmap+mlock", "dio"},
@@ -171,9 +171,9 @@ var Options = []Option{
 		Help: "folder on the faster disk", Key: "NGRAM_STAGE_DIR", Route: FromConfig},
 
 	{Name: "cache-ram", Group: "Prompt cache", Label: "Prompt cache in RAM", Kind: Number, Min: 1, Automatic: "by the free RAM",
-		Help: "MiB of RAM for prompts the server has already read", Flags: []string{"--cache-ram", "-cram"}},
+		Help: "MiB of RAM for prompts the server has already read", Flags: []string{"--cache-ram", "-cram"}, Key: "CACHE_RAM", Screen: AdvancedScreen},
 	{Name: "ctx-checkpoints", Group: "Prompt cache", Label: "Context checkpoints", Kind: Number, Automatic: "0 to 16, by the free memory",
-		Help: "saved states per slot a later turn can continue from", Flags: []string{"--ctx-checkpoints", "-ctxcp"}},
+		Help: "saved states per slot a later turn can continue from", Flags: []string{"--ctx-checkpoints", "-ctxcp"}, Key: "CTX_CHECKPOINTS", Screen: AdvancedScreen},
 	{Name: "checkpoint-min-step", Group: "Prompt cache", Label: "Checkpoint distance", Kind: Number, Automatic: "by the model's window",
 		Help: "tokens between two checkpoints at least", Flags: []string{"--checkpoint-min-step", "-cms", "--ctx-checkpoints-interval"}, Key: "CHECKPOINT_MIN_STEP", Screen: AdvancedScreen, Route: PassedOn, Unplanned: true},
 	{Name: "cache-reuse", Group: "Prompt cache", Label: "Cache reuse", Kind: Number, Automatic: "off, 256 for Claude Code",
@@ -214,13 +214,13 @@ var Options = []Option{
 	{Name: "first-start-test-time", Group: "Checks and restarts", Label: "Time for that test", Kind: Number, Min: 1, Automatic: "5 minutes",
 		Help: "seconds the test may take"},
 	{Name: "calibrate", Group: "Checks and restarts", Label: "Speed search", Kind: Choice, Values: []string{Auto, "on", "off"}, Automatic: "a short search where it can pay off",
-		Help: "try other batch sizes and layouts after the first start; on searches wider", Flags: []string{"--calibrate"}},
+		Help: "try other batch sizes and layouts after the first start; on searches wider", Flags: []string{"--calibrate"}, Key: "CALIBRATE", Screen: AdvancedScreen},
 	{Name: "calibrate-time", Group: "Checks and restarts", Label: "Time for the speed search", Kind: Number, Min: 1, Automatic: "20 or 60 minutes",
 		Help: "minutes the speed search may take"},
 	{Name: "calibrate-rule", Group: "Checks and restarts", Label: "Win rule of the speed search",
 		Exception: "saved results were ranked with it; another rule makes them incomparable"},
 	{Name: "no-cached-config", Group: "Checks and restarts", Label: "Launch without cached config", Kind: Switch, Automatic: "off",
-		Help: "plan afresh instead of using saved plans and measurements", Flags: []string{"--no-cached-config"}, Screen: LaunchScreen},
+		Help: "plan afresh instead of using saved plans and measurements", Flags: []string{"--no-cached-config"}, Key: "NO_CACHED_CONFIG", Screen: LaunchScreen},
 	{Name: "max-restarts", Group: "Checks and restarts", Label: "Restarts per hour", Kind: Number, Automatic: "3",
 		Help: "how often a crashed or hanging server is started again", Key: "MAX_RESTARTS", Route: FromConfig},
 	{Name: "restart-wait", Group: "Checks and restarts", Label: "Waits between restarts",
@@ -250,12 +250,12 @@ var Options = []Option{
 		Help: "name of a corrected template, or a template the server knows", Flags: []string{"--chat-template"}, Screen: LaunchScreen},
 
 	{Name: "claude-reviewer", Group: "Claude Code and helpers", Label: "Reviewer/worker", Kind: Choice, Values: []string{Auto, "qwen", "qwen2b", "nanbeige", "off"}, Automatic: "a small local model",
-		Help: "model that checks Claude Code's actions", Flags: []string{"--claude-reviewer"}, Screen: LaunchScreen},
+		Help: "model that checks Claude Code's actions", Flags: []string{"--claude-reviewer"}, Key: "CLAUDE_REVIEWER", Screen: LaunchScreen},
 	// parseLaunchArgs has always refused a typed "auto" here; it still does.
 	{Name: "claude-profile", Group: "Claude Code and helpers", Label: "Claude profile", Kind: Choice, Values: []string{Auto, "agent-interactive", "agent-parallel"}, Automatic: "agent-parallel",
-		Help: "one agent in front, or several at once", Flags: []string{"--claude-profile"}, Screen: LaunchScreen},
+		Help: "one agent in front, or several at once", Flags: []string{"--claude-profile"}, Key: "CLAUDE_PROFILE", Screen: LaunchScreen},
 	{Name: "claude-max-active", Group: "Claude Code and helpers", Label: "Requests at once", Kind: Number, Automatic: "by the measured speed",
-		Help: "Claude Code requests the main model works on at once; 0 is no limit", Flags: []string{"--claude-max-active"}},
+		Help: "Claude Code requests the main model works on at once; 0 is no limit", Flags: []string{"--claude-max-active"}, Key: "CLAUDE_MAX_ACTIVE", Screen: AdvancedScreen},
 	{Name: "claude-penalties", Group: "Claude Code and helpers", Label: "Claude penalties", Kind: Choice, Values: []string{"off", "late", "full"}, Automatic: "off",
 		Help: "repetition penalties in Claude Code mode", Flags: []string{"--claude-penalties"}, Key: "CLAUDE_PENALTIES", Screen: SettingsScreen},
 	{Name: "support-expert", Group: "Claude Code and helpers", Label: "Support expert / optimizer", Kind: Choice, Values: []string{Auto, "off", "on"}, Automatic: "only when it is installed",
@@ -327,6 +327,14 @@ func (o Option) flagArgs(value string) []string {
 		return []string{o.NoValue[0]}
 	}
 	return nil
+}
+
+// Typed is the option set to value in a form every flag of a launch takes.
+func (o Option) Typed(value string) []string {
+	if o.Kind == Switch {
+		return []string{o.Flags[0] + "=" + value}
+	}
+	return []string{o.Flags[0], value}
 }
 
 // Opposite is the flag that says the reverse of this one, if there is one.
@@ -476,9 +484,20 @@ var clashes = []struct {
 	{first: "backend", second: "server-bin", when: always, typedOnly: true, firstOnly: true},
 	// One native value stands for mapping and locking together.
 	{first: "mlock", second: "load-mode", when: always, firstOnly: true},
+	{first: "mmap", second: "load-mode", when: always, firstOnly: true},
+	// These need a card.
+	{first: "cpu", second: "gpus", when: noGPU},
+	{first: "cpu", second: "device", when: noGPU},
+	{first: "cpu", second: "main-gpu", when: noGPU},
+	{first: "cpu", second: "tensor-split", when: noGPU},
+	{first: "cpu", second: "split-mode", when: func(cpu, split string) bool { return cpu == "on" && split != "none" }},
+	{first: "cpu", second: "gpu-layers", when: func(cpu, layers string) bool { return cpu == "on" && layers != "0" }},
+	{first: "cpu", second: "kv-placement", when: func(cpu, place string) bool { return cpu == "on" && place == "gpu" }, typedOnly: true},
 }
 
 func always(_, _ string) bool { return true }
+
+func noGPU(cpu, _ string) bool { return cpu == "on" }
 
 // SaysOff reports a value that switches a server flag off, in the server's words.
 func SaysOff(value string) bool {
@@ -557,9 +576,13 @@ func (c *Config) Notes() []string {
 func (c *Config) MergeArgs(argv []string) (args, passedOn []string, err error) {
 	given := map[string]setting{}
 	forServer := false // everything after "--"
+	claude := false    // Claude Code mode
 	for i := 0; i < len(argv); i++ {
 		flag, value, inline := strings.Cut(argv[i], "=")
 		forServer = forServer || argv[i] == "--"
+		if !forServer && (flag == "--claude-code" || flag == "--claude-resume") {
+			claude = !SaysOff(strings.ToLower(value))
+		}
 		o, known := OptionByFlag(flag)
 		if !known {
 			args = append(args, argv[i])
@@ -590,6 +613,12 @@ func (c *Config) MergeArgs(argv []string) (args, passedOn []string, err error) {
 		}
 		if forServer || !toAuto && o.Route != FromConfig {
 			args = append(args, argv[i])
+			if o.Kind == Switch && value == "off" && o.Route == Planned && o.Key != "" && !forServer {
+				// The parser only leaves the switch out.
+				if err := c.SetOption(o.Key, value, "flag"); err != nil {
+					return nil, nil, fmt.Errorf("%s: %w", flag, err)
+				}
+			}
 			continue
 		}
 		if value == "" {
@@ -601,6 +630,11 @@ func (c *Config) MergeArgs(argv []string) (args, passedOn []string, err error) {
 			}
 		}
 		i = last
+	}
+	if !claude { // the parser takes their flags only there
+		for _, key := range []string{"CLAUDE_REVIEWER", "CLAUDE_PROFILE", "CLAUDE_MAX_ACTIVE"} {
+			delete(c.options, key)
+		}
 	}
 	if err := c.settle(given); err != nil {
 		return nil, nil, err
