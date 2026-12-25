@@ -270,7 +270,7 @@ var planOptions = []struct {
 	{"port", "1234", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"host", "127.0.0.2", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"chat-template", "chatml", "", oneLaunchNVIDIA24, amdPlanDense27B},
-	{"claude-profile", claudeProfileInteractive, "--claude-code", oneLaunchNVIDIA3, amdPlanMoESmall},
+	{"claude-profile", claudeProfileInteractive, "--claude-code --cpu", oneLaunchNVIDIA24, goldenPlanModels["dense-small"]},
 	{"claude-penalties", "full", "--claude-code", oneLaunchNVIDIA24, amdPlanDense27B},
 }
 
