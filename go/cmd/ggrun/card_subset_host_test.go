@@ -139,6 +139,9 @@ func TestDryRunKeepsExpertsInRAM(t *testing.T) {
 		// lower one of the backend's device list: refused once.
 		{name: "typed context", args: []string{"--ctx-size", "65536"}, extra: "0", ctx: "65536", ub: "2048", n: "12", asked: 5},
 		{name: "typed ubatch", args: []string{"-ub", "512"}, extra: "0", ctx: "204800", ub: "512", n: "11", asked: 2},
+		// The RAM holds the largest step, but not with the room the launch wants
+		// beside it.
+		{name: "little RAM", args: []string{"--ram-budget", "74000", "--cgroup-headroom", "4096"}, extra: "0", ctx: "204800", ub: "1024", n: "14", asked: 5},
 		// The minimum counts for each of the slots the user typed.
 		{name: "two slots", args: []string{"--parallel", "2"}, extra: "0", ctx: "409600", ub: "2048", n: "22", asked: 4},
 		// One card needs more than planned: one more layer in RAM, no less context.
@@ -289,7 +292,7 @@ func TestHostExpertPlanIsServedAgain(t *testing.T) {
 // The better plan runs out of memory at the load and no other of its kind
 // passes: the launch goes back to the first plan, which had passed.
 func TestHostExpertPlanFallsBackAfterALoad(t *testing.T) {
-	l := newSubsetLaunch(t, "", "90000 if "+memoryToolRun+" > 4 and open(a[0][:-16] + 'fits').readline().split() != a[1:] else 0",
+	l := newSubsetLaunch(t, "", "90000 if "+memoryToolRun+" > 4 and open(a[0][:-16] + 'fits').readline().rstrip() != ' '.join(a[1:]) else 0",
 		"sum(1 for _ in open(a[0][:-12] + 'loads')) == 1")
 	_, asked, loaded := l.hostExpertStart(t)
 	if len(loaded) != 2 || loaded[1] != asked[0] || loaded[0] == asked[0] {
