@@ -110,13 +110,13 @@ func cmdMemoryProbe(args []string) {
 	// between CUDA1 and CUDA2 each round, and exhausted all six attempts on a
 	// configuration the launch path plans successfully.
 	recovery := newLaunchMemoryRecovery()
-	// There is no second try here, so only a plan made for the minimum context
-	// per agent keeps it.
-	req.contextFallback = req.contextFallback || strategy.Fallback == nil
 	progress := newProbeSearchProgress(strategy)
 
 	maxAttempts := memoryProbeMaxAttempts
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		// There is no second try here, so only a plan made for the minimum context
+		// per agent keeps it. A card plan may still end with one.
+		req.contextFallback = req.contextFallback || strategy.Fallback == nil && !usesCardSubset(strategy)
 		if err := confirmRequiredMMap(req, strategy, os.Stdin, os.Stderr, stdinIsTerminal()); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)

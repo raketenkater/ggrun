@@ -127,9 +127,10 @@ func startWithContextFallback(req *launchRequest, cfg *config.Config, model *pla
 		}
 		return p, served, servedArgs, err
 	}
-	if req == nil || strategy == nil || strategy.Fallback == nil && heldContext(req, model, strategy) == 0 {
+	if req == nil || strategy == nil || strategy.Fallback == nil && !usesCardSubset(strategy) && heldContext(req, model, strategy) == 0 {
 		if req != nil {
-			// Recovery must not apply the rules to a plan with nothing to fall back to.
+			// Recovery must not apply the rules to a plan with nothing to fall back
+			// to. After a card plan it may end with one of the general planner, which has.
 			req.contextFallback = true
 		}
 		return start(strategy, serverArgs)
@@ -142,14 +143,16 @@ func startWithContextFallback(req *launchRequest, cfg *config.Config, model *pla
 		baseline = captureLaunchResourceBaseline(req, caps)
 	}
 	p, last, lastArgs, err := start(strategy, serverArgs)
-	if err == nil || !req.contextRuled || !contextFallbackApplies(err) {
+	// After a plan with experts in RAM the general planner's turn is still to come
+	// (afterHostExperts), with the rules.
+	if err == nil || !req.contextRuled || hostExpertCardPlan(last) || !contextFallbackApplies(err) {
 		return p, last, lastArgs, err
 	}
 	if releaseErr := releaseReplacedPlan(p, baseline, failedStartReleaseWait); releaseErr != nil {
 		return p, last, lastArgs, fmt.Errorf("%w (after %w)", releaseErr, err)
 	}
 	fmt.Fprintf(os.Stderr, "%s the plan with %s does not start: %v; planning without it\n", tag, rule, err)
-	next, nextArgs, planErr := planContextFallback(req, cfg, model, be, caps, dry)
+	next, nextArgs, planErr := planContextFallback(req, cfg, model, be, caps, memoryRecovery)
 	if planErr != nil {
 		return nil, last, lastArgs, fmt.Errorf("%w (after %w)", planErr, err)
 	}
@@ -183,21 +186,15 @@ func releaseReplacedPlan(process *server.Process, baseline *detect.Capabilities,
 }
 
 // contextFallbackApplies reports whether a failed start may be about the plan.
-// A canceled start, a memory probe nobody approved, a safety check that stopped or
-// refused the server, cards in another order and a model file the backend cannot
-// read are not.
+// What no other plan helps with is not, nor a memory probe nobody approved.
 func contextFallbackApplies(err error) bool {
 	var declined *liveProbeDeclinedError
-	var refused *server.StartRefused
-	var order *deviceOrderMismatchError
-	var format *backendModelFormatError
-	return amdStopReason() == "" && !errors.Is(err, server.ErrStartCanceled) && !errors.As(err, &declined) &&
-		!errors.As(err, &refused) && !errors.As(err, &order) && !errors.As(err, &format)
+	return !noOtherPlanHelps(err) && !errors.As(err, &declined)
 }
 
 // planContextFallback plans the launch without the rules for the context, with
 // the steps planLaunch takes after placement.
-func planContextFallback(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, dry bool) (*placement.Strategy, []string, error) {
+func planContextFallback(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, recovery *launchMemoryRecovery) (*placement.Strategy, []string, error) {
 	req.contextFallback = true
 	compute := func(candidate *launchRequest) (*placement.Strategy, error) {
 		next, err := placement.Compute(caps, model, startBoundaryReplanOptions(placementOptionsFromRequest(candidate, model, be, cfg.CacheDir)))
@@ -206,16 +203,12 @@ func planContextFallback(req *launchRequest, cfg *config.Config, model *placemen
 		}
 		return applyCalibrationDecision(candidate, cfg, model, be, caps, next), nil
 	}
-	contain := validateHostMemoryContainmentWaiting
-	if dry {
-		contain = validateHostMemoryContainment
-	}
 	next, err := compute(req)
 	if err != nil {
 		return nil, nil, err
 	}
 	next, _ = resumeContextPlan(req, cfg.CacheDir, model, next, compute, os.Stdout, os.Stderr)
-	if next, err = containHostMemory(req, caps, next, compute, contain); err != nil {
+	if next, err = containReplan(req, caps, next, compute, recovery); err != nil {
 		return nil, nil, err
 	}
 	claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)

@@ -431,7 +431,7 @@ func TestByteWeightedSplitLeavesOtherPlansUnchanged(t *testing.T) {
 		{"moe explicit", syntheticMoEProfile(), Options{ContextSize: 131072, Parallel: 1, KVPlacement: "gpu", KVQuality: "q8_0", CacheDir: t.TempDir()},
 			131072, []float64{0.28, 0.66, 0.06}, 28, pin("3|4|5|6|7|8", "CUDA1") + "," + pin("9|10", "CUDA0") + "," + pin("11", "CUDA2") + ",exps=CPU"},
 		{"moe auto", syntheticMoEProfile(), Options{Parallel: 4, BatchSize: 128, UBatchSize: 128, BatchSizeExplicit: true, UBatchSizeExplicit: true,
-			KVQuality: "q8_0", CacheDir: t.TempDir()}, 567296, []float64{0.29, 0.64, 0.07}, 36, pin("3", "CUDA2") + ",exps=CPU"},
+			KVQuality: "q8_0", ContextMinimum: 32768, CacheDir: t.TempDir()}, 567296, []float64{0.29, 0.64, 0.07}, 36, pin("3", "CUDA2") + ",exps=CPU"},
 	} {
 		tc.model.ByteWeightedLayerSplit = false
 		s, err := Compute(claudeCodeBox(), tc.model, tc.opts)

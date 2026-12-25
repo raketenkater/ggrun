@@ -266,9 +266,7 @@ func planCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options
 			return nil, ""
 		}
 		p.quality = qualities[0]
-		unlimited := opts
-		unlimited.AutoContextMax = 0
-		perSlot = min(AgentContextMinimum, autoContextCapForSlots(model, unlimited, 1))
+		perSlot = MinimumContext(model, opts.ContextMinimum)
 		limit := p.cap(p.slots())
 		if limit < perSlot {
 			return nil, subsetForeignNote(fmt.Errorf("the context is limited to %d tokens, below the %d the cards are chosen for", limit, perSlot))
@@ -292,7 +290,6 @@ func planCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options
 		if s, why, err = p.resident(); err != nil {
 			return nil, note
 		}
-		why += fmt.Sprintf("; each of the %d slots gets %d tokens, below the minimum of %d, which fits nowhere", s.Parallel, s.ContextSize/s.Parallel, perSlot)
 	}
 	if s == nil {
 		// Anything but a lack of card memory is the general planner's to report.

@@ -164,8 +164,8 @@ batch size (`-ub`) is the largest of 2048, 1024 and 512 that does not push many 
 experts into RAM, judged by the memory the backend reports for each; when no better plan
 passes the check, the launch uses the best one that did. The line says how many layers
 have their experts in RAM, and which context would fit without that. When nothing holds
-the context for every typed slot, the slots share one, all experts stay on the cards if
-they fit, and the line says what a slot gets.
+the context for every typed slot, the slots share one and all experts stay on the cards
+if they fit; a second line says what a slot gets.
 
 All other launches are planned as on other vendors' cards: dense models, models that
 need more RAM than is free, an automatic context capped below that size, and launches
