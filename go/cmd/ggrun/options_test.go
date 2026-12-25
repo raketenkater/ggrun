@@ -29,26 +29,8 @@ func optionConfigFile(t *testing.T, lines ...string) {
 	t.Setenv("LLM_CONFIG", path)
 }
 
-// optionGaps names the places where an option cannot be set yet. A value ggrun
-// chooses needs a flag, a config key and a row in the terminal interface, or an
-// Exception with its reason in config.Options.
-var optionGaps = map[string]string{
-	"gpus":            "key, row",
-	"tensor-split":    "key, row",
-	"split-mode":      "key, row",
-	"override-tensor": "key, row",
-	"gpu-layers":      "key, row",
-	"main-gpu":        "key, row",
-	"device":          "key, row",
-	"n-cpu-moe":       "key, row",
-	"cpu-moe":         "key, row",
-	"kv-offload":      "key, row",
-	"model-draft":     "key, row",
-	"device-draft":    "key, row",
-	"mmproj":          "key, row",
-	"chat-template":   "key",
-}
-
+// A value ggrun chooses needs a flag, a config key and a row in the terminal
+// interface. What has no key, or is offered nowhere, says why in config.Options.
 func TestEveryOptionIsInEveryPlace(t *testing.T) {
 	names, flags := map[string]bool{}, map[string]string{}
 	for _, o := range config.Options {
@@ -66,26 +48,17 @@ func TestEveryOptionIsInEveryPlace(t *testing.T) {
 		if len(o.Flags) == 0 {
 			missing = append(missing, "flag")
 		}
-		if o.Key == "" {
-			missing = append(missing, "key")
+		if (o.Key == "") != (o.NoKey != "") {
+			missing = append(missing, "key or, without one, the reason in NoKey")
 		}
 		if o.Screen == config.NoScreen {
 			missing = append(missing, "row")
 		}
-		gap := optionGaps[o.Name]
-		if o.Exception != "" {
-			missing = nil
-		}
-		if got := strings.Join(missing, ", "); got != gap {
-			t.Errorf("%s lacks %q, optionGaps says %q: give a new option a flag, a config key and a row, and take a closed gap off the list", o.Name, got, gap)
+		if len(missing) > 0 && o.Exception == "" {
+			t.Errorf("%s has no %s", o.Name, strings.Join(missing, ", no "))
 		}
 		if o.Exception == "" && (o.Group == "" || o.Label == "" || o.Help == "" || o.Automatic == "") {
 			t.Errorf("%s has no group, label, help or automatic value to show", o.Name)
-		}
-	}
-	for name := range optionGaps {
-		if !names[name] {
-			t.Errorf("optionGaps names %s, which is no option", name)
 		}
 	}
 }
@@ -646,6 +619,51 @@ func TestSavedCPUOnlyReachesTheSizingCommands(t *testing.T) {
 		}
 		if out := said(); strings.Contains(out, "[recommend] a launch without --gpus uses no GPU (CPU_ONLY)\n") != (want == 0) {
 			t.Errorf("--gpus %q: said %q", gpus, out)
+		}
+	}
+}
+
+// A row of the page for one launch gives the launch of its flag.
+func TestOneLaunchRowGivesTheLaunchOfItsFlag(t *testing.T) {
+	isolateConfig(t)
+	projector := filepath.Join(t.TempDir(), "mmproj.gguf")
+	if err := os.WriteFile(projector, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	flags := map[string]string{
+		"gpus": "--gpus 1", "tensor-split": "--tensor-split 3,1", "split-mode": "--split-mode none", "override-tensor": "-ot exps=CPU",
+		"gpu-layers": "-ngl 20", "main-gpu": "--main-gpu 1", "device": "--device CUDA0", "n-cpu-moe": "--n-cpu-moe 3", "cpu-moe": "--cpu-moe",
+		"kv-offload": "--no-kv-offload", "model-draft": "--model-draft d.gguf", "device-draft": "--device-draft CUDA0", "mmproj": "--mmproj " + projector,
+	}
+	plain, err := requestWithoutArgs(t, []string{"m.gguf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range config.Options {
+		if o.Screen != config.OneLaunchScreen {
+			continue
+		}
+		typed := strings.Fields(flags[o.Name])
+		value := "on"
+		switch {
+		case len(typed) == 2:
+			value = typed[1]
+		case len(typed) == 1 && slices.Contains(o.NoValue, typed[0]):
+			value = "off"
+		case len(typed) != 1:
+			t.Errorf("%s has no case", o.Name)
+			continue
+		}
+		want, err := requestWithoutArgs(t, append([]string{"m.gguf"}, typed...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := requestWithoutArgs(t, tuiLaunchArgs(&tui.LaunchRequest{ModelPath: "m.gguf", KVPlacement: "auto", SupportExpert: "auto", Options: map[string]string{o.Name: value}}, config.Defaults()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) || reflect.DeepEqual(got, plain) {
+			t.Errorf("%s: the row gives\n%v\n%v\n%v", o.Name, got, flags[o.Name], want)
 		}
 	}
 }

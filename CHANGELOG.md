@@ -35,7 +35,7 @@
 - Config keys for options of `llama-server`: `CACHE_REUSE`, `CHECKPOINT_MIN_STEP`, `CONTEXT_SHIFT`, `CPU_RANGE`, `FLASH_ATTN`, `LAZY_MODE`, `MLOCK`, `OP_OFFLOAD`, `SPEC_DRAFT_N_MAX`, `SPEC_DRAFT_NGL`, `THREADS_BATCH` and `VERBOSITY`. One that the backend or the model cannot do is left out, and the launch names it.
 - Flags for what only the config file could set: `--amd-fan-service`, `--amd-junction-margin`, `--amd-junction-stop`, `--amd-llama-server`, `--amd-mem-stop`, `--amd-power-cap`, `--health-timeout`, `--ngram-stage-dir`, `--ngram-staging`, `--port-auto`, `--reserved-gpus`, `--search-backend`, `--search-searxng-url`, `--serve-hang-timeout` and `--support-model`.
 - Flags and config keys for the AMD card planner (`--planner`, `--planner-layout`), the restarts (`--restarts-per-hour`, 0 is never), the test after the first start (`--first-start-test`, `--first-start-test-time`) and the time of the speed search (`--calibrate-time`). `MAX_RESTARTS` and `KEEP_ALIVE` never had an effect; a launch now says so when one is changed.
-- TUI: Settings → Advanced (`s`, then `a`) for options that have no row elsewhere.
+- TUI: Settings → Advanced (`s`, then `a`) for options that have no row elsewhere, and More options (`o` on the page of a model) for what one launch can set but no config file: cards, placement, draft model and projector file.
 - `auto` as the value of a flag or config key gives that value back to ggrun.
 - After a temperature stop because an AMD card's sensor became unreadable while serving, ggrun restarts the server under a new watchdog once every sensor, the power cap and the fan service pass the start check again; any other temperature stop stays final.
 
@@ -82,6 +82,7 @@
 - A launch that plans a larger context for a long `--claude-resume` conversation no longer splits it into more slots, each too small for that conversation.
 - A `ggrun` started inside Claude Code no longer takes over the relaunch markers of the launch that serves it.
 - The dry run prints the server command with the loading flags the start passes (`--load-mode`).
+- TUI: a text field opens with the cursor at the end of its value, not where it stood in the field before.
 - After an engine update the first-start check runs again, also when the server command is unchanged.
 - A flag with a value in front of the model, such as `ggrun --calibrate off model.gguf`, no longer fails as an unknown command.
 - `--flag=value` works for the `llama-server` flags ggrun knows, such as `--flash-attn=off`; the server refuses that form.

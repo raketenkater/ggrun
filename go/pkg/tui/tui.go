@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,7 +62,8 @@ const (
 	ScreenRecommended
 	ScreenChoice
 	ScreenLoading
-	ScreenAdvanced // opened from ScreenSettings, which it works like
+	ScreenAdvanced  // opened from ScreenSettings, which it works like
+	ScreenOneLaunch // opened from ScreenModelConfig, works like ScreenSettings
 )
 
 // Model is the Bubble Tea model.
@@ -152,6 +154,11 @@ type Model struct {
 	input     textinput.Model
 	inputMode string
 
+	// launchOptions are the values of ScreenOneLaunch by config.Option.Name, for
+	// the model file launchOptionsOf. Replaced and never changed in place: the
+	// Model is copied by value.
+	launchOptions   map[string]string
+	launchOptionsOf string
 	// startCfg is the config this session started with, and what was saved since.
 	startCfg *config.Config
 
@@ -836,6 +843,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case ScreenAdvanced:
 				m.screen, m.settingsCursor, m.message = ScreenSettings, 0, ""
 				return m, nil
+			case ScreenOneLaunch:
+				m.screen, m.message = ScreenModelConfig, ""
+				return m, nil
 			default:
 				m.screen = ScreenMain
 				m.message = ""
@@ -855,7 +865,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateFirstRun(msg)
 	case ScreenRecommended:
 		return m.updateRecommended(msg)
-	case ScreenSettings, ScreenAdvanced:
+	case ScreenSettings, ScreenAdvanced, ScreenOneLaunch:
 		return m.updateSettings(msg)
 	case ScreenChoice:
 		return m.updateChoice(msg)
@@ -924,6 +934,7 @@ func (m Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.screen = ScreenBackend
 					m.inputMode = "modeldir"
 					m.input.SetValue(m.modelDir)
+					m.input.CursorEnd()
 					m.input.Placeholder = "Path to model directory"
 					m.input.Focus()
 				case "backend":
@@ -1119,6 +1130,12 @@ func (m *Model) applyLaunchRequestFields(req *LaunchRequest) {
 	m.noCachedConfig = req.NoCachedConfig || m.saved("NO_CACHED_CONFIG") == "on" && req.Options["no-cached-config"] == ""
 	m.chatTemplate = req.ChatTemplate
 	m.resumeSession, m.resumeRun, m.resumeCached = req.ResumeSession, "", 0
+	m.launchOptions, m.launchOptionsOf = map[string]string{}, req.ModelPath
+	for _, row := range optionRows(config.OneLaunchScreen) {
+		if v, set := req.Options[row.option.Name]; set {
+			m.launchOptions[row.option.Name] = v
+		}
+	}
 }
 
 // cfgRows returns the ordered focusable rows of the Advanced config screen.
@@ -1136,7 +1153,7 @@ func (m Model) cfgRows() []string {
 		rows = append(rows, "gatewayhost", "gatewayport", "gatewayurl", "gatewaytoken")
 	}
 	rows = append(rows, "chattemplate")
-	return append(rows, "benchmark", "launch", "dryrun")
+	return append(rows, "benchmark", "more", "launch", "dryrun")
 }
 
 func (m Model) selectedBackendRecipe() *backends.Recipe {
@@ -1248,6 +1265,7 @@ func (m *Model) openSelectedBackendInstall() bool {
 func (m *Model) openCfgInput(mode, val, placeholder string) {
 	m.inputMode = mode
 	m.input.SetValue(val)
+	m.input.CursorEnd()
 	m.input.Placeholder = placeholder
 	m.input.Focus()
 	// Entering free-text edit mode signals that a config value may follow; clear
@@ -1423,6 +1441,8 @@ func (m Model) activateCfgRow(row string) (tea.Model, tea.Cmd) {
 		m.cycleCfgRow("chattemplate", 1)
 	case "benchmark":
 		m.benchmark = !m.benchmark
+	case "more":
+		m.openOneLaunch()
 	case "launch":
 		if m.openSelectedBackendInstall() {
 			return m, nil
@@ -1521,6 +1541,8 @@ func (m Model) updateModelConfig(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cycleCfgRow("swa", 1)
 	case "b", "B":
 		m.benchmark = !m.benchmark
+	case "o", "O":
+		m.openOneLaunch()
 	case "v", "V":
 		m.vision = !m.vision
 	case "x", "X":
@@ -1565,6 +1587,7 @@ func (m Model) promptDownloadDir(req *LaunchRequest) (tea.Model, tea.Cmd) {
 	m.screen = ScreenDownload
 	m.inputMode = "downloaddir"
 	m.input.SetValue(m.modelDir)
+	m.input.CursorEnd()
 	m.input.Placeholder = "Destination directory"
 	m.input.Focus()
 	m.message = fmt.Sprintf("Destination for %s (Enter keeps %s)", req.DownloadRepo, m.modelDir)
@@ -1595,6 +1618,7 @@ func (m Model) doFirstRunAction(action string) (tea.Model, tea.Cmd) {
 		m.screen = ScreenBackend
 		m.inputMode = "modeldir"
 		m.input.SetValue(m.modelDir)
+		m.input.CursorEnd()
 		m.input.Placeholder = "Path to model directory"
 		m.input.Focus()
 	case "backends":
@@ -1760,7 +1784,7 @@ func (m Model) View() string {
 		return m.viewPrelaunch()
 	case ScreenRecommended:
 		return m.viewRecommended()
-	case ScreenSettings, ScreenAdvanced:
+	case ScreenSettings, ScreenAdvanced, ScreenOneLaunch:
 		return m.viewSettings()
 	case ScreenChoice:
 		return m.viewChoice()
@@ -2001,6 +2025,7 @@ func (m Model) viewModelConfig() string {
 	}
 	line("chattemplate", "[n] Chat template", m.chatTemplateLabel(model))
 	line("benchmark", "[b] Benchmark mode", boolLabel(m.benchmark))
+	line("more", "[o] More options", truncateCols(cmp.Or(m.launchOptionsLabel(), "cards, layers, experts, draft and projector file"), m.screenWidth()-36))
 
 	section("Launch optimizer")
 	optLabel := placement.FormatCalibrationStatus(nil)
@@ -2244,6 +2269,9 @@ func (m Model) viewPrelaunch() string {
 	}
 	if m.noCachedConfig {
 		b.WriteString("  Cached config:  ignored (fresh derive)\n")
+	}
+	if chosen := m.launchOptionsLabel(); chosen != "" {
+		b.WriteString("  More options:   " + truncateCols(chosen, m.screenWidth()-18) + "\n")
 	}
 	if m.claudeCode && !m.claudeHeadless && m.resumeSession != "" {
 		b.WriteString(fmt.Sprintf("  Resumable:      session %s\n", shortSessionID(m.resumeSession)))
@@ -3463,10 +3491,13 @@ type settingRow struct {
 
 // advancedRows returns the rows of the Advanced screen: the options that no
 // other screen shows, as config.Options lists them.
-func advancedRows() []settingRow {
+func advancedRows() []settingRow { return optionRows(config.AdvancedScreen) }
+
+// optionRows are the rows of a screen that is built from config.Options.
+func optionRows(screen config.Screen) []settingRow {
 	var rows []settingRow
 	for _, o := range config.Options {
-		if o.Screen != config.AdvancedScreen {
+		if o.Screen != screen {
 			continue
 		}
 		row := settingRow{label: o.Label, kind: "text", options: o.Choices(), option: &o,
@@ -3482,10 +3513,65 @@ func advancedRows() []settingRow {
 
 // screenRows returns the rows of the screen that is open.
 func (m Model) screenRows() []settingRow {
-	if m.screen == ScreenAdvanced {
+	switch m.screen {
+	case ScreenAdvanced:
 		return advancedRows()
+	case ScreenOneLaunch:
+		rows, chosen := optionRows(config.OneLaunchScreen), m.chosenOptions()
+		for i, row := range rows {
+			rows[i].get = func(*config.Config) string { return cmp.Or(chosen[row.option.Name], config.Auto) }
+		}
+		return rows
 	}
 	return settingRows()
+}
+
+// openOneLaunch shows the options that are set for one launch and not saved.
+func (m *Model) openOneLaunch() {
+	m.screen, m.settingsCursor, m.message = ScreenOneLaunch, 0, ""
+}
+
+// chosenOptions are the options set for the next launch of the open model.
+func (m Model) chosenOptions() map[string]string {
+	if model := m.currentModel(); model == nil || model.Path != m.launchOptionsOf {
+		return nil
+	}
+	return m.launchOptions
+}
+
+// chooseOption sets an option for the next launch of the open model; auto leaves
+// it to ggrun again.
+func (m *Model) chooseOption(o config.Option, value string) {
+	value, err := o.Normalize(value)
+	if err != nil {
+		m.message, m.messageType = fmt.Sprintf("Warning: %s was not changed: %v", o.Label, err), "warning"
+		return
+	}
+	if rest, ok := strings.CutPrefix(value, "~/"); ok { // no shell does it here
+		if home, err := os.UserHomeDir(); err == nil {
+			value = filepath.Join(home, rest)
+		}
+	}
+	chosen := map[string]string{}
+	maps.Copy(chosen, m.chosenOptions())
+	chosen[o.Name] = value
+	if value == "" {
+		delete(chosen, o.Name)
+	}
+	m.launchOptions, m.launchOptionsOf = chosen, m.currentModel().Path
+	m.message, m.messageType = fmt.Sprintf("For this launch: %s = %s", o.Label, cmp.Or(value, config.Auto)), "info"
+}
+
+// launchOptionsLabel shows the chosen options as they would be typed.
+func (m Model) launchOptionsLabel() string {
+	var args []string
+	chosen := m.chosenOptions()
+	for _, row := range optionRows(config.OneLaunchScreen) {
+		if v, set := chosen[row.option.Name]; set {
+			args = append(args, row.option.Typed(v)...)
+		}
+	}
+	return strings.Join(args, " ")
 }
 
 // settingRows returns every setting shown on the Settings screen, in order.
@@ -3574,6 +3660,10 @@ func settingRows() []settingRow {
 // applySetting mutates the in-memory config, persists it to disk, and applies
 // any side effects (re-scan models, refresh tuned counts) for the given row.
 func (m *Model) applySetting(row settingRow, val string) {
+	if row.option != nil && row.option.Key == "" {
+		m.chooseOption(*row.option, val)
+		return
+	}
 	err := validateSettingValue(row.label, val)
 	if row.option != nil {
 		err = config.Defaults().SetOption(row.option.Key, val, "file")
@@ -4065,6 +4155,7 @@ func (m Model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "text":
 			m.inputMode = "setting"
 			m.input.SetValue(row.get(m.settingsCfg))
+			m.input.CursorEnd()
 			m.input.Placeholder = row.label
 			m.input.Focus()
 		}
@@ -4085,6 +4176,9 @@ func (m Model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.screen, m.settingsCursor, m.message = ScreenAdvanced, 0, ""
 		}
 	case "e", "E":
+		if m.screen == ScreenOneLaunch {
+			return m, nil
+		}
 		editor := os.Getenv("EDITOR")
 		if editor == "" {
 			editor = "nano"
@@ -4124,9 +4218,14 @@ func (m Model) viewChoice() string {
 
 func (m Model) viewSettings() string {
 	var b strings.Builder
-	title, more, width := "Settings", " · [a] advanced", 17
-	if m.screen == ScreenAdvanced {
-		title, more, width = "Advanced", " · auto: ggrun decides", 27
+	title, more, width := "Settings", " · [e] edit file · [a] advanced", 17
+	saved := "config: " + m.settingsPath
+	switch m.screen {
+	case ScreenAdvanced:
+		title, more, width = "Advanced", " · [e] edit file · auto: ggrun decides", 27
+	case ScreenOneLaunch:
+		title, more, width = "Only for this launch", " · auto: ggrun decides", 27
+		saved = "not saved in the config file"
 	}
 	b.WriteString(titleStyle.Render("═══ "+title+" ═══") + "\n\n")
 	rows := m.screenRows()
@@ -4162,8 +4261,8 @@ func (m Model) viewSettings() string {
 	if o := rows[m.settingsCursor].option; o != nil {
 		b.WriteString("\n  " + o.Help + "\n")
 	}
-	b.WriteString("\n" + mutedStyle.Render("  ↑/↓ navigate · Enter/→ change · ←/→ cycle enums · [e] edit file"+more+" · Esc back"))
-	b.WriteString("\n" + mutedStyle.Render("  config: "+m.settingsPath))
+	b.WriteString("\n" + mutedStyle.Render("  ↑/↓ navigate · Enter/→ change · ←/→ cycle enums"+more+" · Esc back"))
+	b.WriteString("\n" + mutedStyle.Render("  "+saved))
 	if m.message != "" {
 		b.WriteString("\n  ")
 		switch m.messageType {
@@ -4249,6 +4348,7 @@ func (m Model) buildLaunchRequest() *LaunchRequest {
 		SupportSet:             m.supportSet,
 		NoCachedConfig:         m.noCachedConfig,
 		ChatTemplate:           m.chatTemplate,
+		Options:                maps.Clone(m.chosenOptions()),
 	}
 	m.overSaved(req)
 	return req
@@ -4423,7 +4523,9 @@ func (req *LaunchRequest) LaunchArgs() []string {
 		return nil
 	}
 	args := []string{req.ModelPath}
-	if req.CPUOnly {
+	if req.Options["gpus"] != "" {
+		// chosen on the page, instead of the cards this session was opened with
+	} else if req.CPUOnly {
 		args = append(args, "--cpu")
 	} else if req.GPUs != "" {
 		args = append(args, "--gpus", req.GPUs)

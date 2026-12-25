@@ -33,10 +33,11 @@ const (
 type Screen int
 
 const (
-	NoScreen       Screen = iota
-	SettingsScreen        // saved in the config file
-	LaunchScreen          // the page of one model, for one launch
-	AdvancedScreen        // saved in the config file; its rows are built from Options
+	NoScreen        Screen = iota
+	SettingsScreen         // saved in the config file
+	LaunchScreen           // the page of one model, for one launch
+	AdvancedScreen         // saved in the config file; its rows are built from Options
+	OneLaunchScreen        // behind LaunchScreen, for one launch; its rows are built from Options
 )
 
 // Auto leaves an option to ggrun, in every place where it can be set.
@@ -66,18 +67,25 @@ type Option struct {
 	Route          Route
 	// Unplanned: ggrun makes its plan without looking at the value.
 	Unplanned bool
+	// NoKey is why the option has no config key.
+	NoKey string
 	// Exception is why the option will not be offered everywhere: it is a
 	// measured fact, a fixed safety limit or no part of a launch.
 	Exception string
 }
 
+// Why a value belongs to one launch only.
+const (
+	fitsOneModel     = "it fits one model; a saved value would hit every one"
+	placesEveryModel = "a saved value would hit every model and keep the card planner from every MoE model on AMD cards"
+)
+
 // Options is the one list of what can be set. The command line, the config
-// file and the Advanced screen of the terminal interface are read from it; an
-// option that is missing in one of these places is named in optionGaps
-// (cmd/ggrun/options_test.go) or has an Exception.
+// file and the terminal interface are read from it. Each has a flag, a config
+// key or NoKey, and a row, or it has an Exception.
 var Options = []Option{
 	{Name: "gpus", Group: "Cards and layout", Label: "Cards", Kind: Text, Automatic: "all free cards",
-		Help: "cards to use: 0,1 or amd:<n>, pci:<address>", Flags: []string{"--gpus", "-gpus"}},
+		Help: "cards to use: 0,1 or amd:<n>, pci:<address>", Flags: []string{"--gpus", "-gpus"}, NoKey: "RESERVED_GPUS is its saved form", Screen: OneLaunchScreen},
 	{Name: "reserved-gpus", Group: "Cards and layout", Label: "Reserved cards", Kind: Text, Automatic: "none",
 		Help: "cards a launch without --gpus never uses: GPU UUIDs and pci:<address>", Flags: []string{"--reserved-gpus"}, Key: "RESERVED_GPUS", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "cpu", Group: "Cards and layout", Label: "CPU only", Kind: Switch, Automatic: "off when a GPU is found",
@@ -87,21 +95,21 @@ var Options = []Option{
 	{Name: "planner-layout", Group: "Cards and layout", Label: "Number of cards", Kind: Text, Automatic: "the fastest saved layout, else the fewest cards that fit",
 		Help: "split mode and card count of the subset planner, e.g. layer:4", Flags: []string{"--planner-layout"}, Key: "PLANNER_LAYOUT", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "tensor-split", Group: "Cards and layout", Label: "Layer split", Kind: Text, Automatic: "by the free memory of the cards",
-		Help: "share of the layers per card, e.g. 3,1", Flags: []string{"--tensor-split", "-ts"}, Route: PassedOn, Unplanned: true},
+		Help: "share of the layers per card, e.g. 3,1", Flags: []string{"--tensor-split", "-ts"}, NoKey: placesEveryModel, Screen: OneLaunchScreen, Route: PassedOn, Unplanned: true},
 	{Name: "split-mode", Group: "Cards and layout", Label: "Split mode", Kind: Choice, Values: []string{"none", "layer", "row", "tensor"}, Automatic: "whole layers",
-		Help: "how the model is divided between cards", Flags: []string{"--split-mode", "-sm"}, Route: PassedOn, Unplanned: true},
+		Help: "how the model is divided between cards", Flags: []string{"--split-mode", "-sm"}, NoKey: placesEveryModel, Screen: OneLaunchScreen, Route: PassedOn, Unplanned: true},
 	{Name: "override-tensor", Group: "Cards and layout", Label: "Tensor placement", Kind: Text, Automatic: "MoE experts where they fit",
-		Help: "<tensor pattern>=<device>, comma separated", Flags: []string{"--override-tensor", "-ot"}, Route: PassedOn, Unplanned: true},
+		Help: "<tensor pattern>=<device>, comma separated", Flags: []string{"--override-tensor", "-ot"}, NoKey: placesEveryModel, Screen: OneLaunchScreen, Route: PassedOn, Unplanned: true},
 	{Name: "gpu-layers", Group: "Cards and layout", Label: "Layers on GPU", Kind: Text, Values: []string{Auto}, Automatic: "all, or what the backend fits",
-		Help: "number of layers kept in GPU memory", Flags: []string{"--gpu-layers", "-ngl", "--n-gpu-layers"}, Route: PassedOn, Unplanned: true},
+		Help: "number of layers kept in GPU memory", Flags: []string{"--gpu-layers", "-ngl", "--n-gpu-layers"}, NoKey: placesEveryModel, Screen: OneLaunchScreen, Route: PassedOn, Unplanned: true},
 	{Name: "main-gpu", Group: "Cards and layout", Label: "Main card", Kind: Number, Automatic: "chosen by the planner",
-		Help: "card for the parts that are not divided", Flags: []string{"--main-gpu", "-mg"}, Route: PassedOn, Unplanned: true},
+		Help: "card for the parts that are not divided", Flags: []string{"--main-gpu", "-mg"}, NoKey: placesEveryModel, Screen: OneLaunchScreen, Route: PassedOn, Unplanned: true},
 	{Name: "device", Group: "Cards and layout", Label: "Server devices", Kind: Text, Automatic: "the planned cards",
-		Help: "device names as the server lists them", Flags: []string{"--device", "-dev"}, Route: PassedOn, Unplanned: true},
+		Help: "device names as the server lists them", Flags: []string{"--device", "-dev"}, NoKey: placesEveryModel, Screen: OneLaunchScreen, Route: PassedOn, Unplanned: true},
 	{Name: "n-cpu-moe", Group: "Cards and layout", Label: "MoE layers in RAM", Kind: Number, Automatic: "what does not fit the cards",
-		Help: "keep the experts of the first N layers in RAM", Flags: []string{"--n-cpu-moe", "-ncmoe"}, Route: PassedOn, Unplanned: true},
+		Help: "keep the experts of the first N layers in RAM", Flags: []string{"--n-cpu-moe", "-ncmoe"}, NoKey: placesEveryModel, Screen: OneLaunchScreen, Route: PassedOn, Unplanned: true},
 	{Name: "cpu-moe", Group: "Cards and layout", Label: "All experts in RAM", Kind: Switch, Automatic: "off",
-		Help: "keep the experts of every layer in RAM", Flags: []string{"--cpu-moe", "-cmoe"}, Route: PassedOn, Unplanned: true},
+		Help: "keep the experts of every layer in RAM", Flags: []string{"--cpu-moe", "-cmoe"}, NoKey: placesEveryModel, Screen: OneLaunchScreen, Route: PassedOn, Unplanned: true},
 	{Name: "op-offload", Group: "Cards and layout", Label: "Compute RAM parts on GPU", Kind: Switch, Automatic: "as the backend does by default",
 		Help: "copy work on weights in RAM to a GPU", Flags: []string{"--op-offload"}, NoValue: []string{"--no-op-offload"}, Key: "OP_OFFLOAD", Screen: AdvancedScreen, Route: PassedOn},
 	{Name: "cpu-range", Group: "Cards and layout", Label: "CPU cores for experts", Kind: Text, Automatic: "the physical cores",
@@ -127,7 +135,7 @@ var Options = []Option{
 	{Name: "context-shift", Group: "Context and cache", Label: "Context shift", Kind: Switch, Automatic: "off where the backend allows it",
 		Help: "drop the oldest part of a full context instead of an error", Flags: []string{"--context-shift"}, NoValue: []string{"--no-context-shift"}, Key: "CONTEXT_SHIFT", Screen: AdvancedScreen, Route: PassedOn, Unplanned: true},
 	{Name: "kv-offload", Group: "Context and cache", Label: "Cache offload", Kind: Switch, Automatic: "follows KV placement",
-		Help: "the server's own switch for the cache on the GPU", Flags: []string{"--kv-offload", "-kvo"}, NoValue: []string{"--no-kv-offload", "-nkvo"}, Route: PassedOn, Unplanned: true},
+		Help: "the server's own switch for the cache on the GPU", Flags: []string{"--kv-offload", "-kvo"}, NoValue: []string{"--no-kv-offload", "-nkvo"}, NoKey: placesEveryModel, Screen: OneLaunchScreen, Route: PassedOn, Unplanned: true},
 
 	{Name: "batch-size", Group: "Batch and threads", Label: "Batch", Kind: Number, Min: 1, Automatic: "2048 to 8192, by what fits one card",
 		Help: "prompt tokens handed over at once", Flags: []string{"--batch-size", "-b"}, Key: "BATCH_SIZE", Screen: AdvancedScreen},
@@ -142,19 +150,19 @@ var Options = []Option{
 		Values: []string{"off", Auto, "draft", "eagle3", "dflash", "ngram", "ngram-mod", "ngram-k4v", "mtp"},
 		Help:   "guess several tokens ahead and check them in one step", Flags: []string{"--spec"}, Key: "SPEC", Screen: SettingsScreen},
 	{Name: "model-draft", Group: "Draft and vision", Label: "Draft model file", Kind: Text, Automatic: "found beside the model or downloaded",
-		Help: "GGUF file of the draft model", Flags: []string{"--model-draft", "-md", "--spec-draft-model"}, Route: PassedOn, Unplanned: true},
+		Help: "GGUF file of the draft model", Flags: []string{"--model-draft", "-md", "--spec-draft-model"}, NoKey: fitsOneModel, Screen: OneLaunchScreen, Route: PassedOn, Unplanned: true},
 	{Name: "spec-draft-n-max", Group: "Draft and vision", Label: "Draft length", Kind: Number, Automatic: "by draft model",
 		Help: "tokens guessed at most in one step", Flags: []string{"--spec-draft-n-max"}, Key: "SPEC_DRAFT_N_MAX", Screen: AdvancedScreen, Route: PassedOn, Unplanned: true},
 	{Name: "spec-draft-ngl", Group: "Draft and vision", Label: "Draft layers on GPU", Kind: Text, Values: []string{Auto}, Automatic: "all",
 		Help: "layers of the draft model kept in GPU memory", Flags: []string{"--spec-draft-ngl", "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft"}, Key: "SPEC_DRAFT_NGL", Screen: AdvancedScreen, Route: PassedOn, Unplanned: true},
 	{Name: "device-draft", Group: "Draft and vision", Label: "Draft card", Kind: Text, Automatic: "chosen by the planner",
-		Help: "device of the draft model, as the server lists it", Flags: []string{"--device-draft", "-devd", "--spec-draft-device"}, Route: PassedOn, Unplanned: true},
+		Help: "device of the draft model, as the server lists it", Flags: []string{"--device-draft", "-devd", "--spec-draft-device"}, NoKey: fitsOneModel, Screen: OneLaunchScreen, Route: PassedOn, Unplanned: true},
 	{Name: "force-spec-moe", Group: "Draft and vision", Label: "N-gram draft for MoE", Kind: Switch, Automatic: "off",
 		Help: "allow n-gram guessing for a MoE model", Flags: []string{"--force-spec-moe"}, Key: "FORCE_SPEC_MOE", Screen: AdvancedScreen},
 	{Name: "vision", Group: "Draft and vision", Label: "Vision", Kind: Switch, Automatic: "off",
 		Help: "load the image projector", Flags: []string{"--vision", "-vision"}, Key: "VISION", Screen: SettingsScreen},
 	{Name: "mmproj", Group: "Draft and vision", Label: "Projector file", Kind: Text, Values: []string{Auto}, Automatic: "found beside the model or downloaded",
-		Help: "GGUF file of the image projector", Flags: []string{"--mmproj"}},
+		Help: "GGUF file of the image projector", Flags: []string{"--mmproj"}, NoKey: fitsOneModel, Screen: OneLaunchScreen},
 
 	{Name: "mmap", Group: "Loading", Label: "Map the model from disk", Kind: Switch, Automatic: "off while the RAM part fits",
 		Help: "read weights from disk when they are needed", Flags: []string{"--mmap"}, NoValue: []string{"--no-mmap"}, Key: "MMAP", Screen: AdvancedScreen},
@@ -245,7 +253,7 @@ var Options = []Option{
 	{Name: "verbosity", Group: "Server and engine", Label: "Server log level", Kind: Number, Automatic: "4, which ggrun reads its measurements from",
 		Help: "how much the server writes to its log", Flags: []string{"--verbosity", "-lv", "--log-verbosity"}, Key: "VERBOSITY", Screen: AdvancedScreen, Route: PassedOn},
 	{Name: "chat-template", Group: "Server and engine", Label: "Chat template", Kind: Text, Automatic: "a corrected one for models that need it",
-		Help: "name of a corrected template, or a template the server knows", Flags: []string{"--chat-template"}, Screen: LaunchScreen},
+		Help: "name of a corrected template, or a template the server knows", Flags: []string{"--chat-template"}, NoKey: fitsOneModel, Screen: LaunchScreen},
 
 	{Name: "claude-reviewer", Group: "Claude Code and helpers", Label: "Reviewer/worker", Kind: Choice, Values: []string{Auto, "qwen", "qwen2b", "nanbeige", "off"}, Automatic: "a small local model",
 		Help: "model that checks Claude Code's actions", Flags: []string{"--claude-reviewer"}, Key: "CLAUDE_REVIEWER", Screen: LaunchScreen},
@@ -347,8 +355,8 @@ func (o Option) Opposite(flag string) []string {
 	return o.flagArgs("off")
 }
 
-// normalize checks a value and gives it its one spelling; "" is automatic.
-func (o Option) normalize(value string) (string, error) {
+// Normalize checks a value and gives it its one spelling; "" is automatic.
+func (o Option) Normalize(value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if value == "" || strings.EqualFold(value, Auto) {
 		return "", nil
@@ -438,7 +446,7 @@ func (c *Config) SavedKeys() []string {
 // the value comes from.
 func (c *Config) SetOption(key, value, source string) error {
 	if o, ok := optionByKey(key); ok {
-		if _, err := o.normalize(value); err != nil {
+		if _, err := o.Normalize(value); err != nil {
 			return err
 		}
 	}
@@ -614,7 +622,7 @@ func (c *Config) MergeArgs(argv []string) (args, passedOn []string, err error) {
 		switch {
 		case o.Kind == Switch:
 			value = cmp.Or(value, "on")
-			if v, err := o.normalize(value); err == nil && v != "" {
+			if v, err := o.Normalize(value); err == nil && v != "" {
 				value = v
 				if turnsOff {
 					value = map[string]string{"on": "off", "off": "on"}[v]

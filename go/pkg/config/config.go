@@ -429,7 +429,7 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 		val, source = Defaults().value(key), "default"
 	}
 	if known && slices.Contains(readAsTheyAre, key) {
-		if _, err := o.normalize(val); err != nil {
+		if _, err := o.Normalize(val); err != nil {
 			note := fmt.Sprintf("%s=%s %v", key, val, err)
 			if o.Kind == Switch {
 				note += "; it counts as off"
@@ -608,7 +608,7 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 		if !known {
 			return cfg.leftoverKey(key, val)
 		}
-		v, err := o.normalize(val)
+		v, err := o.Normalize(val)
 		if err != nil { // the key may be older than its meaning: start without it
 			cfg.notes = append(cfg.notes, fmt.Sprintf("%s=%s is ignored: it %v", key, val, err))
 			return nil

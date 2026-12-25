@@ -33,6 +33,10 @@ reaches the server; the launch names it in one line. It takes the place of ggrun
 `-ot` rules come before ggrun's, which place the tensors yours leave open; `--n-cpu-moe` and
 `--cpu-moe` replace ggrun's rules.
 
+What fits one model only, such as a layer split or the file of a draft model, has no config key,
+because a saved value would hit every model. In the TUI it is behind `o` (More options) on the
+page of the model, for the next launch.
+
 A saved option of the server, such as `CACHE_REUSE=256`, is passed on in the spelling of the
 chosen backend. If the backend or the model cannot do it, the launch leaves it out and names it;
 a flag you type is always passed on, and a server that does not know it refuses to start.
