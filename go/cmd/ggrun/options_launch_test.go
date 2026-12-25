@@ -23,8 +23,9 @@ import (
 	"github.com/raketenkater/ggrun/pkg/tui"
 )
 
-// setAdvanced changes a row of the Advanced screen by the keys a user presses.
-func setAdvanced(t *testing.T, label, value string) {
+// advancedScreen opens the Advanced screen. What it returns changes a row by the
+// keys a user presses.
+func advancedScreen(t *testing.T) (set func(label, value string)) {
 	t.Helper()
 	var m tea.Model = tui.InitialModel()
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 60})
@@ -44,20 +45,23 @@ func setAdvanced(t *testing.T, label, value string) {
 	press(tea.KeyMsg{Type: tea.KeyEsc}) // from the first-run page to the main screen
 	typed("s")
 	typed("a")
-	down(label + ":")
-	press(tea.KeyMsg{Type: tea.KeyEnter})
-	if strings.Contains(m.View(), "═══ "+label+" ═══") { // a list to pick from
-		for range 10 {
-			press(tea.KeyMsg{Type: tea.KeyUp})
+	return func(label, value string) {
+		t.Helper()
+		down(label + ":")
+		press(tea.KeyMsg{Type: tea.KeyEnter})
+		if strings.Contains(m.View(), "═══ "+label+" ═══") { // a list to pick from
+			for range 10 {
+				press(tea.KeyMsg{Type: tea.KeyUp})
+			}
+			down(value + "\n")
+		} else {
+			press(tea.KeyMsg{Type: tea.KeyCtrlU}) // empty the input line
+			typed(value)
 		}
-		down(value + "\n")
-	} else {
-		press(tea.KeyMsg{Type: tea.KeyCtrlU}) // empty the input line
-		typed(value)
-	}
-	press(tea.KeyMsg{Type: tea.KeyEnter})
-	if !strings.Contains(m.View(), "Saved: "+label+" = "+value) {
-		t.Fatalf("%s = %s was not saved:\n%s", label, value, m.View())
+		press(tea.KeyMsg{Type: tea.KeyEnter})
+		if !strings.Contains(m.View(), "Saved: "+label+" = "+value) {
+			t.Fatalf("%s = %s was not saved:\n%s", label, value, m.View())
+		}
 	}
 }
 
@@ -95,6 +99,15 @@ func serverSwitch(t *testing.T, argv []string, o config.Option) string {
 		t.Errorf("%s is %d times in the server's command: %v", o.Name, len(found), argv)
 	}
 	return strings.Join(found, " ")
+}
+
+// serverGets is the value the server gets for an option.
+func serverGets(t *testing.T, argv []string, o config.Option) string {
+	t.Helper()
+	if o.Kind == config.Switch {
+		return serverSwitch(t, argv, o)
+	}
+	return serverValue(t, argv, o.Flags...)
 }
 
 // withoutRecurrentState is a model that can drop a part of its context.
@@ -144,9 +157,18 @@ var serverOptions = []struct {
 	{"verbosity", "3", "2", "", oneLaunchNVIDIA24, amdPlanDense27B},
 }
 
+// typedWord is how a typed value stands in the server's command, which has no
+// word for what the server does by itself.
+func typedWord(o config.Option, value string) string {
+	if o.Kind == config.Switch && len(o.NoValue) == 0 && value == "off" || o.Name == "mmap" && value == "on" {
+		return ""
+	}
+	return value
+}
+
 // An option reaches the server's command from the command line, the config file
 // and the terminal interface, and a flag wins over the file, the file over the
-// automatic value. The dry run shows it, and the backend is started with it.
+// automatic value.
 func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 	launchOrderTestEnv(t)
 	oneLaunchFakeSMI(t)
@@ -155,14 +177,10 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 			o := optionNamed(t, c.option)
 			model := c.model()
 			port := strconv.Itoa(oneLaunchFreePort(t))
-			value := func(launch bool, args ...string) string {
+			value := func(args ...string) string {
 				t.Helper()
-				args = append([]string{model.Path, "--port", port}, args...)
-				argv, _ := oneLaunchArgv(t, c.host, model, 600, launch, args)
-				if o.Kind == config.Switch {
-					return serverSwitch(t, argv, o)
-				}
-				return serverValue(t, argv, o.Flags...)
+				argv, _ := oneLaunchArgv(t, c.host, model, 600, false, append([]string{model.Path, "--port", port, "--ctx-size", "32768"}, args...))
+				return serverGets(t, argv, o)
 			}
 			typed := func(flag, value string) []string {
 				if o.Kind == config.Switch {
@@ -176,37 +194,32 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 					t.Errorf("%s: the server gets %s %q, want %q", from, c.option, got, want)
 				}
 			}
-			screen := tuiLaunchArgs(&tui.LaunchRequest{ModelPath: model.Path, CtxFlag: "fit", KVPlacement: "auto", SupportExpert: "auto"}, nil)[1:]
+			screen := tuiLaunchArgs(&tui.LaunchRequest{ModelPath: model.Path, CtxFlag: "32768", KVPlacement: "auto", SupportExpert: "auto"}, nil)[1:]
 
 			optionConfigFile(t)
-			auto := value(false)
+			auto := value()
 			if auto == c.file || c.flag == c.file {
 				t.Fatalf("the automatic value is %q: the case proves nothing", auto)
 			}
 			for _, flag := range o.Flags {
-				check(flag, value(false, typed(flag, c.file)...), c.file)
+				check(flag, value(typed(flag, c.file)...), c.file)
 			}
 			for _, flag := range o.NoValue {
-				check(flag, value(false, flag), "off")
+				check(flag, value(flag), "off")
 			}
-			over := typed(o.Flags[0], c.flag)
-			if o.Kind == config.Switch && len(o.NoValue) == 0 && c.flag == "off" || c.option == "mmap" {
-				c.flag = "" // the server gets no word for it
-			}
-			setAdvanced(t, o.Label, c.file)
-			check("terminal interface", value(false, screen...), c.file)
-			setAdvanced(t, o.Label, config.Auto)
-			check("terminal interface, back to auto", value(false, screen...), auto)
+			set := advancedScreen(t)
+			set(o.Label, c.file)
+			check("terminal interface", value(screen...), c.file)
+			set(o.Label, config.Auto)
+			check("terminal interface, back to auto", value(screen...), auto)
 
 			optionConfigFile(t, "LLM_"+o.Key+"="+c.file)
-			check("config file", value(false), c.file)
-			check("config file, launch", value(true), c.file)
-			check("flag over config file", value(false, over...), c.flag)
-			check("flag over config file, launch", value(true, over...), c.flag)
+			check("config file, automatic context", value("--ctx-size", "fit"), c.file)
+			check("flag over config file", value(o.Typed(c.flag)...), typedWord(o, c.flag))
 			if c.typedAuto == "" {
 				c.typedAuto = auto
 			}
-			check("typed auto over config file", value(false, typed(o.Flags[0], config.Auto)...), c.typedAuto)
+			check("typed auto over config file", value(o.Typed(config.Auto)...), c.typedAuto)
 
 			req, in, _ := oneLaunchInputs(t, c.host, model, 600, []string{model.Path, "--port", port, "--no-such-flag"})
 			var notes strings.Builder
@@ -221,6 +234,36 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The backend is started with every option that the config file sets, or a flag
+// over it. One start takes them all: a start that fails waits two seconds.
+func TestLaunchStartsTheServerWithEveryOption(t *testing.T) {
+	launchOrderTestEnv(t)
+	oneLaunchFakeSMI(t)
+	launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "every-option"}}, func(t *testing.T) {
+		model := smallLookupTable()
+		model.HasSSM, model.RecurrentState = 0, 0 // now it can use them all
+		var saved, typed []string
+		for _, c := range serverOptions {
+			o := optionNamed(t, c.option)
+			saved = append(saved, "LLM_"+o.Key+"="+c.file)
+			typed = append(typed, o.Typed(c.flag)...)
+		}
+		optionConfigFile(t, saved...)
+		args := []string{model.Path, "--port", strconv.Itoa(oneLaunchFreePort(t)), "--ctx-size", "32768"}
+		fromFile, _ := oneLaunchArgv(t, oneLaunchNVIDIA24, model, 600, true, args)
+		overFile, _ := oneLaunchArgv(t, oneLaunchNVIDIA24, model, 600, true, append(args, typed...))
+		for _, c := range serverOptions {
+			o := optionNamed(t, c.option)
+			if got := serverGets(t, fromFile, o); got != c.file {
+				t.Errorf("config file: the server is started with %s %q, want %q", c.option, got, c.file)
+			}
+			if got, want := serverGets(t, overFile, o), typedWord(o, c.flag); got != want {
+				t.Errorf("flag over config file: the server is started with %s %q, want %q", c.option, got, want)
+			}
+		}
+	})
 }
 
 func optionNamed(t *testing.T, name string) config.Option {
@@ -279,31 +322,29 @@ var planOptions = []struct {
 // on stands in it once, with the user's value.
 func TestOptionChangesThePlan(t *testing.T) {
 	launchOrderTestEnv(t)
+	dir, port := t.TempDir(), strconv.Itoa(oneLaunchFreePort(t))
+	if err := os.WriteFile(filepath.Join(dir, "mmproj.gguf"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plain := map[string][]string{} // the launches without the option
 	for _, c := range planOptions {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.option}}, func(t *testing.T) {
-			dir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(dir, "mmproj.gguf"), nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
 			t.Setenv("LLM_SERVER_SKIP_MMPROJ_CHECK", "1")
 			o, model, value := optionNamed(t, c.option), c.model(), strings.Replace(c.value, "DIR", dir, 1)
 			model.Path = filepath.Join(dir, "model.gguf")
-			args := append([]string{model.Path, "--port", strconv.Itoa(oneLaunchFreePort(t))}, strings.Fields(c.beside)...)
-			without, _ := oneLaunchArgv(t, c.host, model, 600, false, args)
+			args := append([]string{model.Path, "--port", port}, strings.Fields(c.beside)...)
+			launch := fmt.Sprint(c.host, model.Basename, c.beside)
+			if plain[launch] == nil {
+				plain[launch], _ = oneLaunchArgv(t, c.host, model, 600, false, args)
+			}
 			with, _ := oneLaunchArgv(t, c.host, model, 600, false, append(slices.Clone(args), o.Typed(value)...))
-			if slices.Equal(with, without) {
+			if slices.Equal(with, plain[launch]) {
 				t.Errorf("%v changes nothing: %q", o.Typed(value), with)
 			}
 			if o.Route != config.PassedOn {
 				return
 			}
-			got := ""
-			if o.Kind == config.Switch {
-				got = serverSwitch(t, with, o)
-			} else {
-				got = serverValue(t, with, o.Flags...)
-			}
-			if got != value {
+			if got := serverGets(t, with, o); got != value {
 				t.Errorf("the server gets %q, want %q: %q", got, value, with)
 			}
 		})
@@ -350,19 +391,21 @@ func TestLoweredParallelIsNamed(t *testing.T) {
 }
 
 // The same settings give one server command, typed, saved in the config file and
-// chosen in the terminal interface, in the dry run and in the launch.
+// chosen in the terminal interface, in the dry run and in the launch: three hosts
+// also start the backend, each from one of the places.
 func TestOneLaunchPlanWithSettings(t *testing.T) {
 	launchOrderTestEnv(t)
 	oneLaunchFakeSMI(t)
 	for _, c := range []struct {
-		name  string
-		model func() *placement.ModelProfile
-		host  oneLaunchHost
+		name     string
+		model    func() *placement.ModelProfile
+		host     oneLaunchHost
+		launched string
 	}{
-		{"nvidia/dense-27b", amdPlanDense27B, oneLaunchNVIDIA24},
-		{"nvidia/moe-lookup", amdPlanMoELookup, oneLaunchNVIDIA3},
-		{"reserved/dense-27b", amdPlanDense27B, oneLaunchReserved},
-		{"reserved/moe-ngram", amdPlanMoENgram, oneLaunchReservedLazy},
+		{"nvidia/dense-27b", amdPlanDense27B, oneLaunchNVIDIA24, "terminal interface"},
+		{"nvidia/moe-lookup", amdPlanMoELookup, oneLaunchNVIDIA3, ""},
+		{"reserved/dense-27b", amdPlanDense27B, oneLaunchReserved, "config file"},
+		{"reserved/moe-ngram", amdPlanMoENgram, oneLaunchReservedLazy, "terminal interface"},
 	} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.name}}, func(t *testing.T) {
 			model, port := c.model(), oneLaunchFreePort(t)
@@ -378,13 +421,17 @@ func TestOneLaunchPlanWithSettings(t *testing.T) {
 			if slices.Equal(auto, want) {
 				t.Fatalf("the settings change nothing: %q", want)
 			}
-			check := func(from string, launch bool, args []string, settings ...string) {
+			check := func(from string, args []string, settings ...string) {
 				t.Helper()
-				if got := argv(launch, args, settings...); !slices.Equal(got, want) {
-					t.Errorf("%s:\n%q\nwant\n%q", from, got, want)
+				for _, launch := range []bool{false, true} {
+					if launch && from != c.launched {
+						continue
+					}
+					if got := argv(launch, args, settings...); !slices.Equal(got, want) {
+						t.Errorf("%s, launch %v:\n%q\nwant\n%q", from, launch, got, want)
+					}
 				}
 			}
-			check("typed, launch", true, typed)
 
 			advanced := []string{"UBATCH_SIZE=256", "THREADS=5"} // the Advanced screen saves them
 			optionConfigFile(t, advanced...)
@@ -392,12 +439,11 @@ func TestOneLaunchPlanWithSettings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			check("terminal interface", true, tuiLaunchArgs(&tui.LaunchRequest{ModelPath: model.Path, Port: port, CtxFlag: "32768", KVPlacement: "auto",
+			check("terminal interface", tuiLaunchArgs(&tui.LaunchRequest{ModelPath: model.Path, Port: port, CtxFlag: "32768", KVPlacement: "auto",
 				KVQuality: "low", KVQualitySet: true, Parallel: 2, ParallelSet: true, SupportExpert: "auto"}, cfg), advanced...)
 
 			all := append(advanced, "CTX_SIZE=32768", "KV_QUALITY=low", "PARALLEL=2")
-			check("config file", false, plain, all...)
-			check("config file, launch", true, plain, all...)
+			check("config file", plain, all...)
 		})
 	}
 }
@@ -564,19 +610,23 @@ func TestFlashAttentionOffPlansAnUncompressedCache(t *testing.T) {
 		for _, c := range []struct {
 			file, typed        string
 			flash, cache, note string
+			launched           bool // also starts the backend
 		}{
-			{"", "", "on", "q8_0", ""},
-			{"", "--flash-attn off", "off", "f16", ""},
-			{"FLASH_ATTN=off", "", "off", "f16", ""},
-			{"FLASH_ATTN=off", "--kv-quality bf16", "off", "bf16", ""},
-			{"FLASH_ATTN=off", "--kv-quality mid", "on", "q8_0", "FLASH_ATTN=off gives way to --kv-quality mid"},
-			{"FLASH_ATTN=off", "--split-mode tensor", "on", "q8_0", "FLASH_ATTN=off gives way to --split-mode tensor"},
-			{"KV_QUALITY=low", "-fa off", "off", "f16", "KV_QUALITY=low gives way to -fa off"},
-			{"KV_QUALITY=low\nFLASH_ATTN=off", "", "off", "f16", "KV_QUALITY=low gives way to FLASH_ATTN=off"},
+			{"", "", "on", "q8_0", "", false},
+			{"", "--flash-attn off", "off", "f16", "", false},
+			{"FLASH_ATTN=off", "", "off", "f16", "", true},
+			{"FLASH_ATTN=off", "--kv-quality bf16", "off", "bf16", "", false},
+			{"FLASH_ATTN=off", "--kv-quality mid", "on", "q8_0", "FLASH_ATTN=off gives way to --kv-quality mid", false},
+			{"FLASH_ATTN=off", "--split-mode tensor", "on", "q8_0", "FLASH_ATTN=off gives way to --split-mode tensor", false},
+			{"KV_QUALITY=low", "-fa off", "off", "f16", "KV_QUALITY=low gives way to -fa off", true},
+			{"KV_QUALITY=low\nFLASH_ATTN=off", "", "off", "f16", "KV_QUALITY=low gives way to FLASH_ATTN=off", false},
 		} {
 			optionConfigFile(t, c.file)
 			configNotes.Clear()
 			for _, launch := range []bool{false, true} {
+				if launch && !c.launched {
+					continue
+				}
 				said := captureStderr(t, func() {
 					argv, _ := oneLaunchArgv(t, oneLaunchNVIDIA24, model, 600, launch, append(slices.Clone(args), strings.Fields(c.typed)...))
 					got := []string{serverValue(t, argv, "-fa", "--flash-attn"), serverValue(t, argv, "--cache-type-k"), serverValue(t, argv, "--cache-type-v")}
@@ -603,7 +653,7 @@ func TestSavedStepGivesWayToTypedBatch(t *testing.T) {
 	launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "typed-batch"}}, func(t *testing.T) {
 		model := amdPlanDense27B()
 		optionConfigFile(t, "LLM_UBATCH_SIZE=1024")
-		args := []string{model.Path, "--port", strconv.Itoa(oneLaunchFreePort(t)), "-b", "512"}
+		args := []string{model.Path, "--port", strconv.Itoa(oneLaunchFreePort(t)), "--ctx-size", "32768", "-b", "512"}
 		for _, launch := range []bool{false, true} {
 			configNotes.Clear()
 			said := captureStderr(t, func() {
@@ -708,9 +758,10 @@ func TestAssumeYesFromEveryPlace(t *testing.T) {
 		asks("nothing set", true)
 		asks("--yes", false, "--yes")
 		asks("-y", false, "-y")
-		setAdvanced(t, "Answer yes to questions", "on")
+		set := advancedScreen(t)
+		set("Answer yes to questions", "on")
 		asks("terminal interface", false)
-		setAdvanced(t, "Answer yes to questions", "auto")
+		set("Answer yes to questions", "auto")
 		asks("terminal interface, back to auto", true)
 		optionConfigFile(t, "LLM_ASSUME_YES=true")
 		asks("config file", false)
