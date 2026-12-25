@@ -1,6 +1,7 @@
 package placement
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -49,13 +50,14 @@ func saveServed(t *testing.T, opts Options, model *ModelProfile, s *Strategy) {
 // ones to its plan.
 func TestHostExpertsForgetABadDay(t *testing.T) {
 	caps, model, opts := hostSubsetTest(t, 8, 8, 4, 4, 16, 8)
-	opts.VerifiedConfigScopeKey = "launch-scope"
+	opts.VerifiedConfigScopeKey, opts.RAMLimitPercent = "launch-scope", 95
+	reservedMB := caps.RAM.FreeMB - detect.ApplyRAMLimitPercent(caps, 95).RAM.FreeMB
 	recordSteps(t, caps, model, opts, mustCompute(t, caps, model, opts), map[int]int{512: 400, 1024: 700, 2048: 1400})
 	good := mustCompute(t, caps, model, opts)
 	args := func(s *Strategy) string { return strings.Join(s.Args("m.gguf", 1), " ") }
 	for name, day := range map[string]detect.Capabilities{
 		"a card in use": {GPUs: slices.Clone(caps.GPUs), RAM: caps.RAM, CPU: caps.CPU},
-		"little RAM":    {GPUs: caps.GPUs, RAM: detect.RAMInfo{TotalMB: caps.RAM.TotalMB, FreeMB: good.PlannedHostFootprintMB - 1}, CPU: caps.CPU},
+		"little RAM":    {GPUs: caps.GPUs, RAM: detect.RAMInfo{TotalMB: caps.RAM.TotalMB, FreeMB: good.PlannedHostFootprintMB - 1 + reservedMB}, CPU: caps.CPU},
 	} {
 		saveServed(t, opts, model, good)
 		if name == "a card in use" {
@@ -67,9 +69,23 @@ func TestHostExpertsForgetABadDay(t *testing.T) {
 		if bad.NCPUMoE == 0 || len(bad.Devices) == len(good.Devices) && bad.UBatchSize == good.UBatchSize {
 			t.Fatalf("%s changes nothing: %s", name, args(bad))
 		}
-		saveServed(t, opts, model, bad)
-		if s := mustCompute(t, &day, model, opts); !s.VerifiedConfigReused || args(s) != args(bad) {
-			t.Errorf("%s, once more (%s)\n%s\nafter\n%s", name, s.LayoutNote, args(s), args(bad))
+		// The memory check moved that start to another split. Every further day like it
+		// starts with this one.
+		planned := bad
+		for short := 500; args(bad) == args(planned); short += 500 {
+			anew.CardSubset = &CardSubsetOptions{Refused: []CardSubsetRefusal{{Plan: planned, ShortMB: map[int]int{planned.Devices[len(planned.Devices)-1]: short}}}}
+			bad = mustCompute(t, &day, model, anew)
+		}
+		if bad.NCPUMoE == 0 {
+			t.Fatalf("%s: no plan with experts in RAM after a refusal: %s", name, args(bad))
+		}
+		for range 2 {
+			saveServed(t, opts, model, bad)
+			s := mustCompute(t, &day, model, opts)
+			if !strings.Contains(s.LayoutNote, "as at the last start") || args(s) != args(bad) {
+				t.Fatalf("%s, once more (%s)\n%s\nafter\n%s", name, s.LayoutNote, args(s), args(bad))
+			}
+			bad = s
 		}
 		if s := mustCompute(t, caps, model, opts); args(s) != args(good) {
 			t.Errorf("%s is over, but (%s)\n%s\ninstead of\n%s", name, s.LayoutNote, args(s), args(good))
@@ -117,6 +133,116 @@ func TestCardSubsetAsksBeforeExpertsGoToRAM(t *testing.T) {
 		if s := mustCompute(t, caps, model, opts); s.NCPUMoE == 0 {
 			t.Fatalf("refused and still without experts in RAM (%s)", s.LayoutNote)
 		}
+	}
+}
+
+// A refused question about a model that nearly fits is answered with one more cut
+// of the same cards, then with the smaller batch pair; only then do experts go to
+// RAM. What a plan with a larger context lacked does not count.
+func TestCardSubsetNearFitAnswersRefusals(t *testing.T) {
+	refuse := func(caps *detect.Capabilities, model *ModelProfile, opts *Options, plan *Strategy, short map[int]int) *Strategy {
+		t.Helper()
+		opts.CardSubset.Refused = append(opts.CardSubset.Refused, CardSubsetRefusal{Plan: plan, ShortMB: short})
+		return mustCompute(t, caps, model, *opts)
+	}
+	caps, model, opts := subsetTestCaps(8, 4, 16), subsetTestModel(48, 1720), subsetTestOptions(t)
+	first := mustCompute(t, caps, model, opts)
+	larger := *first
+	larger.ContextSize += 51200
+	if s := refuse(caps, model, &opts, &larger, map[int]int{0: 9000}); !slices.Equal(s.Args("m.gguf", 1), first.Args("m.gguf", 1)) {
+		t.Fatalf("after a refusal at %d tokens: %d with %d layers in RAM (%s)", larger.ContextSize, s.ContextSize, s.NCPUMoE, s.LayoutNote)
+	}
+	recordSteps(t, caps, model, opts, first, map[int]int{first.UBatchSize: 400})
+	second := refuse(caps, model, &opts, first, map[int]int{2: 600})
+	if second.NCPUMoE != 0 || second.ContextSize != first.ContextSize || second.TensorSplit[2] >= first.TensorSplit[2] {
+		t.Fatalf("card 2 is short: split %v after %v, %d layers in RAM (%s)", second.TensorSplit, first.TensorSplit, second.NCPUMoE, second.LayoutNote)
+	}
+	inRAM := refuse(caps, model, &opts, second, map[int]int{2: 600})
+	if inRAM.NCPUMoE == 0 {
+		t.Fatalf("a third cut %v (%s)", inRAM.TensorSplit, inRAM.LayoutNote)
+	}
+	// How much those plans lacked does not price the ones with experts in RAM.
+	opts.CardSubset.Refused[2].ShortMB = map[int]int{2: 20000}
+	if s := mustCompute(t, caps, model, opts); s.NCPUMoE != inRAM.NCPUMoE {
+		t.Fatalf("%d layers in RAM, not %d", s.NCPUMoE, inRAM.NCPUMoE)
+	}
+
+	caps, model, opts = subsetTestCaps(8), subsetTestModel(48, 400), subsetTestOptions(t)
+	if err := RecordRuntimeGraphGrowth(opts.CacheDir, model, 4096, 512, "q8_0", "gpu", cardLayoutScopedTag(ScopedBackendCacheTag("rocm", ""), 0),
+		caps.GPUs, 1, map[int]int{0: 5000}); err != nil {
+		t.Fatal(err)
+	}
+	s := mustCompute(t, caps, model, opts)
+	for _, step := range []int{1024, 512} {
+		if s.UBatchSize != step || s.NCPUMoE != 0 {
+			t.Fatalf("step %d with %d layers in RAM instead of %d with none (%s)", s.UBatchSize, s.NCPUMoE, step, s.LayoutNote)
+		}
+		s = refuse(caps, model, &opts, s, map[int]int{0: 2000})
+	}
+	if s.NCPUMoE == 0 {
+		t.Fatalf("asked a third time (%s)", s.LayoutNote)
+	}
+}
+
+// When nothing holds the minimum for every typed slot, the slots stay and share
+// one: every expert stays on the cards, and the line says what a slot gets.
+func TestCardSubsetSlotsShareTheMinimum(t *testing.T) {
+	caps, model, opts := subsetTestCaps(8, 8, 16), subsetTestModel(48, 480), subsetTestOptions(t)
+	model.MeasuredKVBytesPerTok = map[string]float64{"f16": 520 * 1024, "q8_0": 260 * 1024}
+	opts.Parallel, opts.VerifiedConfigScopeKey = 2, "launch-scope"
+	shared := func(s *Strategy) bool {
+		return len(s.Devices) == 3 && s.NCPUMoE == 0 && s.Parallel == 2 && s.ContextSize >= cardSubsetContextFloor &&
+			strings.Contains(s.LayoutNote, fmt.Sprintf("each of the 2 slots gets %d tokens, below the minimum of 204800", s.ContextSize/2))
+	}
+	first := mustCompute(t, caps, model, opts)
+	if !shared(first) {
+		t.Fatalf("%v with %d layers in RAM, %d tokens for %d slots (%s)", first.Devices, first.NCPUMoE, first.ContextSize, first.Parallel, first.LayoutNote)
+	}
+	// Buffers of plans with experts in RAM, which are tried before, do not price it.
+	for _, ctx := range []int{32768, 65536, 131072} {
+		if err := RecordMeasuredComputeBuffers(opts.CacheDir, model, ctx, 512, "q8_0", "gpu", cardLayoutScopedTag(ScopedBackendCacheTag("rocm", ""), 1),
+			caps.GPUs, 2, map[int]int{0: 9000, 1: 9000, 2: 9000}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if s := mustCompute(t, caps, model, opts); !shared(s) || !slices.Equal(s.Args("m.gguf", 1), first.Args("m.gguf", 1)) {
+			t.Fatalf("the next start: %v (%s)", s.Args("m.gguf", 1), s.LayoutNote)
+		}
+		saveServed(t, opts, model, first)
+	}
+	// Refused with the whole minimum, that plan is the next one; refused itself, it
+	// gives up context.
+	whole := *first
+	whole.ContextSize, whole.NCPUMoE = 2*cardSubsetContextFloor, 3
+	opts.CardSubset.Refused = []CardSubsetRefusal{{Plan: &whole, ShortMB: map[int]int{0: 60000}}}
+	if s := mustCompute(t, caps, model, opts); !slices.Equal(s.Args("m.gguf", 1), first.Args("m.gguf", 1)) {
+		t.Fatalf("after a refused %d tokens: %v (%s)", whole.ContextSize, s.Args("m.gguf", 1), s.LayoutNote)
+	}
+	opts.CardSubset.Refused = append(opts.CardSubset.Refused, CardSubsetRefusal{Plan: first, ShortMB: map[int]int{2: 1000}})
+	if s := mustCompute(t, caps, model, opts); !shared(s) || s.ContextSize >= first.ContextSize {
+		t.Fatalf("refused at %d tokens: %d on %v (%s)", first.ContextSize, s.ContextSize, s.Devices, s.LayoutNote)
+	}
+
+	// When every plan is refused, none comes back: first those with the whole
+	// minimum, then the shared one, then the general planner.
+	caps, model, opts = subsetTestCaps(8, 8, 16), subsetTestModel(48, 1200), subsetTestOptions(t)
+	opts.Parallel = 2
+	seen, last := map[string]bool{}, math.MaxInt
+	for {
+		s := mustCompute(t, caps, model, opts)
+		argv := strings.Join(s.Args("m.gguf", 1), " ")
+		if len(s.Devices) == 0 {
+			break
+		}
+		if seen[argv] || len(seen) > 40 || s.ContextSize >= 2*cardSubsetContextFloor && last < 2*cardSubsetContextFloor {
+			t.Fatalf("plan %d with %d tokens after %d comes back: %s", len(seen), s.ContextSize, last, argv)
+		}
+		seen[argv], last = true, s.ContextSize
+		opts.CardSubset.Refused = append(opts.CardSubset.Refused, CardSubsetRefusal{Plan: s, ShortMB: map[int]int{s.Devices[0]: 2000}})
+	}
+	if last >= 2*cardSubsetContextFloor || last < cardSubsetContextFloor {
+		t.Fatalf("the last of %d plans on the cards has %d tokens", len(seen), last)
 	}
 }
 
@@ -175,7 +301,7 @@ func TestHostExpertsUseEveryCardAndFewLayers(t *testing.T) {
 		if n > 2 {
 			want = slices.Concat([]int{2, 0, 1}, want[3:])
 		}
-		if !slices.Equal(s.Devices, want) || s.NCPUMoE < 1 || s.NCPUMoE >= last || s.ContextSize != cardSubsetContextFloor || s.KVPlacement != "gpu" {
+		if !slices.Equal(s.Devices, want) || s.NCPUMoE < 1 || s.NCPUMoE >= last || s.ContextSize != cardSubsetContextFloor || !s.ContextAuto || s.KVPlacement != "gpu" {
 			t.Fatalf("%d cards: devices %v, %d layers in RAM after %d, %d tokens (%s)", n, s.Devices, s.NCPUMoE, last, s.ContextSize, s.LayoutNote)
 		}
 		last = s.NCPUMoE
@@ -230,6 +356,15 @@ func TestHostExpertsWeighTheSteps(t *testing.T) {
 				t.Fatalf("steps %v count as unmeasured", left)
 			}
 		})
+	}
+}
+
+// A card with little memory goes on below the ordinary steps.
+func TestHostExpertsTakeASmallStep(t *testing.T) {
+	caps, model, opts := hostSubsetTest(t, 8)
+	caps.GPUs[0].VRAMUsedMB = caps.GPUs[0].VRAMTotalMB - 13000
+	if s := mustCompute(t, caps, model, opts); s.UBatchSize != 256 || len(s.Devices) != 1 || s.ContextSize != cardSubsetContextFloor {
+		t.Fatalf("step %d on %v with %d tokens (%s)", s.UBatchSize, s.Devices, s.ContextSize, s.LayoutNote)
 	}
 }
 
@@ -315,6 +450,7 @@ func TestHostExpertsKeepTypedValues(t *testing.T) {
 func TestHostExpertsAnswerAShortage(t *testing.T) {
 	caps, model, opts := hostSubsetTest(t, 8, 8, 4, 4, 16, 8)
 	opts.UBatchSize, opts.UBatchSizeExplicit = 1024, true
+	recordSteps(t, caps, model, opts, mustCompute(t, caps, model, opts), map[int]int{1024: 700})
 	first := mustCompute(t, caps, model, opts)
 	short := 1
 	for _, dev := range first.Devices {
@@ -322,7 +458,7 @@ func TestHostExpertsAnswerAShortage(t *testing.T) {
 	}
 	opts.CardSubset.Refused = []CardSubsetRefusal{{Plan: first, ShortMB: map[int]int{2: short}}}
 	next := mustCompute(t, caps, model, opts)
-	if next.NCPUMoE <= first.NCPUMoE || next.ContextSize != first.ContextSize {
+	if more := next.NCPUMoE - first.NCPUMoE; more < 1 || more > 2 || next.ContextSize != first.ContextSize {
 		t.Fatalf("%d layers in RAM with %d tokens after %d with %d", next.NCPUMoE, next.ContextSize, first.NCPUMoE, first.ContextSize)
 	}
 
@@ -346,7 +482,7 @@ func TestHostExpertsAnswerAShortage(t *testing.T) {
 	}
 }
 
-// Buffers measured with experts in RAM price no plan without them.
+// What was measured with experts in RAM prices no plan without them.
 func TestHostExpertsEvidenceHasItsOwnScope(t *testing.T) {
 	caps, _, opts := hostSubsetTest(t, 8, 8, 4, 4, 16)
 	model := subsetTestModel(48, 1200) // fits
@@ -354,6 +490,16 @@ func TestHostExpertsEvidenceHasItsOwnScope(t *testing.T) {
 	host := *s
 	host.NCPUMoE = 3
 	recordSteps(t, caps, model, opts, &host, map[int]int{s.UBatchSize: 12000})
+	tag := cardLayoutScopedTag(ScopedBackendCacheTag("rocm", ""), host.NCPUMoE)
+	if err := RecordRuntimeGraphGrowth(opts.CacheDir, model, 4096, s.UBatchSize, s.KVQuality, s.KVPlacement, tag, caps.GPUs, s.Parallel, map[int]int{0: 9000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, o := strategyAccounting(model, &host, opts); backendCacheTag(o) != tag {
+		t.Fatalf("a plan with experts in RAM reads the evidence of %q, not %q", backendCacheTag(o), tag)
+	}
+	if sameCardLayout(&host, s) || LayoutResultFor(model, &host, "engine-a", caps.GPUs) != nil {
+		t.Fatal("experts in RAM count as the same layout, or as a layout result")
+	}
 	same := mustCompute(t, caps, model, opts)
 	if s.NCPUMoE != 0 || !slices.Equal(same.Args("m.gguf", 8081), s.Args("m.gguf", 8081)) {
 		t.Fatalf("changed\n%v\nto\n%v", s.Args("m.gguf", 8081), same.Args("m.gguf", 8081))
