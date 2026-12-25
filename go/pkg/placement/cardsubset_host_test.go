@@ -103,6 +103,27 @@ func TestHostExpertsWeighTheSteps(t *testing.T) {
 	}
 }
 
+// Of two plans at most one is better: a larger step may need up to one and a half
+// times the expert memory in RAM, with the same step less is better.
+func TestBetterHostExpertPlan(t *testing.T) {
+	plan := func(step, ramMB int) *Strategy { return &Strategy{UBatchSize: step, ReclaimableHostWeightsMB: ramMB} }
+	for _, c := range []struct {
+		a, b   *Strategy
+		better bool
+	}{
+		{plan(2048, 15000), plan(1024, 10000), true},
+		{plan(2048, 15001), plan(1024, 10000), false},
+		{plan(1024, 10000), plan(2048, 15001), true},
+		{plan(1024, 10000), plan(2048, 15000), false},
+		{plan(1024, 10000), plan(1024, 14000), true},
+		{plan(1024, 10000), plan(1024, 10000), false},
+	} {
+		if got := BetterHostExpertPlan(c.a, c.b); got != c.better || got && BetterHostExpertPlan(c.b, c.a) {
+			t.Errorf("step %d with %d MiB against step %d with %d MiB: %v", c.a.UBatchSize, c.a.ReclaimableHostWeightsMB, c.b.UBatchSize, c.b.ReclaimableHostWeightsMB, got)
+		}
+	}
+}
+
 // An estimated buffer does not know the layer of experts that the first card
 // copies in: it is added to that card's price, once, and not to a measured one.
 func TestHostExpertsLeaveRoomForTheCopy(t *testing.T) {

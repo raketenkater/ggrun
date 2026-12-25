@@ -111,6 +111,7 @@ func cmdMemoryProbe(args []string) {
 	// configuration the launch path plans successfully.
 	recovery := newLaunchMemoryRecovery()
 	progress := newProbeSearchProgress(strategy)
+	var passedHost passedHostPlans
 
 	maxAttempts := memoryProbeMaxAttempts
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -161,6 +162,12 @@ func cmdMemoryProbe(args []string) {
 				req, cfg, model, be, caps, runtimeCaps, visibleToPhysical,
 				strategy, serverArgs, oomPenalty, outcome, recovery,
 			)
+			if replanErr != nil || !usesCardSubset(next) {
+				if passed, _ := passedHost.back(serverArgs, recovery); passed != nil {
+					strategy = passed
+					continue
+				}
+			}
 			if replanErr != nil {
 				fmt.Fprintf(os.Stderr, "Error: measured placement does not fit and recovery failed closed: %v\n", replanErr)
 				os.Exit(1)
@@ -187,6 +194,12 @@ func cmdMemoryProbe(args []string) {
 			recovery.acceptContext(strategy)
 		}
 		opts := memoryProbeRecomputeOptions(req, model, be, cfg.CacheDir, recovery)
+		if attempt < maxAttempts {
+			if next, _ := passedHost.next(req, cfg, model, be, caps, opts, strategy, serverArgs, recovery, true); next != nil {
+				strategy = next
+				continue
+			}
+		}
 		next, replanErr := placement.Compute(caps, model, opts)
 		if replanErr != nil {
 			fmt.Fprintf(os.Stderr, "Error: measured placement recompute failed: %v\n", replanErr)
@@ -194,8 +207,7 @@ func cmdMemoryProbe(args []string) {
 		}
 		claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
 		nextArgs := buildLaunchServerArgs(req, cfg, be, caps, model, next)
-		if formatCommand(nextArgs) != formatCommand(serverArgs) &&
-			(!usesCardSubset(strategy) || betterHostExpertPlan(next, strategy) && !recovery.isRejected(nextArgs)) {
+		if formatCommand(nextArgs) != formatCommand(serverArgs) && !usesCardSubset(strategy) {
 			strategy = next
 			continue
 		}

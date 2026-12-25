@@ -36,6 +36,18 @@ func largerHostStepWins(larger, smaller *Strategy) bool {
 	return float64(larger.ReclaimableHostWeightsMB) <= hostStepRAMFactor*float64(smaller.ReclaimableHostWeightsMB)
 }
 
+// BetterHostExpertPlan reports whether a beats b by the rule that chooses the
+// step; with the same step, by less expert memory in RAM.
+func BetterHostExpertPlan(a, b *Strategy) bool {
+	switch {
+	case a.UBatchSize > b.UBatchSize:
+		return largerHostStepWins(a, b)
+	case a.UBatchSize < b.UBatchSize:
+		return !largerHostStepWins(b, a)
+	}
+	return a.ReclaimableHostWeightsMB < b.ReclaimableHostWeightsMB
+}
+
 // hostExpertRefusals is how many refused plans with experts in RAM a launch
 // answers with another one before the general planner takes over.
 const hostExpertRefusals = 4

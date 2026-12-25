@@ -117,32 +117,65 @@ func anotherCardSet(next, last *placement.Strategy) bool {
 	return len(next.Devices) != len(last.Devices) || usesCardSubset(next) && hostExpertCardPlan(next) != hostExpertCardPlan(last)
 }
 
-// betterHostExpertPlan reports whether next, planned from the buffers the memory
-// check of current just measured, is worth a check of its own: the cold estimate
-// behind a first plan with experts in RAM is several times too high. A plan with
-// the same batch size and no fewer experts on the cards only trades a proven
-// fit for an unproven one.
-func betterHostExpertPlan(next, current *placement.Strategy) bool {
-	return hostExpertCardPlan(current) && !current.VerifiedConfigReused && usesCardSubset(next) &&
-		(next.UBatchSize != current.UBatchSize || next.NCPUMoE < current.NCPUMoE)
+// passedHostPlans are the plans with experts in RAM that passed their memory
+// check in this launch. The search for a better one can end with a refusal; the
+// launch then goes back to the best of them and searches no more.
+type passedHostPlans struct {
+	plans []passedHostPlan
+	ended bool // the search
 }
 
-// replanMeasuredHostExperts is that next plan with its argv, or nil to keep
-// current, which passed its check.
-func replanMeasuredHostExperts(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities,
-	opts placement.Options, current *placement.Strategy, recovery *launchMemoryRecovery,
+type passedHostPlan struct {
+	strategy *placement.Strategy
+	args     []string
+}
+
+// next answers a plan with experts in RAM that passed its check with the one to
+// check next, nil to keep it. With search that is a better one planned from the
+// buffers the checks just measured: the cold estimate behind a first plan is
+// several times too high.
+func (p *passedHostPlans) next(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities,
+	opts placement.Options, strategy *placement.Strategy, args []string, recovery *launchMemoryRecovery, search bool,
 ) (*placement.Strategy, []string) {
-	opts.SkipPlacementCache = true
-	next, err := placement.Compute(caps, model, opts)
-	if err != nil {
+	if !hostExpertCardPlan(strategy) || strategy.VerifiedConfigReused {
 		return nil, nil
 	}
-	claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
-	args := buildLaunchServerArgs(req, cfg, be, caps, model, next)
-	if !betterHostExpertPlan(next, current) || recovery.isRejected(args) {
+	p.plans = append(p.plans, passedHostPlan{strategy, append([]string(nil), args...)})
+	if best := p.best(recovery); search && !p.ended && best != nil {
+		opts.SkipPlacementCache = true
+		if next, err := placement.Compute(caps, model, opts); err == nil && usesCardSubset(next) {
+			claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
+			nextArgs := buildLaunchServerArgs(req, cfg, be, caps, model, next)
+			if placement.BetterHostExpertPlan(next, best.strategy) && !recovery.isRejected(nextArgs) {
+				return next, nextArgs
+			}
+		}
+	}
+	return p.back(args, recovery)
+}
+
+// best is the best plan that passed and was not rejected since, nil for none.
+func (p *passedHostPlans) best(recovery *launchMemoryRecovery) *passedHostPlan {
+	var best *passedHostPlan
+	for i := range p.plans {
+		plan := &p.plans[i]
+		if !recovery.isRejected(plan.args) && (best == nil || placement.BetterHostExpertPlan(plan.strategy, best.strategy)) {
+			best = plan
+		}
+	}
+	return best
+}
+
+// back ends the search and returns the best plan that passed, nil when that is
+// the current one or there is none.
+func (p *passedHostPlans) back(current []string, recovery *launchMemoryRecovery) (*placement.Strategy, []string) {
+	best := p.best(recovery)
+	if best == nil || formatCommand(best.args) == formatCommand(current) {
 		return nil, nil
 	}
-	return next, args
+	p.ended = true
+	fmt.Fprintln(os.Stderr, "[launch] going back to the best placement that passed its memory check")
+	return best.strategy, best.args
 }
 
 // cardSubsetAdvice is the last line of a launch that ran out of memory on a
