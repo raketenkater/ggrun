@@ -195,7 +195,7 @@ func TestTypedFlagWinsOverContradictingSavedValue(t *testing.T) {
 // that are not refused here are read by others, who name or refuse them.
 func TestTypedOptionsThatExcludeEachOther(t *testing.T) {
 	refused := map[string]string{
-		"planner-layout planner":            "--planner-layout layer:3 and --planner general exclude each other",
+		"planner-layout planner":            "--planner-layout layer:3 and --planner General exclude each other",
 		"search-backend search-searxng-url": "--search-backend ddg and --search-searxng-url http://s exclude each other",
 	}
 	for _, pair := range clashes {
@@ -213,6 +213,29 @@ func TestTypedOptionsThatExcludeEachOther(t *testing.T) {
 				t.Errorf("%s: %v, want %s", typed, err, want)
 			}
 		}
+	}
+}
+
+// The automatic search asks the typed address first.
+func TestTypedOptionsThatCanBothHold(t *testing.T) {
+	for _, typed := range []string{"--search-backend auto --search-searxng-url http://s", "--search-searxng-url http://s --search-backend=SearXNG"} {
+		optionFile(t)
+		cfg := mustLoad(t)
+		if _, _, err := cfg.MergeArgs(strings.Fields(typed)); err != nil || cfg.SearchSearXNGURL != "http://s" {
+			t.Errorf("%s: %v, address %q", typed, err, cfg.SearchSearXNGURL)
+		}
+	}
+}
+
+// Of several saved values only the one goes that cannot hold beside the typed one.
+func TestOnlyTheContradictingSavedValueGivesWay(t *testing.T) {
+	optionFile(t, "KV_QUALITY=mid", "FLASH_ATTN=off")
+	cfg := mustLoad(t)
+	if _, _, err := cfg.MergeArgs([]string{"--split-mode", "tensor"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(cfg.Notes(), "\n"), "FLASH_ATTN=off gives way to --split-mode tensor"; got != want {
+		t.Errorf("notes %q, want %q", got, want)
 	}
 }
 

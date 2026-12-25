@@ -492,11 +492,12 @@ var clashes = []struct {
 		return err == nil && b < u
 	}},
 	{first: "kv-placement", second: "kv-offload", when: func(place, offload string) bool { return (place == "gpu") != (offload == "on") }},
-	// The server refuses both pairs.
+	// The server refuses both pairs. A saved "off" that has given way to the split
+	// leaves the cache type alone.
+	{first: "flash-attn", second: "split-mode", when: func(flash, split string) bool { return SaysOff(flash) && split == "tensor" }},
 	{first: "kv-quality", second: "flash-attn", when: func(quality, flash string) bool {
 		return SaysOff(flash) && !slices.Contains([]string{Auto, "high", "f16", "fp16", "bf16", "f32", "fp32"}, strings.ToLower(quality))
 	}},
-	{first: "flash-attn", second: "split-mode", when: func(flash, split string) bool { return SaysOff(flash) && split == "tensor" }},
 	{first: "parallel", second: "claude-profile", when: func(_, profile string) bool { return profile == "agent-interactive" }, firstOnly: true},
 	{first: "backend", second: "server-bin", when: always, typedOnly: true, firstOnly: true},
 	// One native value stands for mapping and locking together.
@@ -513,8 +514,11 @@ var clashes = []struct {
 	{first: "planner-layout", second: "planner", when: func(_, planner string) bool { return planner == "general" }, refused: true}, // it has no layouts
 	// Of two saved ones the lower stop holds; a typed one is meant alone. 0 is no stop.
 	{first: "amd-junction-margin", second: "amd-junction-stop", when: func(_, stop string) bool { return stop != "0" }, typedOnly: true},
-	{first: "search-backend", second: "search-searxng-url", when: func(backend, _ string) bool { return backend != "searxng" }, typedOnly: true, firstOnly: true, refused: true},
+	{first: "search-backend", second: "search-searxng-url", when: func(backend, _ string) bool { return backend != "searxng" && backend != Auto }, typedOnly: true, firstOnly: true, refused: true},
 }
+
+// claudeKeys decide nothing in a launch without Claude Code mode.
+var claudeKeys = []string{"CLAUDE_REVIEWER", "CLAUDE_PROFILE", "CLAUDE_MAX_ACTIVE", "CLAUDE_PENALTIES", "SEARCH_BACKEND", "SEARCH_SEARXNG_URL"}
 
 func always(_, _ string) bool { return true }
 
@@ -649,6 +653,9 @@ func (c *Config) MergeArgs(argv []string) (args, passedOn []string, err error) {
 				last, value = i+1, argv[i+1]
 			}
 			text += " " + value
+			if v, err := o.Normalize(value); o.Kind == Choice && value != "" && err == nil {
+				value = cmp.Or(v, Auto) // the reader takes any case
+			}
 		}
 		toAuto := strings.EqualFold(value, Auto) && !o.knowsAuto()
 		given[o.Name] = setting{option: o, value: value, text: text, place: onCommandLine}
@@ -679,7 +686,7 @@ func (c *Config) MergeArgs(argv []string) (args, passedOn []string, err error) {
 		i = last
 	}
 	if !claude { // the parser takes their flags only there
-		for _, key := range []string{"CLAUDE_REVIEWER", "CLAUDE_PROFILE", "CLAUDE_MAX_ACTIVE"} {
+		for _, key := range claudeKeys {
 			delete(c.options, key)
 		}
 	}
@@ -689,7 +696,7 @@ func (c *Config) MergeArgs(argv []string) (args, passedOn []string, err error) {
 	c.inUse = slices.DeleteFunc(c.SavedKeys(), func(key string) bool {
 		o, _ := optionByKey(key)
 		_, isTyped := given[o.Name]
-		return isTyped
+		return isTyped || !claude && slices.Contains(claudeKeys, key)
 	})
 	var saved []string
 	for _, o := range Options {

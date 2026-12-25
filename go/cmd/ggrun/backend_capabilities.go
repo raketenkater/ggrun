@@ -291,7 +291,8 @@ func validateAndRepairBackendArgs(req *launchRequest, cfg *config.Config, model 
 	// validation after the last removal. This remains finite while supporting a
 	// backend dialect that rejects every optional optimization ggrun can emit,
 	// and every option of the config file.
-	for attempt := 0; attempt <= len(repairableGeneratedBackendFlags)+len(req.savedFlags); attempt++ {
+	removable := len(repairableGeneratedBackendFlags) + len(req.savedFlags)
+	for attempt := 0; attempt <= removable; attempt++ {
 		err := validateBackendLaunchArgs(be, args)
 		if err == nil {
 			return strategy, args, nil
@@ -340,5 +341,5 @@ func validateAndRepairBackendArgs(req *launchRequest, cfg *config.Config, model 
 		fmt.Fprintf(os.Stderr, "[launch] backend parser rejected generated %s; removed it before model load and remembered this exact capability scope\n", rejected.Flag)
 		args = nextArgs
 	}
-	return strategy, args, fmt.Errorf("backend argument repair exceeded %d unique generated flags", len(repairableGeneratedBackendFlags))
+	return strategy, args, fmt.Errorf("backend argument repair exceeded %d removable flags", removable)
 }

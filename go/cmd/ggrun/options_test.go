@@ -673,13 +673,14 @@ func TestNoPromptCacheIsAChoice(t *testing.T) {
 // A launch names the settings that decide something in it, and no typed ones.
 func TestLaunchNamesTheSavedSettings(t *testing.T) {
 	isolateConfig(t)
-	optionConfigFile(t, "UBATCH_SIZE=1024", "LAZY_MODE=off", "THREADS=auto", "PORT=8081", "MODEL_DIR=/models")
+	optionConfigFile(t, "UBATCH_SIZE=1024", "LAZY_MODE=off", "THREADS=auto", "PORT=8081", "MODEL_DIR=/models", "CLAUDE_PENALTIES=late", "SEARCH_BACKEND=ddg")
 	t.Setenv("GGRUN_CACHE_REUSE", "64")
 	for typed, want := range map[string]string{
 		"":                              "[config] set by you: UBATCH_SIZE, LAZY_MODE, CACHE_REUSE (ggrun config shows the values)\n",
 		"--ubatch-size 512":             "[config] set by you: LAZY_MODE, CACHE_REUSE (ggrun config shows the values)\n",
 		"-b 512 --lazy-mode auto":       "[config] UBATCH_SIZE=1024 gives way to -b 512\n[config] set by you: CACHE_REUSE (ggrun config shows the values)\n",
 		"-ub 1 -lzm on --cache-reuse 1": "",
+		"-ub 1 -lzm on --claude-code":   "[config] set by you: CACHE_REUSE, CLAUDE_PENALTIES, SEARCH_BACKEND (ggrun config shows the values)\n",
 	} {
 		configNotes.Clear()
 		said := captureStderrForPureEnv(t)
