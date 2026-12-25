@@ -193,12 +193,14 @@ numbers are `nvidia-smi`'s, and could name an AMD card then.
 
 **Which of the cards a model uses.** An MoE model that fits in the memory of the selected
 AMD cards goes on the fewest of them that hold it with 204,800 tokens of context (or the
-model's own limit, if that is lower) for each slot of a typed `--parallel`, the cards
-with the fastest links first, and gets the largest context those cards hold. The others
-stay free. With `--ctx-size` the cards are chosen for that context instead. A layout
-measured earlier and saved with `ggrun layout-result add` goes before this rule: the
-fastest that fits, or one on fewer cards that is at most 3% slower. One line of the
-launch and of `ggrun dry-run` names the cards and the reason.
+model's own limit, if that is lower) for each slot of a typed `--parallel`, the cards with
+the fastest links first, and gets the largest context those cards hold. The others stay
+free. With `--ctx-size` the cards are chosen for that context instead. A layout measured
+earlier and saved with `ggrun layout-result add` goes before this rule: the fastest that
+fits, or one on fewer cards that is at most 3% slower. It counts only with the `-b`, `-ub`
+and cache type it was measured with; if this launch has others, it is left out. One line of
+the launch and of `ggrun dry-run` names the cards and the reason, also for a result left
+out.
 
 An MoE model that does not fit there with this context goes on all selected cards, the
 one with the fastest link first. Every layer and its context stay on the cards; only the

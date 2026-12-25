@@ -387,7 +387,8 @@ func (p *subsetPlanner) choose() (s *Strategy, why string, err error) {
 		p.minCard = max(p.minCard, tried+1)
 		why = "after a memory refusal: "
 	}
-	if s, saved := p.savedResult(); s != nil {
+	s, saved := p.savedResult()
+	if s != nil {
 		return s, why + saved, nil
 	}
 	s, err = p.try(p.floor, p.slots(), subsetRequest{}, nil)
@@ -401,7 +402,7 @@ func (p *subsetPlanner) choose() (s *Strategy, why string, err error) {
 	if raised := p.raise(subsetRequest{devices: s.Devices}, nil, math.MaxInt); raised != nil {
 		s = raised
 	}
-	return p.final(s, nil), why, nil
+	return p.final(s, nil), why + saved, nil
 }
 
 // nearFit is a plan at the floor that only the estimated compute buffer speaks
@@ -610,6 +611,7 @@ func (p *subsetPlanner) savedResult() (*Strategy, string) {
 	slices.SortStableFunc(usable, func(a, b *LayoutResult) int { return cmp.Compare(a.turnSeconds(), b.turnSeconds()) })
 	var best *Strategy
 	var fastest, chosen *LayoutResult
+	var other *LayoutResult // measured with other values than this launch has
 	for _, r := range usable {
 		if fastest != nil && r.turnSeconds() > fastest.turnSeconds()*(1+layoutTieMargin) {
 			break
@@ -624,18 +626,27 @@ func (p *subsetPlanner) savedResult() (*Strategy, string) {
 		}
 		batch := &Strategy{BatchSize: r.BatchSize, UBatchSize: r.UBatchSize}
 		if (p.opts.BatchSizeExplicit && p.opts.BatchSize != r.BatchSize) || (p.opts.UBatchSizeExplicit && p.opts.UBatchSize != r.UBatchSize) {
+			other = cmp.Or(other, r)
 			continue
 		}
 		s := p.raise(subsetRequest{devices: devices, bounds: bounds}, batch, math.MaxInt)
 		// The measured speed belongs to its KV type and batch pair; a launch
 		// policy that sets others runs something else.
-		if s == nil || !strings.EqualFold(s.KVType, r.KVType) || s.BatchSize != r.BatchSize || s.UBatchSize != r.UBatchSize {
+		if s == nil {
+			continue
+		}
+		if !strings.EqualFold(s.KVType, r.KVType) || s.BatchSize != r.BatchSize || s.UBatchSize != r.UBatchSize {
+			other = cmp.Or(other, r)
 			continue
 		}
 		if fastest == nil {
 			fastest = r
 		}
 		best, chosen = s, r
+	}
+	if best == nil && other != nil {
+		return nil, fmt.Sprintf("; the saved result of %s does not count, it was measured with -b %d -ub %d and cache type %s",
+			other.day(), other.BatchSize, other.UBatchSize, other.KVType)
 	}
 	if best == nil {
 		return nil, ""

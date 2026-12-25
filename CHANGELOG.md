@@ -39,6 +39,7 @@
 - `ggrun config set KEY VALUE` saves one setting, as a row of the TUI does; `auto` takes it out of the config file.
 - `auto` as the value of a flag or config key gives that value back to ggrun, also in the rows of the TUI's Settings, where Context now takes a number.
 - `--ctx-min` and `CTX_MIN` set the least tokens an automatic context gives each agent, instead of 204,800.
+- The launch says when a saved layout result does not count, because it was measured with other batch sizes or another cache type.
 - `--cache-ram 0` and `CACHE_RAM=0` run without a prompt cache in RAM.
 - One line says why a chosen `--spec` mode is left out: no GPU, a MoE model without `--force-spec-moe`, or a backend without n-gram drafting.
 - A `--calibrate-time` longer than the last one repeats a speed search that ran out of time.
