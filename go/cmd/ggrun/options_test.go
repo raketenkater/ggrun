@@ -694,6 +694,25 @@ func TestLaunchNamesTheSavedSettings(t *testing.T) {
 }
 
 // The help names every option once, with all its flags and what auto does.
+// The command line saves a setting too. It never prints a value, and its help
+// names every key that does something.
+func TestConfigSetSavesOneSetting(t *testing.T) {
+	optionConfigFile(t, "# my notes")
+	done := captureStdout(t)
+	cmdConfig([]string{"set", "HOST", "10.1.2.3"})
+	out := done()
+	data, err := os.ReadFile(config.Path())
+	if out != "Saved.\n" || err != nil || string(data) != "# my notes\nLLM_HOST=\"10.1.2.3\"\n" {
+		t.Errorf("printed %q, the file is now (%v)\n%s", out, err, data)
+	}
+	help := optionsHelp(true)
+	for _, o := range config.Options {
+		if useless := strings.HasPrefix(o.Help, "has no effect"); o.Key != "" && strings.Contains(help, "\n  "+o.Key+" ") == useless {
+			t.Errorf("the help of config set is wrong about %s", o.Key)
+		}
+	}
+}
+
 func TestHelpListsEveryOption(t *testing.T) {
 	help := usageText()
 	lines := strings.Split(help, "\n")

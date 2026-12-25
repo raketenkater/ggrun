@@ -25,9 +25,12 @@ config file over the automatic value, and `auto` gives a value back to ggrun
 ```bash
 ggrun model.gguf --ubatch-size 1024     # for this launch
 ggrun model.gguf --ubatch-size auto     # for this launch, whatever the config file says
-ggrun config edit                       # for every launch: LLM_UBATCH_SIZE=1024
+ggrun config set UBATCH_SIZE 1024       # for every launch; auto takes it back
 ggrun                                   # the same file from the TUI: s (Settings), then a (Advanced)
 ```
+
+`ggrun config set` alone lists the keys. It and the TUI change only the line of that key in the
+config file; `ggrun config edit` opens the file.
 
 A switch such as `--vision` takes no second word: `--vision=off` or `--vision=auto` sets it to
 that value. A set option gives a launch its own saved plan and measurements, so the first start

@@ -130,7 +130,8 @@ var Options = []Option{
 	{Name: "swa-full", Group: "Context and cache", Label: "Full SWA cache", Kind: Switch, Automatic: "off",
 		Help: "keep the whole sliding-window cache for more prompt-cache hits", Flags: []string{"--swa-full"}, NoValue: []string{"--no-swa-full"}, Key: "SWA_FULL", Screen: SettingsScreen},
 	{Name: "parallel", Group: "Context and cache", Label: "Parallel", Kind: Number, Min: 1, Automatic: "1, more for Claude Code",
-		Help: "requests served at the same time", Flags: []string{"--parallel", "-np"}, Key: "PARALLEL", Screen: SettingsScreen},
+		Help: "requests served at the same time", Flags: []string{"--parallel", "-np"}, Key: "PARALLEL", Screen: SettingsScreen,
+		More: "A saved 1 leaves Claude Code mode free to use more, --parallel 1 does not."},
 	{Name: "flash-attn", Group: "Context and cache", Label: "Flash attention", Kind: Choice, Values: []string{Auto, "on", "off"}, Automatic: "on, unless the cache is in RAM",
 		Help: "faster attention with less memory; off needs an uncompressed cache", Flags: []string{"--flash-attn", "-fa"}, Key: "FLASH_ATTN", Screen: AdvancedScreen, Route: PassedOn},
 	{Name: "context-shift", Group: "Context and cache", Label: "Context shift", Kind: Switch, Automatic: "off where the backend allows it",
@@ -149,7 +150,8 @@ var Options = []Option{
 
 	{Name: "spec", Group: "Draft and vision", Label: "Speculative", Kind: Choice, Automatic: "off",
 		Values: []string{"off", Auto, "draft", "eagle3", "dflash", "ngram", "ngram-mod", "ngram-k4v", "mtp"},
-		Help:   "guess several tokens ahead and check them in one step", Flags: []string{"--spec"}, Key: "SPEC", Screen: SettingsScreen},
+		Help:   "guess several tokens ahead and check them in one step", Flags: []string{"--spec"}, Key: "SPEC", Screen: SettingsScreen,
+		More: "Here auto is a value of its own: ggrun picks the method."},
 	{Name: "model-draft", Group: "Draft and vision", Label: "Draft model file", Kind: Text, Automatic: "found beside the model or downloaded",
 		Help: "GGUF file of the draft model", Flags: []string{"--model-draft", "-md", "--spec-draft-model"}, NoKey: fitsOneModel, Screen: OneLaunchScreen, Route: PassedOn, Unplanned: true},
 	{Name: "spec-draft-n-max", Group: "Draft and vision", Label: "Draft length", Kind: Number, Automatic: "by draft model",
@@ -318,15 +320,26 @@ func findOption(match func(Option) bool) (Option, bool) {
 func optionKeys(prefix string) []string {
 	var keys []string
 	for _, o := range Options {
-		switch o.Key {
-		case "":
-		case "LLAMA_SERVER": // never had the prefix
-			keys = append(keys, o.Key)
-		default:
-			keys = append(keys, prefix+o.Key)
+		if o.Key != "" {
+			keys = append(keys, o.prefixedKey(prefix))
 		}
 	}
 	return keys
+}
+
+func (o Option) prefixedKey(prefix string) string {
+	if o.Key == "LLAMA_SERVER" { // never had the prefix
+		return o.Key
+	}
+	return prefix + o.Key
+}
+
+// line is the option set to value as it stands in the config file.
+func (o Option) line(value string) string {
+	if o.Kind == Switch || o.Kind == Number {
+		return o.prefixedKey("LLM_") + "=" + value + "\n"
+	}
+	return fmt.Sprintf("%s=%q\n", o.prefixedKey("LLM_"), value)
 }
 
 // knowsAuto says that the reader of the option's flag or key knows the word.

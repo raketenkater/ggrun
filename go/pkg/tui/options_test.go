@@ -341,6 +341,10 @@ func TestOneLaunchScreenByKeys(t *testing.T) {
 // back to ggrun.
 func TestSettingsRowsSaveAndGoBackToAuto(t *testing.T) {
 	t.Setenv("LLM_CONFIG", filepath.Join(t.TempDir(), "config"))
+	const mine = "# my notes\nMY_KEY=1\n"
+	if err := os.WriteFile(config.Path(), []byte(mine), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	m := sessionModel()
 	m.settingsCfg = config.Defaults()
 	typed := map[string]string{
@@ -378,6 +382,9 @@ func TestSettingsRowsSaveAndGoBackToAuto(t *testing.T) {
 	}
 	if m.port != 8081 || m.parallelSet || m.ctxMode != "fit" {
 		t.Errorf("after auto the session has port %d, parallel %q (set: %v), context %s", m.port, m.parallel, m.parallelSet, m.ctxMode)
+	}
+	if data, err := os.ReadFile(config.Path()); err != nil || string(data) != mine+"LLM_SPEC=\"auto\"\n" {
+		t.Errorf("the file is now (%v)\n%s", err, data)
 	}
 }
 

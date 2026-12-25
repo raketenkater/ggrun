@@ -1723,7 +1723,7 @@ func (m Model) updateInputScreen(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.modelDir = val
 				m.models = loadRecognizedModels(m.modelDir, m.cacheDir, m.backend, m.caps)
 				m.rebuildMainList()
-				if err := persistConfig(func(c *config.Config) { c.ModelDir = val }); err != nil {
+				if err := config.SaveOption("MODEL_DIR", val); err != nil {
 					m.message = fmt.Sprintf("Warning: Using %s for this session — could not save config: %v", val, err)
 					m.messageType = "warning"
 				} else {
@@ -2417,17 +2417,11 @@ func (m *Model) setRecommendedHeadroom(kind string, mb int) {
 	if mb > 0 {
 		val = formatHeadroomMB(mb)
 	}
-	label := "VRAM reserve"
+	key, label := "VRAM_HEADROOM", "VRAM reserve"
 	if kind == "ram" {
-		label = "RAM reserve"
+		key, label = "RAM_HEADROOM", "RAM reserve"
 	}
-	if err := persistConfig(func(c *config.Config) {
-		if kind == "vram" {
-			c.VRAMHeadroom = val
-		} else {
-			c.RAMHeadroom = val
-		}
-	}); err != nil {
+	if err := config.SaveOption(key, val); err != nil {
 		m.message = fmt.Sprintf("Warning: %s set for this session — save failed: %v", label, err)
 		m.messageType = "warning"
 	} else {
@@ -3465,19 +3459,6 @@ func (m Model) backendTag() string {
 	}
 }
 
-// persistConfig loads the saved config, applies mutate, and writes it back to
-// the canonical config file, preserving all other settings so GUI changes
-// survive across sessions. It starts from the file, not the environment, so a
-// one-off LLM_* override is never saved as a setting.
-func persistConfig(mutate func(*config.Config)) error {
-	cfg, err := config.LoadPersisted()
-	if err != nil {
-		return err
-	}
-	mutate(cfg)
-	return cfg.Save()
-}
-
 // settingRow describes one editable config setting on the Settings screen.
 // kind is "enum" (pick from options), "bool" (toggle), or "text" (free input).
 type settingRow struct {
@@ -3635,7 +3616,7 @@ func (m *Model) applySetting(row settingRow, val string) {
 	if m.startCfg != nil {
 		set(m.startCfg)
 	}
-	if err := persistConfig(set); err != nil {
+	if err := config.SaveOption(row.key, val); err != nil {
 		m.message = fmt.Sprintf("Warning: %s set to %s for this session — save failed: %v", row.label, val, err)
 		m.messageType = "warning"
 	} else {
@@ -3734,7 +3715,7 @@ func backendOptions() []string {
 func (m *Model) openBackendChoice(ret Screen) {
 	m.openChoice("Backend", backendOptions(), m.backend, ret, func(mm *Model, v string) {
 		mm.backend = v
-		if err := persistConfig(func(c *config.Config) { c.Backend = v }); err != nil {
+		if err := config.SaveOption("BACKEND", v); err != nil {
 			mm.message = fmt.Sprintf("Warning: Backend set to %s for this session — save failed: %v", v, err)
 			mm.messageType = "warning"
 		} else {

@@ -194,6 +194,7 @@ Commands:
   support              Native optional support expert / optimizer (status, install, doctor)
   models [list|browse|path|rm] List, browse, locate, or safely remove GGUF models
   config [show|edit|path|reset]  Manage settings
+  config set KEY VALUE Save one setting for every launch; "config set" alone lists the keys
   backend [list|add|register|remove]  Manage custom llama.cpp backends and
                        optionally route a model architecture to one
   update, --update     Update ggrun and backends
@@ -239,7 +240,7 @@ Launch flags:
 Options of a launch. Without one, or with "auto", ggrun decides as the brackets say. The terminal
 interface has a row for each, and "ggrun config" lists the keys that save one for every launch.
 Any other flag goes to the server.
-` + optionsHelp()
+` + optionsHelp(false)
 }
 
 func knownCommand(cmd string) bool {
@@ -4415,14 +4416,8 @@ func rememberLiveMemoryProbeConsent(cfg *config.Config, output io.Writer) {
 		return
 	}
 	cfg.AllowLiveMemoryProbe = true
-	// Only the approval goes into the file: cfg also holds this launch's flags
-	// and environment.
-	saved, err := config.LoadPersisted()
-	if err == nil {
-		saved.AllowLiveMemoryProbe = true
-		err = saved.Save()
-	}
-	if err != nil {
+	// Not cfg.Save: it also holds this launch's flags and environment.
+	if err := config.SaveOption("ALLOW_LIVE_MEMORY_PROBE", "on"); err != nil {
 		fmt.Fprintf(output, "[config] warning: live memory probe approved for this launch, but the preference could not be saved: %v\n", err)
 		return
 	}
@@ -10193,7 +10188,7 @@ func cmdConfig(args []string) {
 	}
 	switch sub {
 	case "help", "--help", "-h":
-		fmt.Fprintln(os.Stderr, "Usage: ggrun config [show|edit|path|reset]")
+		fmt.Fprintln(os.Stderr, "Usage: ggrun config [show|set KEY VALUE|edit|path|reset]")
 	case "show", "":
 		cfg, err := config.Load()
 		if err != nil {
@@ -10204,6 +10199,17 @@ func cmdConfig(args []string) {
 		printConfigNotes(cfg)
 	case "path":
 		fmt.Println(config.Path())
+	case "set":
+		if len(args) != 3 {
+			fmt.Fprint(os.Stderr, "Usage: ggrun config set KEY VALUE\n\nWith auto as the value ggrun decides again, as the brackets say.\n"+optionsHelp(true))
+			os.Exit(2)
+		}
+		if err := config.SaveOption(args[1], args[2]); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("Saved.")
+		loadConfigOrExit() // names what a launch will not use
 	case "edit":
 		if err := config.Edit(); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -10218,7 +10224,7 @@ func cmdConfig(args []string) {
 		}
 		fmt.Println("Config reset. Built-in defaults will be used.")
 	default:
-		fmt.Fprintln(os.Stderr, "Usage: ggrun config [show|edit|path|reset]")
+		fmt.Fprintln(os.Stderr, "Usage: ggrun config [show|set KEY VALUE|edit|path|reset]")
 		os.Exit(2)
 	}
 }

@@ -2,6 +2,7 @@ package config
 
 import (
 	"cmp"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -490,6 +491,55 @@ func TestWrongValuesAndUnknownKeysAreNamed(t *testing.T) {
 	}
 }
 
+// One setting is saved without touching another line of the file.
+func TestSaveOptionChangesOneLine(t *testing.T) {
+	path := optionFile(t)
+	saved := func() string {
+		data, err := os.ReadFile(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	const mine = "# my notes: LLM_PORT=1\r\n\nHF_TOKEN=secret\n"
+	for _, c := range []struct{ file, key, value, want string }{
+		{mine + "LLM_UBATCH_SIZE = 256\nLLM_HOST=a\nUBATCH_SIZE=512\n", "UBATCH_SIZE", " 1024", mine + "LLM_UBATCH_SIZE=1024\nLLM_HOST=a\n"},
+		{mine + "LLM_UBATCH_SIZE=256\nLLM_HOST=a\nUBATCH_SIZE=512\n", "ubatch-size", "AUTO", mine + "LLM_HOST=a\n"},
+		{mine + "LLM_HOST=a", "LLM_VISION", "yes", mine + "LLM_HOST=a\nLLM_VISION=true\n"},
+		{mine, "LLAMA_SERVER", "/a b/server", mine + "LLAMA_SERVER=\"/a b/server\"\n"},
+		{mine, "SPEC", "auto", mine + "LLM_SPEC=\"auto\"\n"}, // a mode of its own here
+		{mine, "SPEC", "", mine},
+		{"LLM_PORT=many\n", "PORT", "9000", "LLM_PORT=9000\n"}, // a file that does not load can be repaired
+		{"", "PORT", "9000", fileHeader + "LLM_PORT=9000\n"},
+		{"", "PORT", "auto", ""},
+	} {
+		if err := os.WriteFile(path, []byte(c.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if c.file == "" {
+			os.Remove(path)
+		}
+		if err := SaveOption(c.key, c.value); err != nil || saved() != c.want {
+			t.Errorf("%s=%q in\n%s\ngives (%v)\n%s\nwant\n%s", c.key, c.value, c.file, err, saved(), c.want)
+		}
+	}
+
+	if err := os.WriteFile(path, []byte(mine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range [][3]string{
+		{"UBATCH_SIZE", "many", "UBATCH_SIZE: must be auto or a whole number from 1"},
+		{"FLASH_ATTN", "perhaps", "FLASH_ATTN: must be one of auto, on, off"},
+		{"HF_TOKEN", "hidden", "HF_TOKEN is no setting; ggrun config lists them"},
+		{"", "hidden", " is no setting; ggrun config lists them"},
+		{"tensor_split", "3,1", "TENSOR_SPLIT is not saved: " + placesEveryModel},
+	} {
+		if err := SaveOption(c[0], c[1]); err == nil || err.Error() != c[2] || saved() != mine {
+			t.Errorf("%s=%s: error %v, want %s; the file is now\n%s", c[0], c[1], err, c[2], saved())
+		}
+	}
+}
+
 // A value of every key is saved and read again, and so is the way back to auto.
 func TestEveryKeySurvivesASave(t *testing.T) {
 	samples := map[string]string{
@@ -528,6 +578,10 @@ func TestEveryKeySurvivesASave(t *testing.T) {
 				if cfg = mustLoad(t); cfg.Option(o.Key) != v || len(cfg.Notes()) > 0 != useless {
 					t.Errorf("%s=%s was saved and read as %s, notes %q", o.Key, v, cfg.Option(o.Key), cfg.Notes())
 				}
+			}
+			optionFile(t)
+			if err := SaveOption(o.Key, v); err != nil || mustLoad(t).Option(o.Key) != v {
+				t.Errorf("%s=%s was saved alone and read as %s: %v", o.Key, v, mustLoad(t).Option(o.Key), err)
 			}
 		}
 	}

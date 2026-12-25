@@ -46,8 +46,8 @@ ggrun config show
 ~~~
 
 The first command prints the active model directory. If a GGUF is on another
-disk, pass its full path to ggrun or update MODEL_DIR through ggrun config edit
-or the TUI.
+disk, pass its full path to ggrun or save its folder with
+ggrun config set MODEL_DIR /path/to/models or in the TUI.
 
 ### Model download says Python is missing
 
@@ -131,7 +131,7 @@ ggrun claude-status for the current local status.
 
 ## Logs and support
 
-Set LLM_LOG_DIR in ggrun config edit to keep server logs in a known location.
+Use ggrun config set LOG_DIR /path/to/logs to keep server logs in a known location.
 When opening an issue, include:
 
 - ggrun version and operating system;

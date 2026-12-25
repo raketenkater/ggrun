@@ -844,8 +844,7 @@ func (c *Config) Save() error {
 	}
 	c.ClaudePenalties = penalties
 	var b strings.Builder
-	fmt.Fprintf(&b, "# ggrun configuration\n")
-	fmt.Fprintf(&b, "# Precedence: CLI flag > env var > this file > built-in default\n")
+	b.WriteString(fileHeader)
 	fmt.Fprintf(&b, "LLM_PORT=%d\n", c.Port)
 	fmt.Fprintf(&b, "LLM_CTX_SIZE=%q\n", c.CtxValue())
 	fmt.Fprintf(&b, "LLM_MAX_RESTARTS=%d\n", c.MaxRestarts)
@@ -907,10 +906,68 @@ func (c *Config) Save() error {
 	}
 	for _, o := range Options {
 		if v := c.options[o.Key]; v != "" {
-			fmt.Fprintf(&b, "LLM_%s=%q\n", o.Key, v)
+			b.WriteString(o.line(v))
 		}
 	}
 	return writeConfigFile(Path(), []byte(b.String()))
+}
+
+const fileHeader = "# ggrun configuration\n# Precedence: CLI flag > env var > this file > built-in default\n"
+
+// SaveOption checks a value for a key of Options and writes it into the config
+// file; auto takes the key out of it. Every other line of the file stays as it
+// is. The errors do not repeat the value of a key they do not know: it can be a
+// secret.
+func SaveOption(key, value string) error {
+	key = strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(key)), "LLM_")
+	o, known := findOption(func(o Option) bool {
+		return o.Name == strings.ToLower(strings.ReplaceAll(key, "_", "-")) || o.Key == key && key != ""
+	})
+	switch {
+	case !known:
+		return fmt.Errorf("%s is no setting; ggrun config lists them", key)
+	case o.Key == "":
+		return fmt.Errorf("%s is not saved: %s", key, cmp.Or(o.NoKey, o.Exception))
+	}
+	cfg := Defaults()
+	if err := cfg.SetOption(o.Key, value, "file"); err != nil {
+		return fmt.Errorf("%s: %w", o.Key, err)
+	}
+	line := o.line(cfg.value(o.Key))
+	if value = strings.TrimSpace(value); value == "" || strings.EqualFold(value, Auto) && !o.autoIsAMode() {
+		line = ""
+	}
+
+	path := Path()
+	if err := migrateLegacyConfig(path); err != nil {
+		return fmt.Errorf("migrate config: %w", err)
+	}
+	old, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		old = []byte(fileHeader)
+	} else if err != nil {
+		return err
+	}
+	var b strings.Builder
+	for _, l := range strings.SplitAfter(string(old), "\n") {
+		name, _, set := strings.Cut(l, "=")
+		if !set || strings.TrimPrefix(strings.TrimSpace(name), "LLM_") != o.Key {
+			b.WriteString(l)
+			continue
+		}
+		b.WriteString(line) // where the key stood first; a further line of it would win
+		line = ""
+	}
+	if line != "" {
+		if s := b.String(); s != "" && !strings.HasSuffix(s, "\n") {
+			b.WriteString("\n")
+		}
+		b.WriteString(line)
+	}
+	if b.String() == string(old) {
+		return nil
+	}
+	return writeConfigFile(path, []byte(b.String()))
 }
 
 // writeConfigFile replaces path atomically: a crash or full disk mid-save

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"slices"
@@ -85,38 +86,42 @@ func flagTakesValue(flag string) bool {
 	return known && f.value || remoteClaudeFlags[flag]
 }
 
-// optionsHelp is the part of the help that lists config.Options.
-func optionsHelp() string {
+// optionsHelp lists config.Options by their flags, or by their config keys.
+func optionsHelp(byKey bool) string {
 	var b strings.Builder
 	group := ""
 	for _, o := range config.Options {
-		if len(o.Flags) == 0 || o.Exception != "" {
+		names, offered := strings.Join(o.Flags, ", "), o.Exception == ""
+		if byKey {
+			names, offered = o.Key, o.Group != "" // the old keys without effect have no group
+		}
+		if names == "" || !offered {
 			continue
 		}
 		if o.Group != group {
 			group = o.Group
 			b.WriteString("\n " + group + "\n")
 		}
-		value := map[config.Kind]string{
-			config.Choice: " " + strings.Join(o.Choices(), "|"), config.Number: " N", config.Size: " SIZE", config.Text: " TEXT",
-		}[o.Kind]
-		flags := strings.Join(o.Flags, ", ") + value
-		for _, off := range o.NoValue {
-			flags += ", " + off
+		value := map[config.Kind]string{config.Number: "N", config.Size: "SIZE", config.Text: "TEXT"}[o.Kind]
+		if byKey || o.Kind != config.Switch {
+			names += " " + cmp.Or(strings.Join(o.Choices(), "|"), value)
+		}
+		if !byKey {
+			names = strings.Join(append([]string{names}, o.NoValue...), ", ")
 		}
 		text := o.Help + " [" + o.Automatic + "]"
 		if o.More != "" {
 			text += ". " + o.More
 		}
-		b.WriteString(helpEntry(flags, text))
+		b.WriteString(helpEntry(names, text))
 	}
 	return b.String()
 }
 
-// helpEntry sets a text beside its flags, or below them when they are long.
-func helpEntry(flags, text string) string {
+// helpEntry sets a text beside its names, or below them when they are long.
+func helpEntry(names, text string) string {
 	const column, width = 23, 100
-	line := fmt.Sprintf("  %-*s", column-3, flags)
+	line := fmt.Sprintf("  %-*s", column-3, names)
 	var b strings.Builder
 	if len(line) >= column {
 		b.WriteString(line + "\n")

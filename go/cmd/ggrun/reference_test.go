@@ -149,7 +149,7 @@ func renderReference(t *testing.T) string {
 		}
 		fmt.Fprintf(&b, "| `%s` | %s |\n", n, v)
 	}
-	b.WriteString("\n## Options\n\nWhat ggrun decides unless you set it: with the flag for one launch, with the key in the config file\n(`ggrun config edit`) for every launch, or in the TUI. `auto` gives a value back to ggrun.\n")
+	b.WriteString("\n## Options\n\nWhat ggrun decides unless you set it: with the flag for one launch, with the key in the config file\n(`ggrun config set KEY VALUE`) for every launch, or in the TUI. `auto` gives a value back to ggrun.\n")
 	cell := strings.NewReplacer("<", "&lt;", "|", "\\|")
 	group, noKey, exceptions := "", map[string][]string{}, ""
 	for _, o := range config.Options {

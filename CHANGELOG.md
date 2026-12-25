@@ -36,6 +36,7 @@
 - Flags for what only the config file could set: `--amd-fan-service`, `--amd-junction-margin`, `--amd-junction-stop`, `--amd-llama-server`, `--amd-mem-stop`, `--amd-power-cap`, `--health-timeout`, `--ngram-stage-dir`, `--ngram-staging`, `--port-auto`, `--reserved-gpus`, `--search-backend`, `--search-searxng-url`, `--serve-hang-timeout` and `--support-model`.
 - Flags and config keys for the AMD card planner (`--planner`, `--planner-layout`), the restarts (`--restarts-per-hour`, 0 is never), the test after the first start (`--first-start-test`, `--first-start-test-time`) and the time of the speed search (`--calibrate-time`). `MAX_RESTARTS` and `KEEP_ALIVE` never had an effect; a launch now says so when one is changed.
 - TUI: Settings → Advanced (`s`, then `a`) for options that have no row elsewhere, and More options (`o` on the page of a model) for what one launch can set but no config file: cards, placement, draft model and projector file.
+- `ggrun config set KEY VALUE` saves one setting, as a row of the TUI does; `auto` takes it out of the config file.
 - `auto` as the value of a flag or config key gives that value back to ggrun, also in the rows of the TUI's Settings, where Context now takes a number.
 - `--cache-ram 0` and `CACHE_RAM=0` run without a prompt cache in RAM.
 - One line says why a chosen `--spec` mode is left out: no GPU, a MoE model without `--force-spec-moe`, or a backend without n-gram drafting.
@@ -94,6 +95,7 @@
 - `--flag=value` works for the `llama-server` flags ggrun knows, such as `--flash-attn=off`; the server refuses that form.
 - A launch with a typed placement, such as `--tensor-split`, no longer saves its lowered plan for launches without it.
 - Saving the approval of a live memory probe no longer writes environment overrides into the config file.
+- Saving a setting in the TUI changes only its line in the config file; before, comments and unknown keys were lost.
 - Backends loaded through the library hub find the rocBLAS and hipBLASLt kernel folders that lie beside their libraries.
 - An out-of-memory failure of a ROCm (HIP) backend at the start, during warm-up or while serving is recognized like a CUDA one and starts the same recovery.
 - `ggrun dry-run` runs the launch's memory preflight on the argv it prints and shows the per-device result; it exits 1 when the preflight fails closed. It starts no server and writes no measurements.

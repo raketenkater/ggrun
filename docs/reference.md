@@ -178,7 +178,7 @@ Flags ggrun does not know are passed to the backend.
 ## Options
 
 What ggrun decides unless you set it: with the flag for one launch, with the key in the config file
-(`ggrun config edit`) for every launch, or in the TUI. `auto` gives a value back to ggrun.
+(`ggrun config set KEY VALUE`) for every launch, or in the TUI. `auto` gives a value back to ggrun.
 
 ### Cards and layout
 
