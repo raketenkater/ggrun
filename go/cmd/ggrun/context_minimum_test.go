@@ -32,27 +32,29 @@ func TestRefusedPlanStartsThePlanOfBefore(t *testing.T) {
 	launchOrderTestEnv(t)
 	oneLaunchFakeSMI(t)
 	for _, tc := range []struct {
-		name, full string
-		typed      []string
-		mark       string // in the argv of the plan that is refused only
-		says       []string
+		name, model string
+		host        oneLaunchHost
+		full        string
+		typed       []string
+		mark        string // in the argv of the plan that is refused only
+		says        []string
 	}{
-		{"minimum", "(ctx >= 204800) * 90000", nil, "--no-kv-offload", []string{"the plan with 204800 tokens of context does not start", "below the minimum of 204800 per agent"}},
-		{"typed", "kv * 90000", []string{"--ctx-size", "32768"}, "--kv-offload", []string{"the plan with the whole cache on the GPUs does not start"}},
-		{"typed, slots", "(np < 2) * 90000", []string{"--claude-code", "--claude-reviewer", "off", "--ctx-size", "131072"}, "--parallel 1", []string{"does not start"}},
+		{"minimum", "moe", oneLaunchNVIDIA12, "(ctx >= 204800) * 90000", nil, "--no-kv-offload", []string{"the plan with 204800 tokens of context does not start", "below the minimum of 204800 per agent"}},
+		{"typed", "moe", oneLaunchNVIDIA12, "kv * 90000", []string{"--ctx-size", "32768"}, "--kv-offload", []string{"the plan with the whole cache on the GPUs does not start"}},
+		{"typed, slots", "dense-small", oneLaunchNVIDIA24, "(np < 2) * 90000", []string{"--claude-code", "--claude-reviewer", "off", "--ctx-size", "131072"}, "--parallel 1", []string{"the plan with longer slots does not start"}},
 	} {
 		for _, launch := range []bool{false, true} {
 			launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: fmt.Sprintf("%s/launch=%v", tc.name, launch)}}, func(t *testing.T) {
-				model := goldenPlanModels["moe"]
+				model := goldenPlanModels[tc.model]
 				args := append([]string{model().Path, "--port", strconv.Itoa(oneLaunchFreePort(t))}, tc.typed...)
 				t.Setenv(contextFallbackEnv, "1")
-				before, _ := oneLaunchArgv(t, oneLaunchNVIDIA12, model(), 600, launch, args)
+				before, _ := oneLaunchArgv(t, tc.host, model(), 600, launch, args)
 				t.Setenv(contextFallbackEnv, "")
-				ruled, _ := oneLaunchArgv(t, oneLaunchNVIDIA12, model(), 600, launch, args)
+				ruled, _ := oneLaunchArgv(t, tc.host, model(), 600, launch, args)
 				if has := func(argv []string) bool { return strings.Contains(strings.Join(argv, " ")+" ", tc.mark+" ") }; !has(ruled) || has(before) || tc.typed == nil && argValue(ruled, "--ctx-size") != strconv.Itoa(placement.AgentContextMinimum) {
 					t.Fatalf("the case needs another plan than before:\n%q\n%q", ruled, before)
 				}
-				full := oneLaunchNVIDIA12
+				full := tc.host
 				full.full = tc.full
 				var refused []string
 				log := captureStderr(t, func() { refused, _ = oneLaunchArgv(t, full, model(), 600, launch, args) })
@@ -403,6 +405,28 @@ func TestPlanWithoutFallbackIsStartedOnce(t *testing.T) {
 	}
 }
 
+// A plan that gave up slots for the minimum has no Fallback either, but it is
+// not the plan of before: when it does not start, the launch is planned again.
+func TestPlanWithFewerSlotsHasASecondTry(t *testing.T) {
+	oneLaunchFakeSMI(t)
+	for _, typed := range []bool{false, true} {
+		req := &launchRequest{CtxFlag: "fit", ClaudeCode: true, ParallelSet: typed}
+		recovery := newLaunchMemoryRecovery()
+		recovery.dryRun = &dryRunAdmission{}
+		args := []string{"backend", "--ctx-size", "204800"}
+		recovery.reject(args) // ends the start before anything runs
+		be := fitTestBackend()
+		be.Path = filepath.Join(t.TempDir(), "none")
+		log := captureStderr(t, func() {
+			_, _, _, _ = startLaunchWithCUDAOOMRecoveryState(req, &config.Config{CacheDir: t.TempDir()}, fitTestModel(262144, 6000),
+				&placement.Strategy{ContextSize: 204800, ContextAuto: true, Parallel: 1}, be, fitTestCaps(12000), args, time.Second, recovery)
+		})
+		if again := strings.Contains(log, "the plan with 204800 tokens of context does not start"); again == typed || req.contextFallback == typed {
+			t.Errorf("a typed number of slots %v: planned again %v\n%s", typed, again, log)
+		}
+	}
+}
+
 // A raised plan that the host-memory gate refuses is planned with the gate's
 // reserve held back, then without the minimum. So is a saved one, made when more
 // RAM was free, and one that only the reserve makes the rules raise.
@@ -462,6 +486,60 @@ func TestContainContextGivesUpTheMinimumLast(t *testing.T) {
 		}
 		if err != nil || got != c.want || req.contextFallback != (got == before || got == smaller) {
 			t.Errorf("%s: %+v, %v, without the minimum %v; want %+v", c.name, got, err, req.contextFallback, c.want)
+		}
+	}
+}
+
+// A typed context whose one long slot the host-memory gate refuses gets the
+// shorter slots of before.
+func TestRefusedHostMemoryGivesTheSlotsBack(t *testing.T) {
+	launchOrderTestEnv(t)
+	launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "gpu24/dense-small/slots"}}, func(t *testing.T) {
+		req, model := planLaunchFixture(t, "gpu24", "dense-small", "--claude-code", "--claude-reviewer", "off", "--ctx-size", "131072")
+		in, first := goldenPlanInputs(t, "slots", model, goldenPlanBackend(t, ""), nil), 0
+		in.ContainHost = func(_ *launchRequest, _ *detect.Capabilities, s *placement.Strategy) error {
+			if first == 0 {
+				first = s.Parallel
+			}
+			if s.Parallel < 2 {
+				return errors.New("no room for one long slot")
+			}
+			return nil
+		}
+		plan, planErr := planLaunch(req, in)
+		if planErr != nil || plan.Refusal != nil || first != 1 || plan.Strategy.Parallel < 2 {
+			t.Errorf("first %d slots, then %+v (%+v)", first, plan, planErr)
+		}
+	})
+}
+
+// Slots are given up only where the launch would have more of them without the
+// rules: then a start that fails is planned once more.
+func TestSlotsGivenUp(t *testing.T) {
+	claude, plain := launchRequest{ClaudeCode: true}, &placement.ModelProfile{}
+	fallback, typed, interactive := claude, claude, claude
+	fallback.contextFallback, typed.ParallelSet, interactive.ClaudeProfile = true, true, claudeProfileInteractive
+	for name, c := range map[string]struct {
+		req            launchRequest
+		model          *placement.ModelProfile
+		slots, context int
+		devices        []int
+		want           bool
+	}{
+		"one for the minimum":   {claude, plain, 1, 204800, nil, true},
+		"one, a shorter model":  {claude, plain, 1, 131072, nil, true},
+		"three":                 {claude, plain, 3, 393216, nil, true},
+		"no room for two":       {claude, plain, 1, 131072 - 1024, nil, false},
+		"all four":              {claude, plain, 4, 819200, nil, false},
+		"a typed number":        {typed, plain, 1, 204800, nil, false},
+		"one interactive agent": {interactive, plain, 1, 204800, nil, false},
+		"an SSM layout":         {claude, &placement.ModelProfile{HasSSM: 1}, 1, 262144, nil, false},
+		"the card planner's":    {claude, plain, 1, 204800, []int{0}, false},
+		"without the rules":     {fallback, plain, 1, 204800, nil, false},
+		"not Claude Code":       {launchRequest{}, plain, 1, 204800, nil, false},
+	} {
+		if got := slotsGivenUp(&c.req, c.model, &placement.Strategy{Parallel: c.slots, ContextSize: c.context, Devices: c.devices}); got != c.want {
+			t.Errorf("%s: %v", name, got)
 		}
 	}
 }

@@ -84,23 +84,28 @@ func heldContext(req *launchRequest, model *placement.ModelProfile, s *placement
 
 // contextRule names what a plan gives up when it is planned without the rules
 // for the context.
-func contextRule(s *placement.Strategy) string {
-	if s.ContextAuto {
+func contextRule(req *launchRequest, s *placement.Strategy) string {
+	switch {
+	case s.ContextAuto:
 		return fmt.Sprintf("%d tokens of context", s.ContextSize)
+	case s.Fallback == nil && automaticSlots(req):
+		return "longer slots"
 	}
 	return "the whole cache on the GPUs"
 }
 
-// typedContextWithFewerSlots reports a plan whose automatic number of slots went
-// down for the minimum per agent on a typed context. With more, shorter ones the
-// microbatch is smaller, so that plan may start where this one does not.
-func typedContextWithFewerSlots(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, s *placement.Strategy) bool {
-	if s == nil || s.ContextAuto || !automaticSlots(req) || req.contextFallback {
+// slotsGivenUp reports an automatic number of slots that went down for the
+// minimum per agent: the context has room for one more of the length that they
+// have without the rules. The plan names no other that it replaced, but its
+// recovery may end where that of the other one does not. An SSM layout has one
+// slot anyway (claudeHybridSSMSlots), and the card planner counts for itself.
+func slotsGivenUp(req *launchRequest, model *placement.ModelProfile, s *placement.Strategy) bool {
+	if s == nil || !automaticSlots(req) || req.contextFallback || usesCardSubset(s) ||
+		model.HasSSM != 0 && req.ClaudeProfile != claudeProfileParallel {
 		return false
 	}
-	before := *req
-	before.contextFallback = true
-	return placementOptionsFromRequest(&before, model, be, cfg.CacheDir).Parallel > maxPreflightInt(s.Parallel, 1)
+	slots := maxPreflightInt(s.Parallel, 1)
+	return slots < claudeCodeParallel(req.Parallel, true, false, req.ClaudeProfile) && s.ContextSize >= (slots+1)*placement.UsefulContext
 }
 
 // newContextMinimumNote is contextMinimumNote unless this launch gave that line
@@ -129,7 +134,7 @@ func containContext(req *launchRequest, caps *detect.Capabilities, strategy *pla
 	if err == nil || req == nil || strategy == nil || recompute == nil || req.contextFallback || strategy.Fallback == nil && !req.contextRuled {
 		return next, err
 	}
-	fmt.Fprintf(os.Stderr, "[placement] %v; re-planning without %s\n", err, contextRule(strategy))
+	fmt.Fprintf(os.Stderr, "[placement] %v; re-planning without %s\n", err, contextRule(req, strategy))
 	req.contextFallback, req.PlacementHostReserveMB = true, 0
 	next, replanErr := recompute(req)
 	if replanErr != nil {
@@ -159,7 +164,7 @@ func startWithContextFallback(req *launchRequest, cfg *config.Config, model *pla
 		}
 		return p, served, servedArgs, err
 	}
-	fewerSlots := typedContextWithFewerSlots(req, cfg, model, be, strategy)
+	fewerSlots := slotsGivenUp(req, model, strategy)
 	if req == nil || strategy == nil || strategy.Fallback == nil && !fewerSlots && !usesCardSubset(strategy) && heldContext(req, model, strategy) == 0 {
 		if req != nil {
 			// Recovery must not apply the rules to a plan with nothing to fall back
@@ -168,11 +173,7 @@ func startWithContextFallback(req *launchRequest, cfg *config.Config, model *pla
 		}
 		return start(strategy, serverArgs)
 	}
-	// Recovery changes the plan in place.
-	rule := contextRule(strategy)
-	if strategy.Fallback == nil && fewerSlots {
-		rule = "fewer, longer slots"
-	}
+	rule := contextRule(req, strategy) // recovery changes the plan in place
 	req.contextRuled = strategy.Fallback != nil || fewerSlots
 	var baseline *detect.Capabilities
 	if !dry {
@@ -266,7 +267,7 @@ func relaunchAfterFailedVerification(req *launchRequest, learned bool, strategy 
 		fmt.Fprintf(os.Stderr, "[launch] not relaunching: %v\n", err)
 		return
 	}
-	fmt.Fprintf(os.Stderr, "[launch] relaunching without %s\n", contextRule(strategy))
+	fmt.Fprintf(os.Stderr, "[launch] relaunching without %s\n", contextRule(req, strategy))
 	if cleanup != nil {
 		cleanup()
 	}

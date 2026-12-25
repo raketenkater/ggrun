@@ -458,7 +458,9 @@ func firstStrategy(req *launchRequest, cfg *config.Config, model *placement.Mode
 	if err != nil {
 		return nil, err
 	}
-	return applyCalibrationDecision(req, cfg, model, be, caps, next), nil
+	next = applyCalibrationDecision(req, cfg, model, be, caps, next)
+	req.contextRuled = req.contextRuled || slotsGivenUp(req, model, next)
+	return next, nil
 }
 
 // planAfterPlacementFailure is the ladder below a first plan that failed:
