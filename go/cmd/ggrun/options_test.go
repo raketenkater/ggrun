@@ -33,7 +33,6 @@ func optionConfigFile(t *testing.T, lines ...string) {
 // Exception with its reason in config.Options.
 var optionGaps = map[string]string{
 	"gpus":                  "key, row",
-	"reserved-gpus":         "flag, row",
 	"planner":               "flag, key, row",
 	"planner-layout":        "flag, key, row",
 	"tensor-split":          "key, row",
@@ -48,29 +47,12 @@ var optionGaps = map[string]string{
 	"model-draft":           "key, row",
 	"device-draft":          "key, row",
 	"mmproj":                "key, row",
-	"ngram-staging":         "flag, row",
-	"ngram-stage-dir":       "flag, row",
-	"ram-budget":            "row",
-	"cgroup-headroom":       "row",
-	"amd-junction-stop":     "flag, row",
-	"amd-junction-margin":   "flag, row",
-	"amd-mem-stop":          "flag, row",
-	"amd-power-cap":         "flag, row",
-	"amd-fan-service":       "flag, row",
 	"first-start-test":      "flag, key, row",
 	"first-start-test-time": "flag, key, row",
 	"calibrate-time":        "flag, key, row",
 	"max-restarts":          "flag, row",
-	"serve-hang-timeout":    "flag, row",
-	"health-timeout":        "flag, row",
 	"keep-alive":            "flag, row",
-	"port-auto":             "flag",
-	"server-bin":            "row",
-	"amd-llama-server":      "flag, row",
 	"chat-template":         "key",
-	"support-model":         "flag, row",
-	"search-backend":        "flag, row",
-	"search-searxng-url":    "flag, row",
 }
 
 func TestEveryOptionIsInEveryPlace(t *testing.T) {
@@ -554,6 +536,33 @@ func TestPlanBesideATypedPlacementIsNotKept(t *testing.T) {
 	}
 }
 
+// A typed --port is refused when it is taken, unless --port-auto is typed too.
+func TestTypedPortAutoLetsATypedPortMove(t *testing.T) {
+	isolateConfig(t)
+	for _, c := range []struct {
+		file, args  string
+		typed, stay bool
+	}{
+		{"", "", false, false},
+		{"", "--port 9000", true, false},
+		{"", "--port 9000 --port-auto", false, false},
+		{"", "--port-auto=auto --port 9000", true, false},
+		{"PORT_AUTO=true", "--port 9000", true, false},
+		{"PORT_AUTO=false", "", false, true},
+		{"PORT_AUTO=false", "--port-auto", false, false},
+		{"", "--no-port-auto", false, true},
+	} {
+		optionConfigFile(t, c.file)
+		req, err := parseLaunchArgs(append([]string{"m.gguf"}, strings.Fields(c.args)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req.portTyped != c.typed || req.portFixed != c.stay {
+			t.Errorf("%q %q: typed %v, fixed %v, want %v, %v", c.file, c.args, req.portTyped, req.portFixed, c.typed, c.stay)
+		}
+	}
+}
+
 // Commands that size a model see the hardware of a launch: without a GPU when
 // that is saved, with the typed cards otherwise.
 func TestSavedCPUOnlyReachesTheSizingCommands(t *testing.T) {
@@ -578,6 +587,8 @@ func TestKeyAndFlagGiveTheSameLaunch(t *testing.T) {
 	samples := map[string][2]string{ // where the kind of the option does not say enough
 		"ctx-size": {"4096", "max"}, "kv-quality": {"mid", "low"}, "ram-budget": {"8G", "9G"},
 		"backend": {"ik_llama", "vulkan"}, "claude-profile": {"agent-interactive", "agent-parallel"},
+		"reserved-gpus": {"pci:0000:0c:00.0", "pci:0000:0d:00.0"}, "port-auto": {"off", "on"},
+		"search-searxng-url": {"http://a.example.org", "http://b.example.org"},
 	}
 	// The marks of a typed value: what recovery leaves alone or a check refuses.
 	marks := []string{"BackendExplicit", "ServerBinExplicit", "SupportOnlineSet", "ClaudePenaltiesSet"}

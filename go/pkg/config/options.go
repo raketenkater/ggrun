@@ -79,7 +79,7 @@ var Options = []Option{
 	{Name: "gpus", Group: "Cards and layout", Label: "Cards", Kind: Text, Automatic: "all free cards",
 		Help: "cards to use: 0,1 or amd:<n>, pci:<address>", Flags: []string{"--gpus", "-gpus"}},
 	{Name: "reserved-gpus", Group: "Cards and layout", Label: "Reserved cards", Kind: Text, Automatic: "none",
-		Help: "cards a launch without --gpus never uses: GPU UUIDs and pci:<address>", Key: "RESERVED_GPUS", Route: FromConfig},
+		Help: "cards a launch without --gpus never uses: GPU UUIDs and pci:<address>", Flags: []string{"--reserved-gpus"}, Key: "RESERVED_GPUS", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "cpu", Group: "Cards and layout", Label: "CPU only", Kind: Switch, Automatic: "off when a GPU is found",
 		Help: "use no GPU", Flags: []string{"--cpu", "-cpu"}, Key: "CPU_ONLY", Screen: AdvancedScreen},
 	{Name: "planner", Group: "Cards and layout", Label: "Planner", Kind: Choice, Values: []string{"subset", "general"}, Automatic: "subset for MoE models on AMD cards",
@@ -166,9 +166,9 @@ var Options = []Option{
 	{Name: "lazy-mode", Group: "Loading", Label: "Lookup table on disk", Kind: Choice, Values: []string{Auto, "on", "off"}, Automatic: "what leaves more context",
 		Help: "read a lookup table (n-gram, Engram) from disk row by row", Flags: []string{"--lazy-mode", "-lzm"}, Key: "LAZY_MODE", Screen: AdvancedScreen, Route: PassedOn},
 	{Name: "ngram-staging", Group: "Loading", Label: "Copy lookup table", Kind: Choice, Values: []string{"off", Auto, "always"}, Automatic: "off",
-		Help: "copy a lookup table to a faster disk first: when it is slow (auto) or always", Key: "NGRAM_STAGING", Route: FromConfig},
+		Help: "copy a lookup table to a faster disk first: when it is slow (auto) or always", Flags: []string{"--ngram-staging"}, Key: "NGRAM_STAGING", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "ngram-stage-dir", Group: "Loading", Label: "Folder for that copy", Kind: Text, Automatic: "ngram-stage in the cache folder",
-		Help: "folder on the faster disk", Key: "NGRAM_STAGE_DIR", Route: FromConfig},
+		Help: "folder on the faster disk", Flags: []string{"--ngram-stage-dir"}, Key: "NGRAM_STAGE_DIR", Screen: AdvancedScreen, Route: FromConfig},
 
 	{Name: "cache-ram", Group: "Prompt cache", Label: "Prompt cache in RAM", Kind: Number, Min: 1, Automatic: "by the free RAM",
 		Help: "MiB of RAM for prompts the server has already read", Flags: []string{"--cache-ram", "-cram"}, Key: "CACHE_RAM", Screen: AdvancedScreen},
@@ -180,7 +180,7 @@ var Options = []Option{
 		Help: "smallest piece of an old prompt worth moving, in tokens", Flags: []string{"--cache-reuse"}, Key: "CACHE_REUSE", Screen: AdvancedScreen, Route: PassedOn},
 
 	{Name: "ram-budget", Group: "Memory limits", Label: "RAM budget", Kind: Size, Automatic: "the free RAM",
-		Help: "RAM ggrun may plan with", Flags: []string{"--ram-budget"}, Key: "RAM_BUDGET"},
+		Help: "RAM ggrun may plan with", Flags: []string{"--ram-budget"}, Key: "RAM_BUDGET", Screen: AdvancedScreen},
 	{Name: "ram-limit-percent", Group: "Memory limits", Label: "RAM limit percent", Kind: Number, Min: 1, Automatic: "95",
 		Help: "share of the whole RAM that may be in use", Flags: []string{"--ram-limit-percent"}, Key: "RAM_LIMIT_PERCENT", Screen: SettingsScreen},
 	{Name: "ram-headroom", Group: "Memory limits", Label: "RAM headroom", Kind: Size, Automatic: "0",
@@ -188,7 +188,7 @@ var Options = []Option{
 	{Name: "vram-headroom", Group: "Memory limits", Label: "VRAM headroom", Kind: Size, Automatic: "0",
 		Help: "GPU memory to leave free, e.g. 2G", Flags: []string{"--vram-headroom"}, Key: "VRAM_HEADROOM", Screen: SettingsScreen},
 	{Name: "cgroup-headroom", Group: "Memory limits", Label: "Room before a kill", Kind: Number, Automatic: "4096",
-		Help: "MiB above the measured use before the system ends the server; 0 keeps the planned limit", Flags: []string{"--cgroup-headroom"}, Key: "CGROUP_HEADROOM_MB"},
+		Help: "MiB above the measured use before the system ends the server; 0 keeps the planned limit", Flags: []string{"--cgroup-headroom"}, Key: "CGROUP_HEADROOM_MB", Screen: AdvancedScreen},
 	{Name: "allow-live-memory-probe", Group: "Memory limits", Label: "Remember live probes", Kind: Switch, Automatic: "ask",
 		Help: "allow a full test load where the backend cannot tell its memory use", Flags: []string{"--allow-live-memory-probe"}, Key: "ALLOW_LIVE_MEMORY_PROBE", Screen: SettingsScreen},
 	{Name: "server-swap", Group: "Memory limits", Label: "Swap for the server",
@@ -197,15 +197,15 @@ var Options = []Option{
 		Exception: "stands in for a measurement until the first launch makes it; --vram-headroom adds to it"},
 
 	{Name: "amd-junction-stop", Group: "Temperature and power (AMD)", Label: "Junction stop", Kind: Number, Automatic: "10 C below the card's critical value",
-		Help: "stop the server at this junction temperature in C, never above the card's critical value", Key: "AMD_JUNCTION_STOP_C", Route: FromConfig},
+		Help: "stop the server at this junction temperature in C, never above the card's critical value", Flags: []string{"--amd-junction-stop"}, Key: "AMD_JUNCTION_STOP_C", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "amd-junction-margin", Group: "Temperature and power (AMD)", Label: "Junction margin", Kind: Number, Automatic: "10, without a junction stop",
-		Help: "stop this many C below the card's critical junction temperature; 0 stops at it", Key: "AMD_JUNCTION_CRIT_MARGIN_C", Route: FromConfig},
+		Help: "stop this many C below the card's critical junction temperature; 0 stops at it", Flags: []string{"--amd-junction-margin"}, Key: "AMD_JUNCTION_CRIT_MARGIN_C", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "amd-mem-stop", Group: "Temperature and power (AMD)", Label: "Memory stop", Kind: Number, Automatic: "the card's critical value",
-		Help: "stop the server at this memory temperature in C, never above the card's critical value", Key: "AMD_MEM_STOP_C", Route: FromConfig},
+		Help: "stop the server at this memory temperature in C, never above the card's critical value", Flags: []string{"--amd-mem-stop"}, Key: "AMD_MEM_STOP_C", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "amd-power-cap", Group: "Temperature and power (AMD)", Label: "Highest power cap", Kind: Number, Automatic: "no check",
-		Help: "refuse a card whose power cap in W is higher", Key: "AMD_POWER_CAP_W", Route: FromConfig},
+		Help: "refuse a card whose power cap in W is higher", Flags: []string{"--amd-power-cap"}, Key: "AMD_POWER_CAP_W", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "amd-fan-service", Group: "Temperature and power (AMD)", Label: "Fan service", Kind: Text, Automatic: "no check",
-		Help: "systemd unit that must run before a launch", Key: "AMD_FAN_SERVICE", Route: FromConfig},
+		Help: "systemd unit that must run before a launch", Flags: []string{"--amd-fan-service"}, Key: "AMD_FAN_SERVICE", Screen: AdvancedScreen, Route: FromConfig},
 
 	{Name: "assume-yes", Group: "Checks and restarts", Label: "Answer yes to questions", Kind: Switch, Automatic: "ask",
 		Help: "install backends, even from an open pull request, and delete in models rm without asking", Flags: []string{"--yes", "-y"}, Key: "ASSUME_YES", Screen: AdvancedScreen, Route: FromConfig},
@@ -226,24 +226,24 @@ var Options = []Option{
 	{Name: "restart-wait", Group: "Checks and restarts", Label: "Waits between restarts",
 		Exception: "a safety limit: the cards need that time to release memory and cool down"},
 	{Name: "serve-hang-timeout", Group: "Checks and restarts", Label: "Hang limit", Kind: Number, Automatic: "10 minutes or more, by batch",
-		Help: "seconds without progress before a restart; 0 never restarts", Key: "SERVE_HANG_TIMEOUT", Route: FromConfig},
+		Help: "seconds without progress before a restart; 0 never restarts", Flags: []string{"--serve-hang-timeout"}, Key: "SERVE_HANG_TIMEOUT", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "health-timeout", Group: "Checks and restarts", Label: "Load time limit", Kind: Number, Automatic: "stops only a load without progress",
-		Help: "seconds one start may take in total", Key: "HEALTH_TIMEOUT", Route: FromConfig},
+		Help: "seconds one start may take in total", Flags: []string{"--health-timeout"}, Key: "HEALTH_TIMEOUT", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "keep-alive", Group: "Checks and restarts", Label: "Keep the model loaded", Kind: Number, Automatic: "until ggrun is stopped",
 		Help: "has no effect", Key: "KEEP_ALIVE", Route: FromConfig},
 
 	{Name: "port", Group: "Server and engine", Label: "Port", Kind: Number, Min: 1, Automatic: "8081",
 		Help: "port the server listens on", Flags: []string{"--port", "-port"}, Key: "PORT", Screen: SettingsScreen},
 	{Name: "port-auto", Group: "Server and engine", Label: "Next free port", Kind: Switch, Automatic: "on",
-		Help: "use the next free port when another server holds the configured one", Key: "PORT_AUTO", Screen: SettingsScreen, Route: FromConfig},
+		Help: "use the next free port when another server holds the configured one", Flags: []string{"--port-auto"}, NoValue: []string{"--no-port-auto"}, Key: "PORT_AUTO", Screen: SettingsScreen, Route: FromConfig},
 	{Name: "host", Group: "Server and engine", Label: "Host", Kind: Text, Automatic: "127.0.0.1",
 		Help: "address the server listens on", Flags: []string{"--host"}, Key: "HOST", Screen: SettingsScreen},
 	{Name: "backend", Group: "Server and engine", Label: "Backend", Kind: Text, Values: []string{Auto}, Automatic: "by model and card",
 		Help: "auto, llama, ik_llama or the tag of an added backend", Flags: []string{"--backend"}, Key: "BACKEND", Screen: SettingsScreen},
 	{Name: "server-bin", Group: "Server and engine", Label: "Server program", Kind: Text, Automatic: "the installed backend",
-		Help: "path of the llama-server to use", Flags: []string{"--server-bin"}, Key: "LLAMA_SERVER"},
+		Help: "path of the llama-server to use", Flags: []string{"--server-bin"}, Key: "LLAMA_SERVER", Screen: AdvancedScreen},
 	{Name: "amd-llama-server", Group: "Server and engine", Label: "Server program for AMD", Kind: Text, Automatic: "none",
-		Help: "llama-server for the AMD cards that RESERVED_GPUS leaves", Key: "AMD_LLAMA_SERVER", Route: FromConfig},
+		Help: "llama-server for the AMD cards that RESERVED_GPUS leaves", Flags: []string{"--amd-llama-server"}, Key: "AMD_LLAMA_SERVER", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "verbosity", Group: "Server and engine", Label: "Server log level", Kind: Number, Automatic: "4, which ggrun reads its measurements from",
 		Help: "how much the server writes to its log", Flags: []string{"--verbosity", "-lv", "--log-verbosity"}, Key: "VERBOSITY", Screen: AdvancedScreen, Route: PassedOn},
 	{Name: "chat-template", Group: "Server and engine", Label: "Chat template", Kind: Text, Automatic: "a corrected one for models that need it",
@@ -263,11 +263,11 @@ var Options = []Option{
 	{Name: "support-online", Group: "Claude Code and helpers", Label: "Support online research", Kind: Switch, Automatic: "off",
 		Help: "let that helper read the official llama.cpp pages", Flags: []string{"--support-online"}, NoValue: []string{"--no-support-online"}, Key: "SUPPORT_ONLINE", Screen: SettingsScreen},
 	{Name: "support-model", Group: "Claude Code and helpers", Label: "Support model file", Kind: Text, Automatic: "the installed one",
-		Help: "GGUF file of the support helper", Key: "SUPPORT_MODEL", Route: FromConfig},
+		Help: "GGUF file of the support helper", Flags: []string{"--support-model"}, Key: "SUPPORT_MODEL", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "search-backend", Group: "Claude Code and helpers", Label: "Web search", Kind: Choice, Values: []string{Auto, "searxng", "ddg", "apis", "off"}, Automatic: "SearXNG, then DuckDuckGo, then free APIs",
-		Help: "web search of Claude Code mode", NoValue: []string{"--no-claude-search"}, Key: "SEARCH_BACKEND"},
+		Help: "web search of Claude Code mode", Flags: []string{"--search-backend"}, NoValue: []string{"--no-claude-search"}, Key: "SEARCH_BACKEND", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "search-searxng-url", Group: "Claude Code and helpers", Label: "SearXNG address", Kind: Text, Automatic: "its usual local address",
-		Help: "address of your SearXNG", Key: "SEARCH_SEARXNG_URL", Route: FromConfig},
+		Help: "address of your SearXNG", Flags: []string{"--search-searxng-url"}, Key: "SEARCH_SEARXNG_URL", Screen: AdvancedScreen, Route: FromConfig},
 
 	{Name: "model-dir", Group: "Folders", Label: "Model directory", Kind: Text, Automatic: "ai_models in the home folder",
 		Help: "folder of the model files", Key: "MODEL_DIR", Screen: SettingsScreen, Route: FromConfig, Exception: "a folder of the installation, no part of a launch"},
@@ -384,7 +384,7 @@ func (o Option) Choices() []string {
 	case o.Kind == Switch:
 		return []string{Auto, "on", "off"}
 	case o.Kind == Choice && o.autoIsAMode():
-		return o.Values
+		return slices.Clone(o.Values)
 	case o.Kind == Choice:
 		return append([]string{Auto}, slices.DeleteFunc(slices.Clone(o.Values), func(v string) bool { return v == Auto })...)
 	}
@@ -493,6 +493,9 @@ var clashes = []struct {
 	{first: "cpu", second: "split-mode", when: func(cpu, split string) bool { return cpu == "on" && split != "none" }},
 	{first: "cpu", second: "gpu-layers", when: func(cpu, layers string) bool { return cpu == "on" && layers != "0" }},
 	{first: "cpu", second: "kv-placement", when: func(cpu, place string) bool { return cpu == "on" && place == "gpu" }, typedOnly: true},
+	// Of two saved ones the lower stop holds; a typed one is meant alone.
+	{first: "amd-junction-margin", second: "amd-junction-stop", when: always, typedOnly: true},
+	{first: "search-backend", second: "search-searxng-url", when: func(backend, _ string) bool { return backend != "searxng" }, typedOnly: true, firstOnly: true},
 }
 
 func always(_, _ string) bool { return true }
@@ -589,7 +592,8 @@ func (c *Config) MergeArgs(argv []string) (args, passedOn []string, err error) {
 			continue
 		}
 		last, text := i, flag // last is the argument that holds the value
-		switch turnsOff := slices.Contains(o.NoValue, flag); {
+		turnsOff := slices.Contains(o.NoValue, flag)
+		switch {
 		case o.Kind == Switch:
 			value = cmp.Or(value, "on")
 			if v, err := o.normalize(value); err == nil && v != "" {
@@ -611,7 +615,7 @@ func (c *Config) MergeArgs(argv []string) (args, passedOn []string, err error) {
 		if toAuto {
 			given[o.Name] = setting{}
 		}
-		if forServer || !toAuto && o.Route != FromConfig {
+		if forServer || !toAuto && (o.Route != FromConfig || turnsOff && o.Kind != Switch) {
 			args = append(args, argv[i])
 			if o.Kind == Switch && value == "off" && o.Route == Planned && o.Key != "" && !forServer {
 				// The parser only leaves the switch out.

@@ -12,6 +12,12 @@ Flags ggrun does not know are passed to the backend.
 |---|---|
 | `--ai-tune` | no (switch) |
 | `--allow-live-memory-probe` | no (switch) |
+| `--amd-fan-service` | yes |
+| `--amd-junction-margin` | yes |
+| `--amd-junction-stop` | yes |
+| `--amd-llama-server` | yes |
+| `--amd-mem-stop` | yes |
+| `--amd-power-cap` | yes |
 | `--backend` | yes |
 | `--batch-size` | yes |
 | `--benchmark` | no (switch) |
@@ -53,6 +59,7 @@ Flags ggrun does not know are passed to the backend.
 | `--gpu-layers-draft` | yes |
 | `--gpus` | yes |
 | `--headless` | no (switch) |
+| `--health-timeout` | yes |
 | `--host` | yes |
 | `--install-claude` | no (switch) |
 | `--inventory` | yes |
@@ -73,23 +80,31 @@ Flags ggrun does not know are passed to the backend.
 | `--n-cpu-moe` | yes |
 | `--n-gpu-layers` | yes |
 | `--n-gpu-layers-draft` | yes |
+| `--ngram-stage-dir` | yes |
+| `--ngram-staging` | yes |
 | `--no-cached-config` | no (switch) |
 | `--no-claude-search` | no (switch) |
 | `--no-context-shift` | no (switch) |
 | `--no-kv-offload` | no (switch) |
 | `--no-mmap` | no (switch) |
 | `--no-op-offload` | no (switch) |
+| `--no-port-auto` | no (switch) |
 | `--no-support-online` | no (switch) |
 | `--no-swa-full` | no (switch) |
 | `--op-offload` | no (switch) |
 | `--override-tensor` | yes |
 | `--parallel` | yes |
 | `--port` | yes |
+| `--port-auto` | no (switch) |
 | `--ram-budget` | yes |
 | `--ram-headroom` | yes |
 | `--ram-limit-percent` | yes |
+| `--reserved-gpus` | yes |
 | `--retune` | no (switch) |
 | `--rounds` | yes |
+| `--search-backend` | yes |
+| `--search-searxng-url` | yes |
+| `--serve-hang-timeout` | yes |
 | `--server-bin` | yes |
 | `--show-configs` | no (switch) |
 | `--spec` | yes |
@@ -99,6 +114,7 @@ Flags ggrun does not know are passed to the backend.
 | `--spec-draft-ngl` | yes |
 | `--split-mode` | yes |
 | `--support-expert` | yes |
+| `--support-model` | yes |
 | `--support-online` | no (switch) |
 | `--swa-full` | no (switch) |
 | `--tensor-split` | yes |

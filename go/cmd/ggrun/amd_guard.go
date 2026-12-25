@@ -88,6 +88,7 @@ type amdCard struct {
 	Hwmon        string
 	StopJ, CritJ int
 	StopM, CritM int
+	SetJ, SetM   int // the configured stops
 	CapW         int // highest allowed power cap; 0: not watched
 }
 
@@ -238,7 +239,7 @@ func (c amdCard) value(name string) (int, error) {
 // values that are known: a sensor whose critical value cannot be read has the
 // configured limit, or none.
 func amdCardLimits(root, pci string, l amdLimits) (amdCard, error) {
-	c := amdCard{PCI: pci, CapW: l.MaxCapW}
+	c := amdCard{PCI: pci, SetJ: l.JunctionStopC, SetM: l.MemStopC, CapW: l.MaxCapW}
 	dir := filepath.Join(root, "sys", "bus", "pci", "devices", pci, "hwmon")
 	dirs, _ := filepath.Glob(filepath.Join(dir, "hwmon*"))
 	if len(dirs) == 0 {
@@ -339,7 +340,13 @@ func (c amdCard) verdict(r amdReading) (string, int) {
 
 // describe is the card's stop values for the log.
 func (c amdCard) describe() string {
-	s := fmt.Sprintf("%s: stop at junction %d C (critical %d C), memory %d C (critical %d C)", c.PCI, c.StopJ, c.CritJ, c.StopM, c.CritM)
+	critical := func(crit, set int) string {
+		if crit > 0 && set > crit {
+			return fmt.Sprintf("critical %d C; a stop is never higher, so the %d C that are set do not count", crit, set)
+		}
+		return fmt.Sprintf("critical %d C", crit)
+	}
+	s := fmt.Sprintf("%s: stop at junction %d C (%s), memory %d C (%s)", c.PCI, c.StopJ, critical(c.CritJ, c.SetJ), c.StopM, critical(c.CritM, c.SetM))
 	if c.CapW > 0 {
 		s += fmt.Sprintf(", power cap above %d W", c.CapW)
 	}

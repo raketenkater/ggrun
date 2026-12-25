@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/raketenkater/ggrun/pkg/claudesession"
+	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/websearch"
 )
 
@@ -156,5 +157,35 @@ func TestLiveResumeKeepsRecordedSearchOptOut(t *testing.T) {
 	rec.LaunchArgs = []string{"m.gguf", "--claude-code"}
 	if claudeLiveResumeSpec(rec).NoSearch {
 		t.Fatal("no recorded opt-out must leave search on")
+	}
+}
+
+// The search a launch was started with holds for its Claude Code session, also
+// for one resumed against the running server; a flag wins over the config file.
+func TestTypedSearchReachesTheSession(t *testing.T) {
+	isolateConfig(t)
+	optionConfigFile(t, "SEARCH_BACKEND=ddg", "SEARCH_SEARXNG_URL=http://saved.example.org")
+	typed := []string{"m.gguf", "--claude-code", "--search-backend", "searxng", "--search-searxng-url", "http://typed.example.org"}
+	check := func(from string, cfg *config.Config, backend, address string) {
+		t.Helper()
+		if b, u := claudeSearchSettings(cfg); b != backend || u != address {
+			t.Errorf("%s: search with %q at %q, want %q at %q", from, b, u, backend, address)
+		}
+	}
+	req, err := parseLaunchArgs(typed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("launch", req.config, "searxng", "http://typed.example.org")
+	check("resumed session", claudeLiveResumeSpec(claudesession.Record{SessionID: "s", LaunchArgs: typed}).config, "searxng", "http://typed.example.org")
+	check("config file", nil, "ddg", "http://saved.example.org")
+	if args := claudeSearchRecipeArgs(req.config); !strings.Contains(strings.Join(args, " "), "http://typed.example.org") {
+		t.Errorf("the printed command searches elsewhere: %q", args)
+	}
+	if req, err = parseLaunchArgs([]string{"m.gguf", "--search-backend=off"}); err != nil {
+		t.Fatal(err)
+	}
+	if args := claudeSearchRecipeArgs(req.config); args != nil {
+		t.Errorf("--search-backend=off still wires a search: %q", args)
 	}
 }

@@ -117,6 +117,10 @@ func TestTypedFlagWinsOverContradictingSavedValue(t *testing.T) {
 		{"cache on a card", "CPU_ONLY=on", "", "--kv-placement gpu", "--kv-placement gpu", "CPU_ONLY=on gives way to --kv-placement gpu"},
 		{"no card, saved cache", "KV_PLACEMENT=gpu", "", "--cpu", "--cpu", "KV_PLACEMENT=gpu gives way to --cpu"},
 		{"native loading", "MMAP=off", "", "--load-mode mlock", "--load-mode mlock", "MMAP=off gives way to --load-mode mlock"},
+		{"typed stop", "AMD_JUNCTION_CRIT_MARGIN_C=20", "", "--amd-junction-stop 95", "", "AMD_JUNCTION_CRIT_MARGIN_C=20 gives way to --amd-junction-stop 95"},
+		{"typed margin", "AMD_JUNCTION_STOP_C=80", "", "--amd-junction-margin 15", "", "AMD_JUNCTION_STOP_C=80 gives way to --amd-junction-margin 15"},
+		{"typed search address", "SEARCH_BACKEND=ddg", "", "--search-searxng-url http://s", "", "SEARCH_BACKEND=ddg gives way to --search-searxng-url http://s"},
+		{"the same search", "SEARCH_BACKEND=searxng", "", "--search-searxng-url http://s", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			optionFile(t, c.file)

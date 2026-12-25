@@ -41,6 +41,8 @@ func parserFlags() map[string]launchFlag {
 		"--benchmark":             {},
 		"--worker-benchmark":      {},
 		"--rounds":                {value: true, equalsCase: true},
+		// Kept for a resumed session; MergeArgs turns the search off as well.
+		"--no-claude-search": {},
 		// Removed: they say so, or do nothing.
 		"--ai-tune":      {},
 		"--retune":       {},
@@ -51,7 +53,7 @@ func parserFlags() map[string]launchFlag {
 	// The options without a --flag=value case.
 	spaceForm := []string{
 		"--calibrate", "--cgroup-headroom", "--cpu", "-cpu", "--force-spec-moe",
-		"--no-cached-config", "--no-claude-search", "--vision", "-vision",
+		"--no-cached-config", "--vision", "-vision",
 	}
 	for _, o := range config.Options {
 		if o.Route != config.Planned {

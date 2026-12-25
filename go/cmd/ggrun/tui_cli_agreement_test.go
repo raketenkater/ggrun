@@ -205,6 +205,8 @@ func fieldReachesArgv(t *testing.T, name string) bool {
 			v.SetInt(4321)
 		case reflect.Bool:
 			v.SetBool(!v.Bool())
+		case reflect.Map: // Options, by the names in config.Options
+			v.Set(reflect.ValueOf(map[string]string{"vision": "off"}))
 		default:
 			t.Fatalf("LaunchRequest.%s has kind %s, which this guard cannot probe", f, v.Kind())
 		}

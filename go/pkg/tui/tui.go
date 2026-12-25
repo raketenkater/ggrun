@@ -3590,10 +3590,18 @@ func (m *Model) applySetting(row settingRow, val string) {
 		m.message = fmt.Sprintf("Saved: %s = %s", row.label, val)
 		m.messageType = "info"
 	}
-	if o := row.option; o != nil && o.Key == "CPU_ONLY" { // fits and recommendations change
+	key := ""
+	if row.option != nil {
+		key = row.option.Key
+	}
+	switch key { // fits and recommendations change
+	case "CPU_ONLY", "RESERVED_GPUS", "AMD_LLAMA_SERVER":
 		m.caps = detectHardware()
 		m.models = loadRecognizedModels(m.modelDir, m.cacheDir, m.backend, m.caps)
 		m.rebuildMainList()
+		m.refreshRecommendations()
+	case "RAM_BUDGET":
+		m.ramBudgetMB = config.ParseBudgetMB(m.settingsCfg.RamBudget)
 		m.refreshRecommendations()
 	}
 	switch row.label {

@@ -33,6 +33,7 @@
 - `--yes` (`-y`) answers a launch's questions.
 - Config keys for options of a launch: `BATCH_SIZE`, `CACHE_RAM`, `CALIBRATE`, `CLAUDE_MAX_ACTIVE`, `CLAUDE_PROFILE`, `CLAUDE_REVIEWER`, `CPU_ONLY`, `CTX_CHECKPOINTS`, `FORCE_SPEC_MOE`, `MMAP`, `NO_CACHED_CONFIG`, `THREADS` and `UBATCH_SIZE`.
 - Config keys for options of `llama-server`: `CACHE_REUSE`, `CHECKPOINT_MIN_STEP`, `CONTEXT_SHIFT`, `CPU_RANGE`, `FLASH_ATTN`, `LAZY_MODE`, `MLOCK`, `OP_OFFLOAD`, `SPEC_DRAFT_N_MAX`, `SPEC_DRAFT_NGL`, `THREADS_BATCH` and `VERBOSITY`. One that the backend or the model cannot do is left out, and the launch names it.
+- Flags for what only the config file could set: `--amd-fan-service`, `--amd-junction-margin`, `--amd-junction-stop`, `--amd-llama-server`, `--amd-mem-stop`, `--amd-power-cap`, `--health-timeout`, `--ngram-stage-dir`, `--ngram-staging`, `--port-auto`, `--reserved-gpus`, `--search-backend`, `--search-searxng-url`, `--serve-hang-timeout` and `--support-model`.
 - TUI: Settings → Advanced (`s`, then `a`) for options that have no row elsewhere.
 - `auto` as the value of a flag or config key gives that value back to ggrun.
 - After a temperature stop because an AMD card's sensor became unreadable while serving, ggrun restarts the server under a new watchdog once every sensor, the power cap and the fan service pass the start check again; any other temperature stop stays final.

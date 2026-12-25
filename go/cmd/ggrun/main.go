@@ -1708,6 +1708,9 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 	if req.ClaudeReviewerOverride == claudeReviewerOff {
 		req.ClaudeReviewerDisabled = true
 	}
+	if cfg.PortAuto && cfg.IsExplicit("PORT_AUTO") && userExplicitBackendFlag(req, "--port-auto") {
+		req.portTyped = false // typed as well: --port names the first choice
+	}
 	if err := resolveKVCacheTypeFlags(req); err != nil {
 		return nil, err
 	}
@@ -8402,7 +8405,7 @@ func cmdLaunch(args []string) {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", sessionErr)
 			os.Exit(1)
 		}
-		sessionSpec.NoSearch = req.ClaudeSearchOff
+		sessionSpec.NoSearch, sessionSpec.config = req.ClaudeSearchOff, req.config
 		// The loop may replace these while the client runs.
 		clientServerArgs, clientCtx := serverArgs, strategy.ContextSize
 		beside := superviseBesideClient(func(stop <-chan struct{}) {
@@ -8461,7 +8464,7 @@ func cmdLaunch(args []string) {
 		// `claude` isn't installed — fall back to the copy-paste recipe.
 		// The serving loop below watches the backend from here on.
 		beside.stop()
-		printClaudeCodeRecipe(clientHost, claudeClientPort, serverArgs, strategy.ContextSize)
+		printClaudeCodeRecipe(req.config, clientHost, claudeClientPort, serverArgs, strategy.ContextSize)
 	}
 
 	fmt.Println("[launch] Press Ctrl+C to stop")
@@ -9260,7 +9263,7 @@ func launchPlanEnvironment(serverArgs []string, envPrefix string, backendPath ..
 // local ggrun endpoint. In Auto mode the port belongs to ggrun's loopback
 // router; normal turns stream to the main llama-server and hidden safety turns
 // go to the dedicated reviewer.
-func printClaudeCodeRecipe(host string, port int, serverArgs []string, resolvedCtx ...int) {
+func printClaudeCodeRecipe(cfg *config.Config, host string, port int, serverArgs []string, resolvedCtx ...int) {
 	actualCtx := 0
 	if len(resolvedCtx) > 0 {
 		actualCtx = resolvedCtx[0]
@@ -9303,7 +9306,7 @@ func printClaudeCodeRecipe(host string, port int, serverArgs []string, resolvedC
 	claudeArgs = claudeCodeWorkflowPromptArgs(claudeArgs)
 	claudeArgs = append(claudeCodePermissionArgs(claudeArgs), claudeArgs...)
 	claudeArgs = append(claudeArgs, "--disallowedTools", "WebSearch")
-	if search := claudeSearchRecipeArgs(); search != nil {
+	if search := claudeSearchRecipeArgs(cfg); search != nil {
 		claudeArgs = append(claudeArgs, search...)
 		fmt.Printf("  %s\n", formatCommand(append([]string{"claude"}, claudeArgs...)))
 	} else {
@@ -9589,8 +9592,13 @@ func runClaudeCodeClient(host string, port int, serverArgs, extraArgs []string, 
 	if !hasArg(extraArgs, "--disallowedTools") {
 		args = append([]string{"--disallowedTools", "WebSearch"}, args...)
 	}
-	searchBackend, searxngURL := claudeSearchSettings()
-	mcp, searchMsg := claudeCodeSearchMCPArgs(extraArgs, spec != nil && spec.NoSearch, searchBackend, searxngURL, checkBuiltinSearch)
+	if spec == nil {
+		spec = &claudeSessionSpec{}
+	}
+	searchBackend, searxngURL := claudeSearchSettings(spec.config)
+	mcp, searchMsg := claudeCodeSearchMCPArgs(extraArgs, spec.NoSearch, searchBackend, searxngURL, func() (string, error) {
+		return checkBuiltinSearch(searchBackend, searxngURL)
+	})
 	args = append(mcp, args...)
 	fmt.Println(searchMsg)
 	sessionArgs, err := claudeSessionArgs(spec, extraArgs, args)
