@@ -130,7 +130,11 @@ func verifiedScopeKeyString(model *placement.ModelProfile, be *backendInfo, caps
 	key := placement.NewCalibrationScopeKey(model, caps, opts, nil)
 	key.AdmissionRows = admissionRowsScope(be, caps)
 	key.PowerProfile = powerProfile
-	return key.String() + "-plan" + planLogicVersion
+	scope := key.String() + "-plan" + planLogicVersion
+	if cs := opts.CardSubset; cs != nil && cs.Cards > 0 { // GGRUN_PLANNER_LAYOUT
+		scope += fmt.Sprintf("-%s:%d", cs.Mode, cs.Cards)
+	}
+	return scope
 }
 
 // admissionUnknownError is a gated refusal for want of proof (an unverified

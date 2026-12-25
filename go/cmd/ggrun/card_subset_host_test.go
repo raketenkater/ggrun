@@ -180,6 +180,27 @@ func TestDryRunKeepsExpertsInRAM(t *testing.T) {
 	}
 }
 
+// A layout asked for once (GGRUN_PLANNER_LAYOUT) is replayed for that request
+// only: without it every card is used again.
+func TestDryRunForgetsARestrictedLayout(t *testing.T) {
+	launchOrderTestEnv(t)
+	oneLaunchFakeSMI(t)
+	launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "amd/moe-large/restricted once"}}, func(t *testing.T) {
+		dryRun := moeLargeDryRun(t, amdPlanMoELarge(4160, 5400), make([]int, 6), "0")
+		t.Setenv("GGRUN_PLANNER_LAYOUT", "layer:4")
+		plan, _, _ := dryRun()
+		saveVerifiedConfigForLaunch(plan.Config, plan.Req, plan.Model, plan.Backend, plan.Caps, plan.Strategy, plan.ServerArgv)
+		again, asked, said := dryRun()
+		if len(plan.Strategy.Devices) != 4 || !hostExpertCardPlan(plan.Strategy) || len(asked) != 1 || !slices.Equal(again.ServerArgv, plan.ServerArgv) {
+			t.Fatalf("the memory tool ran %d times\n%s\nfirst  %v\nsecond %v", len(asked), said, plan.ServerArgv, again.ServerArgv)
+		}
+		t.Setenv("GGRUN_PLANNER_LAYOUT", "")
+		if free, _, said := dryRun(); len(free.Strategy.Devices) != 6 || free.Strategy.NCPUMoE != 16 {
+			t.Fatalf("%s\nargv: %v", said, free.ServerArgv)
+		}
+	})
+}
+
 // A model whose weights fit, but by the estimate not its work memory: the memory
 // tool is asked with every expert on the cards before any go to RAM, with one
 // card and with three. Only its refusal costs experts.

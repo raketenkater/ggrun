@@ -369,6 +369,19 @@ func layouts(t *testing.T, path string) []string {
 	return out
 }
 
+// The plan saved by a launch restricted with GGRUN_PLANNER_LAYOUT is that
+// restriction's alone; without one the key is the general planner's.
+func TestCardSubsetRestrictionHasItsOwnVerifiedKey(t *testing.T) {
+	key := func(cs *placement.CardSubsetOptions) string {
+		return verifiedScopeKeyString(&placement.ModelProfile{Basename: "synthetic"}, &backendInfo{Identity: "build", Dialect: "rocm"},
+			&detect.Capabilities{}, placement.Options{CardSubset: cs}, "")
+	}
+	restricted := key(&placement.CardSubsetOptions{Mode: "layer", Cards: 3})
+	if free := key(nil); free != key(&placement.CardSubsetOptions{}) || free == restricted || restricted == key(&placement.CardSubsetOptions{Mode: "layer", Cards: 4}) {
+		t.Fatalf("keys %q and %q", free, restricted)
+	}
+}
+
 // The memory tool's rows of a card subset are read by device name: a shortage
 // on ROCm4, the third device of the argv, is card 4's.
 func TestCardSubsetPreflightMapsTheDeviceList(t *testing.T) {
