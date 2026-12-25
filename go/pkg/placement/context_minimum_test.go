@@ -387,6 +387,24 @@ func TestChosenMinimum(t *testing.T) {
 	}
 }
 
+// Only a plan with a dense model on the GPUs has that to lose to the minimum.
+func TestMinimumMovesDenseToRAM(t *testing.T) {
+	gpu, ram := &Strategy{Type: SingleGPU}, &Strategy{Type: DenseCPUOffload}
+	for _, c := range []struct {
+		name          string
+		before, after *Strategy
+		want          bool
+	}{
+		{"GPU to RAM", gpu, ram, !denseMinimumMayUseRAM},
+		{"RAM to RAM", ram, ram, false},
+		{"GPU to GPU", gpu, gpu, false},
+	} {
+		if got := MinimumMovesDenseToRAM(c.before, c.after); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 // More free RAM never gives a dense model the slower plan: its cache goes to
 // RAM in the smallest type, however much room there is.
 func TestDenseCacheInRAMStaysSmall(t *testing.T) {
