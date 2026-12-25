@@ -153,16 +153,21 @@ func TestRefreshRuntimeCachePolicyKeepsTheChosenPlan(t *testing.T) {
 	}
 }
 
-// A dense plan with its KV cache in RAM has both caches there: together they must
-// not take more than is free.
+// A dense plan with its KV cache in RAM has both caches there, also beside a GPU
+// that could hold the first: together they must not take more than is free.
 func TestPromptCacheLeavesRoomForAKVCacheInRAM(t *testing.T) {
-	caps, model, opts := minimumTestCaps(24000, 12000), minimumTestDense(6000, 262144), minimumTestOptions(t)
-	opts.ContextSize, opts.KVPlacement = 131072, "cpu"
-	s, err := Compute(caps, model, opts)
-	if err != nil || s.Type != DenseCPUOffload || s.CRAM == 0 {
-		t.Fatalf("the case needs a dense plan with both caches in RAM: %+v, %v", s, err)
-	}
-	if kvMB := computeKVTotalMB(model, s.ContextSize, s.KVType, false); kvMB < caps.RAM.FreeMB/3 || kvMB+s.CRAM > caps.RAM.FreeMB*9/10 {
-		t.Errorf("KV cache %d MiB and prompt cache %d MiB in %d MiB of free RAM", kvMB, s.CRAM, caps.RAM.FreeMB)
+	for _, tc := range []struct {
+		ramMB, cardMB int
+		kind          StrategyType
+	}{{24000, 12000, DenseCPUOffload}, {16000, 24000, SingleGPU}} {
+		caps, model, opts := minimumTestCaps(tc.ramMB, tc.cardMB), minimumTestDense(6000, 262144), minimumTestOptions(t)
+		opts.ContextSize, opts.KVPlacement = 131072, "cpu"
+		s, err := Compute(caps, model, opts)
+		if err != nil || s.Type != tc.kind || s.KVPlacement != "cpu" || s.CRAM == 0 {
+			t.Fatalf("the case needs a %s plan with both caches in RAM: %+v, %v", tc.kind, s, err)
+		}
+		if kvMB := computeKVTotalMB(model, s.ContextSize, s.KVType, false); kvMB < caps.RAM.FreeMB/3 || kvMB+s.CRAM > caps.RAM.FreeMB*9/10 {
+			t.Errorf("%s: KV cache %d MiB and prompt cache %d MiB in %d MiB of free RAM", tc.kind, kvMB, s.CRAM, caps.RAM.FreeMB)
+		}
 	}
 }

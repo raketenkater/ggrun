@@ -2807,7 +2807,11 @@ func buildSingleGPU(s *Strategy, caps *detect.Capabilities, model *ModelProfile,
 			// bare CRAM (the Qwen3.8 27B crash: server OOM'd against its own ~11 GB
 			// scope). Set it so computeCRAM and the post-launch resize see the real
 			// resident host cost.
-			s.PlannedHostFootprintMB = residentHostFootprintMB(model, s.UBatchSize, totalSizeMB, 0, s.MaxCheckpoints, s.Parallel, s.ContextSize, s.MeasuredCheckpointMB)
+			cpuKVMB := 0
+			if s.KVPlacement == "cpu" {
+				cpuKVMB = kvTotalMB
+			}
+			s.PlannedHostFootprintMB = residentHostFootprintMB(model, s.UBatchSize, totalSizeMB, cpuKVMB, s.MaxCheckpoints, s.Parallel, s.ContextSize, s.MeasuredCheckpointMB)
 			return s, nil
 		}
 	}
