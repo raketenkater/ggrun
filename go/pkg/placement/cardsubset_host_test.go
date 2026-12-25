@@ -171,6 +171,33 @@ func TestBetterHostExpertPlan(t *testing.T) {
 	}
 }
 
+// The minimum context is one agent's. A typed slot count is kept and gets it for
+// every slot, on more cards or with experts in RAM; an automatic one costs
+// neither.
+func TestCardSubsetMinimumCountsPerSlot(t *testing.T) {
+	for _, c := range []struct {
+		expertMB     int64
+		typed, auto  int
+		cards, slots int
+		inRAM        bool
+	}{
+		{1680, 1, 0, 3, 1, false},
+		{1680, 4, 0, 4, 4, false},
+		{1680, 0, 4, 3, 4, false},
+		{2950, 1, 0, 5, 1, false},
+		{2950, 4, 0, 5, 4, true},
+		{2950, 0, 4, 5, 1, false},
+	} {
+		caps, model, opts := subsetTestCaps(8, 8, 4, 4, 16), subsetTestModel(48, c.expertMB), subsetTestOptions(t)
+		opts.Parallel, opts.AutoParallel, opts.ParallelSlotTarget = max(c.typed, c.auto), c.auto > 0, 65536
+		s := mustCompute(t, caps, model, opts)
+		if len(s.Devices) != c.cards || s.Parallel != c.slots || s.ContextSize < max(1, c.typed)*cardSubsetContextFloor || s.NCPUMoE > 0 != c.inRAM {
+			t.Errorf("%d MiB for %d typed or %d automatic slots: %d cards, %d slots, %d tokens, %d layers in RAM (%s)", c.expertMB, c.typed, c.auto,
+				len(s.Devices), s.Parallel, s.ContextSize, s.NCPUMoE, s.LayoutNote)
+		}
+	}
+}
+
 // What the user typed stays as typed.
 func TestHostExpertsKeepTypedValues(t *testing.T) {
 	caps, model, opts := hostSubsetTest(t, 8, 8, 4, 4, 16, 8)

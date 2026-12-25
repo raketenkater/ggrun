@@ -28,7 +28,8 @@ import (
 // exact-context pass (computeResolvedStrategyCore calls planCardSubsetLayout),
 // so headroom, KV type, batch and host policy are the ones of every other plan.
 
-// cardSubsetContextFloor is the least automatic context the planner accepts.
+// cardSubsetContextFloor is the least automatic context the planner accepts for
+// one agent (server slot).
 const cardSubsetContextFloor = 204800
 
 // cardSubsetTag scopes evidence measured under a card-subset plan. Another set
@@ -265,10 +266,12 @@ func planCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options
 		p.quality = qualities[0]
 		unlimited := opts
 		unlimited.AutoContextMax = 0
-		p.floor = min(cardSubsetContextFloor, autoContextCapForSlots(model, unlimited, 1))
-		if limit := p.cap(p.slots()); limit < p.floor {
-			return nil, subsetForeignNote(fmt.Errorf("the context is limited to %d tokens, below the %d the cards are chosen for", limit, p.floor))
+		perSlot := min(cardSubsetContextFloor, autoContextCapForSlots(model, unlimited, 1))
+		limit := p.cap(p.slots())
+		if limit < perSlot {
+			return nil, subsetForeignNote(fmt.Errorf("the context is limited to %d tokens, below the %d the cards are chosen for", limit, perSlot))
 		}
+		p.floor = min(perSlot*max(1, p.slots()), limit)
 	}
 
 	s, why, err := p.choose()
@@ -307,6 +310,14 @@ func (p *subsetPlanner) slots() int {
 		return 1
 	}
 	return p.opts.Parallel
+}
+
+// wanted is the context the cards are chosen at, in words.
+func (p *subsetPlanner) wanted() string {
+	if n := p.slots(); p.auto && n > 1 {
+		return fmt.Sprintf("%d tokens for %d slots", p.floor, n)
+	}
+	return fmt.Sprintf("%d tokens", p.floor)
 }
 
 func (p *subsetPlanner) cap(slots int) int {
@@ -353,7 +364,7 @@ func (p *subsetPlanner) choose() (s *Strategy, why string, err error) {
 	if err != nil {
 		return nil, "", err
 	}
-	why += fmt.Sprintf("fewest cards that hold %d tokens, best links first", p.floor)
+	why += fmt.Sprintf("fewest cards that hold %s, best links first", p.wanted())
 	if p.opts.CardSubset.Cards > 0 {
 		why = fmt.Sprintf("restricted to %s:%d", layoutSplitLayer, p.opts.CardSubset.Cards)
 	}
@@ -622,9 +633,9 @@ func (p *subsetPlanner) noFitNote(largest int) string {
 		basis = "after a memory refusal"
 	}
 	if n := p.opts.CardSubset.Cards; n > 0 {
-		return fmt.Sprintf("layout: %s %s:%d does not hold %d tokens, so the general planner runs; %s fully in the memory of %d cards", basis, layoutSplitLayer, n, p.floor, stays, n)
+		return fmt.Sprintf("layout: %s %s:%d does not hold %s, so the general planner runs; %s fully in the memory of %d cards", basis, layoutSplitLayer, n, p.wanted(), stays, n)
 	}
-	return fmt.Sprintf("layout: %s the selected cards do not hold %d tokens, so the general planner runs; %s fully in card memory", basis, p.floor, stays)
+	return fmt.Sprintf("layout: %s the selected cards do not hold %s, so the general planner runs; %s fully in card memory", basis, p.wanted(), stays)
 }
 
 // planCardSubsetLayout is the planner's part of one exact-context pass: it
