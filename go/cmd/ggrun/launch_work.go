@@ -424,6 +424,10 @@ const learnedReplanEnv = "GGRUN_LEARNED_REPLAN"
 // OOM during its post-load verification, so that relaunch cannot repeat.
 const verifyOOMReplanEnv = "GGRUN_VERIFY_OOM_REPLAN"
 
+// relaunchMarkers concern one launch that started over. A ggrun started inside
+// the Claude Code session it serves is another one and must not inherit them.
+var relaunchMarkers = []string{backendFormatRetryEnv, learnedReplanEnv, verifyOOMReplanEnv, contextFallbackEnv}
+
 // shouldRelaunchAfterVerificationOOM allows one automatic relaunch when the
 // verification OOM was learned as a reserve, this launch has not relaunched for
 // it already, and the failed backend's memory was released.

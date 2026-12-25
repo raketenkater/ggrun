@@ -3227,6 +3227,19 @@ func TestClaudeCodeEnvDisablesIdleTimeoutForLocalBackend(t *testing.T) {
 	}
 }
 
+// A ggrun started inside the Claude Code session is another launch.
+func TestClaudeCodeEnvDropsRelaunchMarkers(t *testing.T) {
+	for _, marker := range relaunchMarkers {
+		t.Setenv(marker, "1")
+	}
+	env := claudeCodeEnv("127.0.0.1", 1, nil, 0)
+	for _, marker := range relaunchMarkers {
+		if envHasPrefix(env, marker+"=") {
+			t.Errorf("the session inherits %s", marker)
+		}
+	}
+}
+
 func envContains(env []string, want string) bool {
 	for _, kv := range env {
 		if kv == want {

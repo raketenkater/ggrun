@@ -60,6 +60,7 @@
 
 ### Fixed
 
+- A `ggrun` started inside Claude Code no longer takes over the relaunch markers of the launch that serves it.
 - The dry run prints the server command with the loading flags the start passes (`--load-mode`).
 - After an engine update the first-start check runs again, also when the server command is unchanged.
 - Backends loaded through the library hub find the rocBLAS and hipBLASLt kernel folders that lie beside their libraries.

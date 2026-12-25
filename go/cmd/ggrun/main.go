@@ -9196,7 +9196,11 @@ func claudeCodeEnv(host string, port int, serverArgs []string, actualCtx int) []
 		host = "127.0.0.1"
 	}
 	base := "http://" + net.JoinHostPort(host, strconv.Itoa(port))
-	return claudeClientProfileAt(serverArgs, actualCtx, base).Environment(base, "ggrun", os.Environ())
+	inherited := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		key, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(relaunchMarkers, key)
+	})
+	return claudeClientProfileAt(serverArgs, actualCtx, base).Environment(base, "ggrun", inherited)
 }
 
 // claudeDefaultEffort maps the default effort onto the served model's levels.
