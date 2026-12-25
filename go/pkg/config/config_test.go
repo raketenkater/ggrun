@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -638,7 +639,7 @@ func TestMixedModeKeysAreRefusedOrNamed(t *testing.T) {
 		t.Error("LoadPersisted read a file with the old name of a limit")
 	}
 
-	if cfg, err := load("AMD_MEM_STOP_C=80\n"); err != nil || cfg.LeftoverNote() != "" {
+	if cfg, err := load("AMD_MEM_STOP_C=80\n"); err != nil || len(cfg.Notes()) != 0 {
 		t.Fatalf("no such key: %v", err)
 	}
 	t.Setenv("GGRUN_MIXED_QUEUE_HOLD_FILE", "/var/tmp/HOLD")
@@ -647,8 +648,8 @@ func TestMixedModeKeysAreRefusedOrNamed(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = "ignored config keys: MIXED_CARDS, MIXED_QUEUE_HOLD_FILE, MIXED_RAM_OFFLINE_FIX, MIXED_RAM_WAIVER_FILE, MIXED_REQUIRE_RAM_OFFLINE, MIXED_VENDOR_VULKAN"
-	if got := cfg.LeftoverNote(); got != want {
-		t.Errorf("note %q, want %q", got, want)
+	if got := cfg.Notes(); !slices.Equal(got, []string{want}) {
+		t.Errorf("notes %q, want %q", got, want)
 	}
 }
 

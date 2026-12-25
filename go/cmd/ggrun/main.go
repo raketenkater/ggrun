@@ -522,7 +522,7 @@ func loadConfigOrExit() *config.Config {
 		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
 		os.Exit(2)
 	}
-	warnLeftoverKeys(cfg)
+	printConfigNotes(cfg)
 	return cfg
 }
 
@@ -535,12 +535,15 @@ func (req *launchRequest) loadConfig() (*config.Config, error) {
 	return config.Load()
 }
 
-var leftoverKeysWarned sync.Once
+var configNotes sync.Map // the lines printed so far
 
-// warnLeftoverKeys names config keys that no longer do anything, once.
-func warnLeftoverKeys(cfg *config.Config) {
-	if note := cfg.LeftoverNote(); note != "" {
-		leftoverKeysWarned.Do(func() { fmt.Fprintln(os.Stderr, "[config] "+note) })
+// printConfigNotes prints what the user must know about the config, each line
+// once: a launch parses its arguments more than once.
+func printConfigNotes(cfg *config.Config) {
+	for _, note := range cfg.Notes() {
+		if _, printed := configNotes.LoadOrStore(note, true); !printed {
+			fmt.Fprintln(os.Stderr, "[config] "+note)
+		}
 	}
 }
 
@@ -1024,8 +1027,8 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
-	warnLeftoverKeys(cfg)
 	args, passedOn, err := cfg.MergeArgs(args)
+	printConfigNotes(cfg)
 	if err != nil {
 		return nil, err
 	}

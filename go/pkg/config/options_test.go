@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -86,6 +87,70 @@ func TestMergeArgsFlagOverFileOverAuto(t *testing.T) {
 				t.Errorf("assume yes %v, port %d; want %v, %d", cfg.AssumeYes, cfg.Port, c.yes, c.port)
 			}
 		})
+	}
+}
+
+// A typed flag wins over a saved value also when the two are different options
+// that cannot both hold. One line says what gave way.
+func TestTypedFlagWinsOverContradictingSavedValue(t *testing.T) {
+	for _, c := range []struct {
+		name, file, env, typed string
+		args, note             string
+	}{
+		{"step above the typed batch", "UBATCH_SIZE=1024", "", "-b 512", "-b 512", "UBATCH_SIZE=1024 gives way to -b 512"},
+		{"environment", "", "UBATCH_SIZE=1024", "--batch-size=512", "--batch-size=512", "UBATCH_SIZE=1024 gives way to --batch-size 512"},
+		{"after --", "UBATCH_SIZE=1024", "", "-- -b 512", "-- -b 512", "UBATCH_SIZE=1024 gives way to -b 512"},
+		{"step below the typed batch", "UBATCH_SIZE=256", "", "-b 512", "--ubatch-size 256 -b 512", ""},
+		{"both typed", "UBATCH_SIZE=1024", "", "-b 512 -ub 2048", "-b 512 -ub 2048", ""},
+		{"typed auto", "UBATCH_SIZE=1024", "", "-b auto", "--ubatch-size 1024", ""},
+		{"no number", "UBATCH_SIZE=1024", "", "-b many", "--ubatch-size 1024 -b many", ""},
+		{"cache on the GPU", "KV_PLACEMENT=gpu", "", "-nkvo", "-nkvo", "KV_PLACEMENT=gpu gives way to -nkvo"},
+		{"cache in RAM", "KV_PLACEMENT=cpu", "", "--no-kv-offload", "--no-kv-offload", ""},
+		{"cache in RAM, denied", "KV_PLACEMENT=cpu", "", "--no-kv-offload=false", "--no-kv-offload=false", "KV_PLACEMENT=cpu gives way to --no-kv-offload"},
+		{"one agent", "PARALLEL=4", "", "--claude-profile agent-interactive", "--claude-profile agent-interactive", "PARALLEL=4 gives way to --claude-profile agent-interactive"},
+		{"several agents", "PARALLEL=4", "", "--claude-profile agent-parallel", "--claude-profile agent-parallel", ""},
+		{"server program", "BACKEND=ik_llama", "", "--server-bin srv", "--server-bin srv", "BACKEND=ik_llama gives way to --server-bin srv"},
+		{"backend", "LLAMA_SERVER=srv", "", "--backend ik_llama", "--backend ik_llama", ""}, // used if it is one
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			optionFile(t, c.file)
+			key, saved, _ := strings.Cut(cmp.Or(c.env, c.file), "=")
+			if c.env != "" {
+				t.Setenv("GGRUN_"+key, saved)
+			}
+			cfg := mustLoad(t)
+			args, _, err := cfg.MergeArgs(strings.Fields(c.typed))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(args, " "); got != c.args {
+				t.Errorf("args %q, want %q", got, c.args)
+			}
+			if got := strings.Join(cfg.Notes(), "\n"); got != c.note {
+				t.Errorf("note %q, want %q", got, c.note)
+			}
+			want := saved
+			if c.note != "" {
+				want = Auto
+			}
+			if got := cfg.Option(key); got != want {
+				t.Errorf("%s is %q now, want %q", key, got, want)
+			}
+		})
+	}
+	for _, pair := range clashes {
+		first, second := Defaults().setting(pair.first, nil), Defaults().setting(pair.second, nil)
+		if first.place != notSet || second.place != notSet {
+			t.Errorf("the defaults of %s and %s count as set", pair.first, pair.second)
+		}
+		for _, name := range []string{pair.first, pair.second} {
+			if _, ok := findOption(func(o Option) bool { return o.Name == name }); !ok {
+				t.Errorf("%s is no option", name)
+			}
+		}
+		if o, _ := findOption(func(o Option) bool { return o.Name == pair.first }); o.Key == "" {
+			t.Errorf("%s cannot be saved, so it never gives way", pair.first)
+		}
 	}
 }
 

@@ -154,6 +154,31 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 	}
 }
 
+// A saved value that contradicts a typed flag of another option gives way, in
+// the plan and in the launch, and one line says so.
+func TestSavedStepGivesWayToTypedBatch(t *testing.T) {
+	launchOrderTestEnv(t)
+	oneLaunchFakeSMI(t)
+	launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "typed-batch"}}, func(t *testing.T) {
+		model := amdPlanDense27B()
+		optionConfigFile(t, "LLM_UBATCH_SIZE=1024")
+		args := []string{model.Path, "--port", strconv.Itoa(oneLaunchFreePort(t)), "-b", "512"}
+		for _, launch := range []bool{false, true} {
+			configNotes.Clear()
+			said := captureStderr(t, func() {
+				argv, _ := oneLaunchArgv(t, oneLaunchNVIDIA24, model, 600, launch, args)
+				batch, step := serverValue(t, argv, "-b", "--batch-size"), serverValue(t, argv, "-ub", "--ubatch-size")
+				if batch != "512" || step != "512" {
+					t.Errorf("launch %v: batch %s, step %s", launch, batch, step)
+				}
+			})
+			if got := strings.Count(said, "[config] UBATCH_SIZE=1024 gives way to -b 512\n"); got != 1 {
+				t.Errorf("launch %v: said %d times:\n%s", launch, got, said)
+			}
+		}
+	})
+}
+
 // A launch saves its plan for the next ones. A placement the user typed belongs
 // to its own launch: the next one without the flag gets the plain plan again.
 func TestTypedPlacementEndsWithItsLaunch(t *testing.T) {

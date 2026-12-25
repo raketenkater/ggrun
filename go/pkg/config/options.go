@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -381,16 +382,19 @@ func (o Option) Choices() []string {
 }
 
 // Option is the value a key of Options is set to, or Auto while ggrun decides:
-// the key is not set, or set to what it is by default.
+// the key is not set, or the file says what it is by default (Save writes many
+// keys that nobody chose).
 func (c *Config) Option(key string) string {
-	switch v := c.value(key); v {
-	case Defaults().value(key):
+	v := c.value(key)
+	switch {
+	case v == Defaults().value(key) && (c.sources[key] != "env" || v == ""):
 		return Auto
-	case "true":
+	case v == "true":
 		return "on"
-	default:
-		return v
+	case v == "false":
+		return "off"
 	}
+	return v
 }
 
 // SavedKeys are the options of a launch that are set here, by their keys.
@@ -415,37 +419,147 @@ func (c *Config) SetOption(key, value, source string) error {
 	return setConfigValue(c, key, value, source)
 }
 
+// setting is what the user set an option to.
+type setting struct {
+	option Option
+	value  string
+	text   string // as the user wrote it: --batch-size 512 or BATCH_SIZE=512
+	place  int
+}
+
+// The places of a setting; a higher one wins.
+const (
+	notSet = iota
+	inFile
+	inEnv
+	onCommandLine
+)
+
+// clashes are pairs of options that cannot both hold. The one from the lower
+// place gives way, the first of two from the same place. Two typed ones are
+// left to the parser.
+var clashes = []struct {
+	first, second string
+	when          func(first, second string) bool // of the two values
+	typedOnly     bool                            // two saved ones can both hold
+	firstOnly     bool                            // the second never gives way
+}{
+	// The server would lower the step to the batch.
+	{first: "ubatch-size", second: "batch-size", when: func(ubatch, batch string) bool {
+		u, _ := strconv.Atoi(ubatch)
+		b, err := strconv.Atoi(batch)
+		return err == nil && b < u
+	}},
+	{first: "kv-placement", second: "kv-offload", when: func(place, offload string) bool { return (place == "gpu") != (offload == "on") }},
+	{first: "parallel", second: "claude-profile", when: func(_, profile string) bool { return profile == "agent-interactive" }, firstOnly: true},
+	{first: "backend", second: "server-bin", when: func(_, _ string) bool { return true }, typedOnly: true, firstOnly: true},
+}
+
+// setting is what the user set an option to, on the command line or here.
+func (c *Config) setting(name string, given map[string]setting) setting {
+	if s, ok := given[name]; ok {
+		return s
+	}
+	o, _ := findOption(func(o Option) bool { return o.Name == name })
+	value := c.Option(o.Key)
+	if value == Auto {
+		return setting{}
+	}
+	s := setting{option: o, value: value, text: o.Key + "=" + value, place: inFile}
+	if c.sources[o.Key] == "env" {
+		s.place = inEnv
+	}
+	return s
+}
+
+// settle takes back the saved values that contradict another setting.
+func (c *Config) settle(given map[string]setting) error {
+	for _, pair := range clashes {
+		loser, winner := c.setting(pair.first, given), c.setting(pair.second, given)
+		if loser.place == notSet || winner.place == notSet || !pair.when(loser.value, winner.value) {
+			continue
+		}
+		if winner.place < loser.place {
+			if pair.firstOnly {
+				continue
+			}
+			loser, winner = winner, loser
+		}
+		if loser.place == onCommandLine || pair.typedOnly && winner.place != onCommandLine {
+			continue
+		}
+		if err := c.reset(loser.option); err != nil {
+			return err
+		}
+		c.gaveWay = append(c.gaveWay, loser.text+" gives way to "+winner.text)
+	}
+	return nil
+}
+
+// reset leaves an option to ggrun again.
+func (c *Config) reset(o Option) error {
+	value := Auto
+	if o.knowsAuto() {
+		value = Defaults().value(o.Key)
+	}
+	return setConfigValue(c, o.Key, value, "default")
+}
+
+// Notes are the lines for the user about this config: what gave way to a typed
+// flag, and the keys that do nothing.
+func (c *Config) Notes() []string {
+	notes := slices.Clone(c.gaveWay)
+	if len(c.leftover) > 0 {
+		notes = append(notes, "ignored config keys: "+strings.Join(slices.Sorted(slices.Values(c.leftover)), ", "))
+	}
+	return notes
+}
+
 // MergeArgs joins what the user typed for a launch with this config. A typed
-// flag wins over the config file, the config file over the automatic value.
+// flag wins over the config file, the config file over the automatic value, and
+// a saved value that contradicts a typed one is taken back.
 //
 // A flag that sets a config value is taken out of the arguments and set here,
 // and so is a typed "auto" the flag's reader does not know. An option of the
 // config file without a field in Config goes the other way and becomes a flag:
 // in front of args where parseLaunchArgs reads it, in passedOn where the server
 // does.
-func (c *Config) MergeArgs(typed []string) (args, passedOn []string, err error) {
-	given := map[string]bool{}
+func (c *Config) MergeArgs(argv []string) (args, passedOn []string, err error) {
+	given := map[string]setting{}
 	forServer := false // everything after "--"
-	for i := 0; i < len(typed); i++ {
-		flag, value, inline := strings.Cut(typed[i], "=")
+	for i := 0; i < len(argv); i++ {
+		flag, value, inline := strings.Cut(argv[i], "=")
+		forServer = forServer || argv[i] == "--"
 		o, known := OptionByFlag(flag)
-		if known {
-			given[o.Name] = true
-		}
-		forServer = forServer || typed[i] == "--"
-		if forServer || !known {
-			args = append(args, typed[i])
+		if !known {
+			args = append(args, argv[i])
 			continue
 		}
-		last := i // the argument that holds the value
-		if o.Kind == Switch && value == "" {
-			value = "on"
-		} else if o.Kind != Switch && slices.Contains(o.Flags, flag) && !inline && i+1 < len(typed) {
-			last, value = i+1, typed[i+1]
+		last, text := i, flag // last is the argument that holds the value
+		switch turnsOff := slices.Contains(o.NoValue, flag); {
+		case o.Kind == Switch:
+			value = cmp.Or(value, "on")
+			if v, err := o.normalize(value); err == nil && v != "" {
+				value = v
+				if turnsOff {
+					value = map[string]string{"on": "off", "off": "on"}[v]
+				}
+			}
+		case turnsOff:
+			value = "off"
+		default:
+			if !inline && i+1 < len(argv) {
+				last, value = i+1, argv[i+1]
+			}
+			text += " " + value
 		}
 		toAuto := strings.EqualFold(value, Auto) && !o.knowsAuto()
-		if !toAuto && o.Route != FromConfig {
-			args = append(args, typed[i])
+		given[o.Name] = setting{option: o, value: value, text: text, place: onCommandLine}
+		if toAuto {
+			given[o.Name] = setting{}
+		}
+		if forServer || !toAuto && o.Route != FromConfig {
+			args = append(args, argv[i])
 			continue
 		}
 		if value == "" {
@@ -458,16 +572,20 @@ func (c *Config) MergeArgs(typed []string) (args, passedOn []string, err error) 
 		}
 		i = last
 	}
-	var fromFile []string
+	if err := c.settle(given); err != nil {
+		return nil, nil, err
+	}
+	var saved []string
 	for _, o := range Options {
 		value := c.options[o.Key]
+		_, isTyped := given[o.Name]
 		switch {
-		case value == "" || given[o.Name]:
+		case value == "" || isTyped:
 		case o.Route == Planned:
-			fromFile = append(fromFile, o.flagArgs(value)...)
+			saved = append(saved, o.flagArgs(value)...)
 		case o.Route == PassedOn:
 			passedOn = append(passedOn, o.flagArgs(value)...)
 		}
 	}
-	return append(fromFile, args...), passedOn, nil
+	return append(saved, args...), passedOn, nil
 }

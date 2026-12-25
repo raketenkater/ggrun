@@ -121,8 +121,9 @@ type Config struct {
 	// provenance next to the merged value lets `config show` report the source
 	// of each individual setting rather than guessing from file/env existence.
 	sources map[string]string
-	// leftover are the MIXED_ keys that are set but no longer read.
-	leftover []string
+	// leftover are the MIXED_ keys that are set but no longer read, gaveWay the
+	// saved values that contradicted a typed flag.
+	leftover, gaveWay []string
 }
 
 // DefaultKeys is the display order for config show.
@@ -633,14 +634,6 @@ func (c *Config) leftoverKey(key, val string) error {
 		c.leftover = append(c.leftover, key)
 	}
 	return nil
-}
-
-// LeftoverNote is one line that names the leftover MIXED_ keys, or "".
-func (c *Config) LeftoverNote() string {
-	if len(c.leftover) == 0 {
-		return ""
-	}
-	return "ignored config keys: " + strings.Join(slices.Sorted(slices.Values(c.leftover)), ", ")
 }
 
 func parseNonNegativeInt(val string) (int, error) {

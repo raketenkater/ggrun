@@ -33,6 +33,9 @@ A `llama-server` flag that ggrun does not plan with, such as `--flash-attn off` 
 place of ggrun's own flag. `-ot` rules come before ggrun's, which place the tensors yours
 leave open; `--n-cpu-moe` and `--cpu-moe` replace ggrun's rules.
 
+A flag wins over a saved value, also over one that contradicts it under another name: with
+`UBATCH_SIZE=1024` in the config, `-b 512` runs without that step and the launch says so.
+
 ```bash
 # Backends
 ggrun --backend ik_llama model.gguf
