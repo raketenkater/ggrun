@@ -305,9 +305,12 @@ func TestTypedPlacementEndsWithItsLaunch(t *testing.T) {
 			if slices.Equal(p.ServerArgv, plain) {
 				t.Errorf("%v changes nothing: the case proves nothing", typed)
 			}
-			// What a launch that serves keeps (verifyAndActivateLaunch).
-			if err := placement.SavePlacementCache(p.Strategy.PlacementCachePath, placement.StrategyToCacheEntry(p.Strategy)); err != nil {
-				t.Fatal(err)
+			// What a launch that serves keeps (verifyAndActivateLaunch). The path
+			// is empty when it started from the saved plan of an equal launch.
+			if path := p.Strategy.PlacementCachePath; path != "" {
+				if err := placement.SavePlacementCache(path, placement.StrategyToCacheEntry(p.Strategy)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			saveVerifiedConfigForLaunch(p.Config, p.Req, model, p.Backend, p.Caps, p.Strategy, p.ServerArgv)
 			if again := plan(typed...); !again.Strategy.VerifiedConfigReused || !slices.Equal(again.ServerArgv, p.ServerArgv) {
