@@ -332,9 +332,10 @@ func mapTensorRules(args []string, change func(rules string) string) []string {
 	return out
 }
 
-// daemonKeys are the config keys the daemon plans with (computeServerArgs) or
-// watches the cards with.
+// daemonKeys are the config keys the daemon plans with (computeServerArgs),
+// watches the cards with, or refuses to start with.
 var daemonKeys = []string{
+	"CPU_ONLY",
 	"CTX_SIZE", "KV_PLACEMENT", "KV_QUALITY", "SWA_FULL", "SPEC", "VISION", "HOST", "BACKEND", "LLAMA_SERVER",
 	"RAM_BUDGET", "RAM_LIMIT_PERCENT", "RAM_HEADROOM", "VRAM_HEADROOM",
 	"RESERVED_GPUS", "AMD_JUNCTION_STOP_C", "AMD_JUNCTION_CRIT_MARGIN_C", "AMD_MEM_STOP_C", "AMD_POWER_CAP_W", "AMD_FAN_SERVICE",

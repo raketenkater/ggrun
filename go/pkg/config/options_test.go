@@ -93,11 +93,13 @@ func TestMergeArgsFlagOverFileOverAuto(t *testing.T) {
 // A typed flag wins over a saved value also when the two are different options
 // that cannot both hold. One line says what gave way.
 func TestTypedFlagWinsOverContradictingSavedValue(t *testing.T) {
+	proved := map[string]bool{} // "saved typed" of the cases where the saved one gives way
 	for _, c := range []struct {
 		name, file, env, typed string
 		args, note             string
 	}{
 		{"step above the typed batch", "UBATCH_SIZE=1024", "", "-b 512", "-b 512", "UBATCH_SIZE=1024 gives way to -b 512"},
+		{"batch below the typed step", "BATCH_SIZE=512", "", "-ub 1024", "-ub 1024", "BATCH_SIZE=512 gives way to -ub 1024"},
 		{"environment", "", "UBATCH_SIZE=1024", "--batch-size=512", "--batch-size=512", "UBATCH_SIZE=1024 gives way to --batch-size 512"},
 		{"after --", "UBATCH_SIZE=1024", "", "-- -b 512", "-- -b 512", "UBATCH_SIZE=1024 gives way to -b 512"},
 		{"step below the typed batch", "UBATCH_SIZE=256", "", "-b 512", "--ubatch-size 256 -b 512", ""},
@@ -113,6 +115,13 @@ func TestTypedFlagWinsOverContradictingSavedValue(t *testing.T) {
 		{"backend", "LLAMA_SERVER=srv", "", "--backend ik_llama", "--backend ik_llama", ""}, // used if it is one
 		{"a card by number", "CPU_ONLY=on", "", "--gpus 1", "--gpus 1", "CPU_ONLY=on gives way to --gpus 1"},
 		{"layers on a card", "CPU_ONLY=on", "", "-ngl 20", "-ngl 20", "CPU_ONLY=on gives way to -ngl 20"},
+		{"cards by share", "CPU_ONLY=on", "", "--tensor-split 3,1", "--tensor-split 3,1", "CPU_ONLY=on gives way to --tensor-split 3,1"},
+		{"the main card", "CPU_ONLY=on", "", "-mg 1", "-mg 1", "CPU_ONLY=on gives way to -mg 1"},
+		{"layers over cards", "CPU_ONLY=on", "", "--split-mode layer", "--split-mode layer", "CPU_ONLY=on gives way to --split-mode layer"},
+		{"no split", "CPU_ONLY=on", "", "--split-mode none", "--cpu --split-mode none", ""},
+		{"split by tensor", "FLASH_ATTN=off", "", "--split-mode tensor", "--split-mode tensor", "FLASH_ATTN=off gives way to --split-mode tensor"},
+		{"compressed cache", "FLASH_ATTN=off", "", "--kv-quality mid", "--kv-quality mid", "FLASH_ATTN=off gives way to --kv-quality mid"},
+		{"no flash attention", "KV_QUALITY=mid", "", "-fa off", "-fa off", "KV_QUALITY=mid gives way to -fa off"},
 		{"no device", "CPU_ONLY=on", "", "--device none", "--cpu --device none", ""},
 		{"a device", "CPU_ONLY=on", "", "--device CUDA0", "--device CUDA0", "CPU_ONLY=on gives way to --device CUDA0"},
 		{"no layer on a card", "CPU_ONLY=on", "", "-ngl 0", "--cpu -ngl 0", ""},
@@ -151,9 +160,21 @@ func TestTypedFlagWinsOverContradictingSavedValue(t *testing.T) {
 			if got := cfg.Option(key); got != want {
 				t.Errorf("%s is %q now, want %q", key, got, want)
 			}
+			for _, arg := range strings.Fields(c.typed) {
+				flag, _, _ := strings.Cut(arg, "=")
+				o, _ := OptionByFlag(flag)
+				s, _ := optionByKey(key)
+				proved[s.Name+" "+o.Name] = proved[s.Name+" "+o.Name] || c.note != ""
+			}
 		})
 	}
 	for _, pair := range clashes {
+		if !proved[pair.first+" "+pair.second] {
+			t.Errorf("no case where a saved %s gives way to a typed %s", pair.first, pair.second)
+		}
+		if second, _ := findOption(func(o Option) bool { return o.Name == pair.second }); !pair.firstOnly && second.Key != "" && !proved[pair.second+" "+pair.first] {
+			t.Errorf("no case where a saved %s gives way to a typed %s", pair.second, pair.first)
+		}
 		first, second := Defaults().setting(pair.first, nil), Defaults().setting(pair.second, nil)
 		if first.place != notSet || second.place != notSet {
 			t.Errorf("the defaults of %s and %s count as set", pair.first, pair.second)
@@ -172,6 +193,7 @@ func TestTypedFlagWinsOverContradictingSavedValue(t *testing.T) {
 // Two saved values that a typed one of either would replace, but that can both
 // hold, both stay.
 func TestSavedValuesThatCanBothHold(t *testing.T) {
+	proved := map[string]bool{}
 	for _, file := range [][]string{
 		{"BACKEND=ik_llama", "LLAMA_SERVER=srv"},
 		{"CPU_ONLY=on", "KV_PLACEMENT=gpu"},
@@ -190,6 +212,38 @@ func TestSavedValuesThatCanBothHold(t *testing.T) {
 		}
 		if len(cfg.Notes()) != 0 {
 			t.Errorf("%v: notes %q", file, cfg.Notes())
+		}
+		first, _ := optionByKey(strings.Split(file[0], "=")[0])
+		second, _ := optionByKey(strings.Split(file[1], "=")[0])
+		proved[first.Name+" "+second.Name] = true
+	}
+	for _, pair := range clashes {
+		if pair.typedOnly && !proved[pair.first+" "+pair.second] {
+			t.Errorf("no case where a saved %s and a saved %s both stay", pair.first, pair.second)
+		}
+	}
+}
+
+// A typed "off" wins over a saved "on". Behind "--" the flag is the server's.
+func TestTypedOffOverSavedOn(t *testing.T) {
+	for _, c := range []struct {
+		typed, args string
+		vision      bool
+	}{
+		{"--vision=off", "--mmap --vision=off", false},
+		{"-- --vision=off", "--mmap -- --vision=off", true},
+		{"--mmap=off", "--no-mmap", true},
+		{"--no-mmap", "--no-mmap", true},
+		{"-- --mmap=off", "-- --mmap=off", true},
+	} {
+		optionFile(t, "VISION=on", "MMAP=on")
+		cfg := mustLoad(t)
+		args, _, err := cfg.MergeArgs(strings.Fields(c.typed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(args, " "); got != c.args || cfg.Vision != c.vision {
+			t.Errorf("%q: args %q, vision %v; want %q, %v", c.typed, got, cfg.Vision, c.args, c.vision)
 		}
 	}
 }

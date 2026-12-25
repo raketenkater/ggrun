@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/raketenkater/ggrun/pkg/config"
+	"github.com/raketenkater/ggrun/pkg/detect"
 )
 
 // Every row that changes a setting stands for an option of config.Options, and
@@ -186,6 +187,33 @@ func TestUntouchedPageLaunchesLikeTheCommand(t *testing.T) {
 		}
 	}
 	t.Logf("%d keys, %d of them named by the page", len(saved), len(repeated))
+}
+
+// A value saved in this session counts for its next launch: the page sends a row
+// that was set back since, and CPU only leaves no GPU to size models for.
+func TestSettingSavedInThisSession(t *testing.T) {
+	path := isolatedModelDir(t)
+	t.Setenv("LLM_CONFIG", filepath.Join(t.TempDir(), "config"))
+	m := sessionModel()
+	m.models = []ModelItem{{Name: "tiny", Path: path}}
+	m.caps = &detect.Capabilities{GPUs: []detect.GPU{{Index: 0, VRAMTotalMB: 24564}}}
+	set := func(rows []settingRow, label, value string) {
+		t.Helper()
+		m.openSettings()
+		m.applySetting(rows[slices.IndexFunc(rows, func(r settingRow) bool { return r.label == label })], value)
+		if m.messageType == "warning" {
+			t.Fatal(m.message)
+		}
+	}
+	set(settingRows(), "Vision", "on")
+	m.vision = false
+	if args := m.buildArgs(); !slices.Contains(args, "--vision=off") {
+		t.Errorf("vision is saved and off on the page, but the launch gets %v", args)
+	}
+	set(advancedRows(), "CPU only", "on")
+	if len(m.caps.GPUs) != 0 {
+		t.Errorf("CPU only is saved, but models are sized for %v", m.caps.GPUs)
+	}
 }
 
 func TestParallelLabelSaysWhereTheNumberIsFrom(t *testing.T) {

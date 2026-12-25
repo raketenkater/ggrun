@@ -52,6 +52,7 @@
 - A typed flag also wins over a saved value of another option that contradicts it, for example `-b 512` over `UBATCH_SIZE=1024`; the launch says which saved value gave way.
 - A saved `PARALLEL` of 2 or 3 is kept in Claude Code mode, where the command made it 4, and the speed search leaves a saved number alone. The TUI no longer turns it into a typed one: as from the command line, ggrun lowers it, with a line, where several requests break a model or leave each too little context.
 - `--flash-attn off` and `FLASH_ATTN=off` plan with an uncompressed cache; before, the server refused to start with ggrun's compressed one.
+- `ggrun daemon` names the saved options it leaves out, and refuses to start with `CPU_ONLY`, which it cannot keep.
 - `ggrun config show` lists settings by topic: your value and where it comes from, or `auto` with what ggrun does.
 - A config key that is no setting, and a wrong value that was read without a word, such as `VISION=ja`, is named in one line.
 - A numeric `--gpus` is refused while `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` driver, or is installed at all when `RESERVED_GPUS` is set: the number could name an AMD card.

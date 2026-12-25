@@ -320,6 +320,34 @@ func TestDaemonNamesTheOptionsItLeavesOut(t *testing.T) {
 			t.Errorf("the daemon uses %s, which is no key", key)
 		}
 	}
+	optionConfigFile(t, "CPU_ONLY=on") // a promise to leave the cards alone
+	if _, err := computeServerArgs("m.gguf", 8081); err == nil || !strings.Contains(err.Error(), "does not support CPU_ONLY") {
+		t.Errorf("the daemon with CPU_ONLY: %v", err)
+	}
+}
+
+// The options of Claude Code mode count only there: the parser refuses their
+// flags elsewhere, and a saved one must not stop a plain launch.
+func TestSavedClaudeOptionsLeavePlainLaunchesAlone(t *testing.T) {
+	isolateConfig(t)
+	for file, set := range map[string]func(*launchRequest) bool{
+		"CLAUDE_REVIEWER=off":              func(r *launchRequest) bool { return r.ClaudeReviewerDisabled },
+		"CLAUDE_PROFILE=agent-interactive": func(r *launchRequest) bool { return r.ClaudeProfile == claudeProfileInteractive },
+		"CLAUDE_MAX_ACTIVE=2":              func(r *launchRequest) bool { return r.ClaudeMaxActiveSet && r.ClaudeMaxActive == 2 },
+	} {
+		optionConfigFile(t, file)
+		for args, want := range map[string]bool{
+			"m.gguf": false, "m.gguf --claude-code=false": false, "m.gguf -- --claude-code": false,
+			"m.gguf --claude-code": true, "m.gguf --claude-code=on": true, "m.gguf --claude-resume latest": true, "m.gguf --claude-resume=latest": true,
+		} {
+			req, err := parseLaunchArgs(strings.Fields(args))
+			if err != nil {
+				t.Errorf("%s, %s: %v", file, args, err)
+			} else if set(req) != want {
+				t.Errorf("%s, %s: used %v, want %v", file, args, !want, want)
+			}
+		}
+	}
 }
 
 // A flag can set a config value for one launch, so a command that parses launch
@@ -611,9 +639,13 @@ func TestSavedCPUOnlyReachesTheSizingCommands(t *testing.T) {
 	}
 	caps := &detect.Capabilities{GPUs: []detect.GPU{{Index: 0, VRAMTotalMB: 24564}}}
 	for gpus, want := range map[string]int{"": 0, "0": 1} {
+		said := captureStderrForPureEnv(t)
 		view, err := freeGPUsView("recommend", cfg, gpus, false, caps, detect.CardReaders{})
 		if err != nil || len(view.GPUs) != want || len(caps.GPUs) != 1 {
 			t.Errorf("--gpus %q: %v, %v, want %d card(s)", gpus, view, err, want)
+		}
+		if out := said(); strings.Contains(out, "[recommend] a launch without --gpus uses no GPU (CPU_ONLY)\n") != (want == 0) {
+			t.Errorf("--gpus %q: said %q", gpus, out)
 		}
 	}
 }
@@ -690,6 +722,16 @@ func TestKeyAndFlagGiveTheSameLaunch(t *testing.T) {
 			same("the saved "+value, saved, typed, savedCfg, typedCfg)
 			if i == 0 && reflect.DeepEqual(saved, plain) && savedCfg.Option(o.Key) == plainCfg.Option(o.Key) {
 				t.Errorf("%s=%s changes nothing", o.Key, value)
+			}
+			for _, flag := range o.NoValue {
+				if o.Kind != config.Switch || value != "off" {
+					continue
+				}
+				off, offCfg := launch("", append(slices.Clone(mode), flag)...)
+				for _, mark := range marks {
+					off[mark] = nil
+				}
+				same("the saved off beside "+flag, saved, off, savedCfg, offCfg)
 			}
 		}
 	}

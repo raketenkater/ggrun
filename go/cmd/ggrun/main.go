@@ -9989,6 +9989,13 @@ func measuredLaunchVRAMMB(caps *detect.Capabilities, visibleToPhysical map[int]i
 // single source of truth for "how should this model be launched on this
 // box" — used for both the daemon's initial model and any /reload swap.
 func computeServerArgs(modelPath string, port int) ([]string, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
+	}
+	if cfg.Option("CPU_ONLY") == "on" {
+		return nil, errors.New("the daemon does not support CPU_ONLY; use ggrun launch")
+	}
 	caps, err := detect.Detect()
 	if err != nil {
 		return nil, fmt.Errorf("detect hardware: %w", err)
@@ -9996,10 +10003,6 @@ func computeServerArgs(modelPath string, port int) ([]string, error) {
 	model, err := parseModel(modelPath)
 	if err != nil {
 		return nil, fmt.Errorf("parse model: %w", err)
-	}
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, fmt.Errorf("load config: %w", err)
 	}
 	if err := reservedGPUsUnsupported("the daemon", "use ggrun launch", cfg, &launchRequest{}, caps, detect.HostCards); err != nil {
 		return nil, err
