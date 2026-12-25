@@ -16,6 +16,7 @@ import (
 
 	"github.com/raketenkater/ggrun/pkg/backends"
 	"github.com/raketenkater/ggrun/pkg/placement"
+	"github.com/raketenkater/ggrun/pkg/server"
 )
 
 // amdPlanMoELarge is an MoE of 48 layers with light MiB of experts in each of
@@ -339,6 +340,24 @@ func TestHostExpertPlanEndsWithARefusedStart(t *testing.T) {
 	_, last, _, err := startLaunchWithCUDAOOMRecoveryState(l.req, l.cfg, l.model, strategy, l.be, l.caps, args, 30*time.Second, newLaunchMemoryRecovery())
 	if starts != 1 || !hostExpertCardPlan(last) || err == nil || !strings.Contains(err.Error(), "a card is too hot") {
 		t.Errorf("%d starts, last on %v, %v", starts, last.Devices, err)
+	}
+}
+
+// What ends a launch whatever it would plan next, and what does not.
+func TestNoOtherPlanHelps(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		ends bool
+	}{
+		{&server.StartRefused{Err: errors.New("a card is too hot")}, true},
+		{server.ErrStartCanceled, true},
+		{&deviceOrderMismatchError{}, true},
+		{&backendModelFormatError{}, true},
+		{&preflightUnresolvedError{errors.New("no plan passed")}, false},
+	} {
+		if got := noOtherPlanHelps(fmt.Errorf("start: %w", c.err)); got != c.ends {
+			t.Errorf("%T: %v", c.err, got)
+		}
 	}
 }
 
