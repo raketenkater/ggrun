@@ -120,6 +120,11 @@ func VerifiedScopeKeyFor(scopeKey string, s *Strategy) string {
 	return cardSubsetScopeKey(scopeKey, s.NCPUMoE)
 }
 
+// VerifiedScopeKeys are all the keys a plan of the launch may be stored under.
+func VerifiedScopeKeys(scopeKey string) []string {
+	return []string{scopeKey, cardSubsetScopeKey(scopeKey, 0), cardSubsetScopeKey(scopeKey, 1)}
+}
+
 func cardSubsetScopeKey(scopeKey string, hostLayers int) string {
 	if scopeKey == "" {
 		return ""
@@ -380,6 +385,11 @@ func (p *subsetPlanner) choose() (s *Strategy, why string, err error) {
 // with the ordinary batch pair, then with the pinned one, on as many cards as
 // possible. A refused plan gets one more cut, from the buffers the check measured.
 func (p *subsetPlanner) nearFit() (*Strategy, string) {
+	if len(p.opts.CardSubset.Refused) == 0 {
+		if s := p.served(0); s != nil {
+			return s, "the plan of the last start"
+		}
+	}
 	for _, batch := range []*Strategy{p.typedBatch(), nil} {
 		for n := p.maxCard; n >= p.minCard; n-- {
 			s, err := p.asLaunched(p.floor, p.slots(), subsetRequest{minCards: n, maxCards: n, unproven: true}, batch)
@@ -519,6 +529,33 @@ func (p *subsetPlanner) asLaunched(context, parallel int, req subsetRequest, bat
 	o := p.options(context, parallel, req, batch)
 	o.VerifiedConfigScopeKey = cardSubsetScopeKey(p.opts.VerifiedConfigScopeKey, req.hostLayers)
 	return computeResolvedStrategy(p.caps, p.model, o)
+}
+
+// served replays the plan the last start of this request ended with, with every
+// expert on the cards (hostLayers 0) or some in RAM (1). Planned anew it could
+// come out otherwise: what that start saw refused is forgotten, and its load
+// changed the measured buffers. The memory check of the launch still decides.
+// nil when there is no such plan or the core does not replay it.
+func (p *subsetPlanner) served(hostLayers int) *Strategy {
+	key := cardSubsetScopeKey(p.opts.VerifiedConfigScopeKey, hostLayers)
+	if key == "" || p.opts.SkipCachedConfig || p.opts.SkipVerifiedConfig {
+		return nil
+	}
+	vc, err := LoadVerifiedConfig(p.opts.CacheDir, key)
+	if err != nil || len(vc.Devices) < p.minCard || len(vc.Devices) > p.maxCard || len(vc.TensorSplit) != len(p.gpus) {
+		return nil
+	}
+	view, _ := deviceView(&Strategy{Devices: vc.Devices, TensorSplit: vc.TensorSplit}, nil)
+	bounds, ok := residentCutOfSplit(view.TensorSplit, p.model.NumLayers)
+	if !ok {
+		return nil
+	}
+	s, err := p.asLaunched(p.floor, p.slots(), subsetRequest{devices: vc.Devices, bounds: bounds, hostLayers: vc.NCPUMoE, priceOnly: true},
+		&Strategy{BatchSize: vc.BatchSize, UBatchSize: vc.UBatchSize})
+	if err != nil || !s.VerifiedConfigReused {
+		return nil
+	}
+	return s
 }
 
 // savedResult plans a saved result that matches the launch and fits, and says

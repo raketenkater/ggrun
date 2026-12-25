@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/raketenkater/ggrun/pkg/config"
@@ -496,7 +497,10 @@ func planPlacementError(prefix string, req *launchRequest, err error, fromInvent
 func dryRunPlacementOptions(req *launchRequest, model *placement.ModelProfile, be *backendInfo, cacheDir string, caps *detect.Capabilities) placement.Options {
 	opts := placementOptionsFromRequest(req, model, be, cacheDir)
 	attachVerifiedScopeKey(&opts, req, model, be, caps)
-	if _, err := os.Stat(placement.VerifiedConfigPath(cacheDir, opts.VerifiedConfigScopeKey)); os.IsNotExist(err) {
+	if !slices.ContainsFunc(placement.VerifiedScopeKeys(opts.VerifiedConfigScopeKey), func(key string) bool {
+		_, err := os.Stat(placement.VerifiedConfigPath(cacheDir, key))
+		return !os.IsNotExist(err)
+	}) {
 		opts.VerifiedConfigScopeKey = ""
 	}
 	return opts

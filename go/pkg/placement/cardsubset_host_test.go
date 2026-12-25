@@ -36,6 +36,15 @@ func recordSteps(t *testing.T, caps *detect.Capabilities, model *ModelProfile, o
 	}
 }
 
+// saveServed files a plan as the one a start of the launch scope ended with.
+func saveServed(t *testing.T, opts Options, model *ModelProfile, s *Strategy) {
+	t.Helper()
+	record := VerifiedConfigToRecord(VerifiedScopeKeyFor(opts.VerifiedConfigScopeKey, s), model.Basename, s, "engine-a", "/x/llama-server", "", "")
+	if _, err := SaveVerifiedConfig(opts.CacheDir, record); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A model whose weights fit, but by the estimate not its buffers: the memory
 // check is asked with every expert on the cards, with one card and with three, at
 // a typed batch size too. Only what it measures sends experts to RAM.
@@ -65,6 +74,61 @@ func TestCardSubsetAsksBeforeExpertsGoToRAM(t *testing.T) {
 		if s := mustCompute(t, caps, model, opts); s.NCPUMoE == 0 || strings.Contains(s.LayoutNote, asks) {
 			t.Fatalf("too large by measurement: %d layers in RAM (%s)", s.NCPUMoE, s.LayoutNote)
 		}
+		// Once it served, no price moves its experts, only the check itself.
+		opts.VerifiedConfigScopeKey = "launch-scope"
+		saveServed(t, opts, model, s)
+		again := mustCompute(t, caps, model, opts)
+		if !again.VerifiedConfigReused || !slices.Equal(again.Args("m.gguf", 1), s.Args("m.gguf", 1)) {
+			t.Fatalf("%d layers in RAM after a start with none (%s)", again.NCPUMoE, again.LayoutNote)
+		}
+		opts.CardSubset.Refused = []CardSubsetRefusal{{Plan: again}}
+		if s := mustCompute(t, caps, model, opts); s.NCPUMoE == 0 {
+			t.Fatalf("refused and still without experts in RAM (%s)", s.LayoutNote)
+		}
+	}
+}
+
+// The plan a start ended with is served again by the next one, step, layers and
+// split, although that start's refusal is forgotten and it left other buffers.
+// Much more free card memory plans anew.
+func TestHostExpertsServeTheSavedPlan(t *testing.T) {
+	for name, after := range map[string]map[int]int{"smaller buffers": {}, "another step": {2048: 16000}} {
+		t.Run(name, func(t *testing.T) {
+			caps, model, opts := hostSubsetTest(t, 8, 8, 4, 4, 16, 8)
+			opts.VerifiedConfigScopeKey = "launch-scope"
+			recordSteps(t, caps, model, opts, mustCompute(t, caps, model, opts), map[int]int{512: 400, 1024: 700, 2048: 1400})
+			refused := opts
+			refused.CardSubset = &CardSubsetOptions{Refused: []CardSubsetRefusal{{Plan: mustCompute(t, caps, model, opts), ShortMB: map[int]int{4: 5000}}}}
+			served := mustCompute(t, caps, model, refused)
+			saveServed(t, opts, model, served)
+			recordSteps(t, caps, model, opts, served, after)
+			if len(after) == 0 {
+				live := map[int]int{}
+				for _, dev := range served.Devices {
+					live[dev] = 200
+				}
+				if !RunPostLaunchModelProbeMapped(opts.CacheDir, model, served.ContextSize, served.UBatchSize, served.KVQuality, served.KVPlacement,
+					cardLayoutScopedTag(ScopedBackendCacheTag("rocm", ""), 1), caps.GPUs, served.Parallel, "log", live, nil) {
+					t.Fatal("no live buffers recorded")
+				}
+			}
+
+			args := func(s *Strategy) string { return strings.Join(s.Args("m.gguf", 1), " ") }
+			anew := opts
+			anew.SkipVerifiedConfig = true
+			if s := mustCompute(t, caps, model, anew); args(s) == args(served) {
+				t.Fatal("planned anew it is the same: the case shows nothing")
+			}
+			if s := mustCompute(t, caps, model, opts); !s.VerifiedConfigReused || args(s) != args(served) || !strings.Contains(s.LayoutNote, "as at the last start") {
+				t.Fatalf("(%s)\n%s\nafter\n%s", s.LayoutNote, args(s), args(served))
+			}
+			for i := range caps.GPUs {
+				caps.GPUs[i].VRAMTotalMB += 2048
+			}
+			if s := mustCompute(t, caps, model, opts); s.VerifiedConfigReused {
+				t.Fatalf("kept with 2 GiB more on every card: %d layers in RAM (%s)", s.NCPUMoE, s.LayoutNote)
+			}
+		})
 	}
 }
 

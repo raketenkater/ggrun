@@ -72,6 +72,11 @@ func (p *subsetPlanner) hostExperts() *Strategy {
 	if refusals > hostExpertRefusals {
 		return nil
 	}
+	if refusals == 0 {
+		if s := p.served(1); s != nil {
+			return s
+		}
+	}
 	var best *Strategy
 	for _, steps := range [][]int{hostExpertSteps, UBatchFitLadder} {
 		for _, step := range slices.Backward(steps) {
@@ -125,6 +130,8 @@ func (p *subsetPlanner) hostExpertsNote(s *Strategy, largest int) string {
 	basis := "by estimate"
 	if slices.ContainsFunc(p.opts.CardSubset.Refused, func(r CardSubsetRefusal) bool { return r.Plan.NCPUMoE == 0 }) {
 		basis = "after a memory refusal"
+	} else if s.VerifiedConfigReused {
+		basis = "as at the last start"
 	}
 	note := fmt.Sprintf("layout: %s, %d tokens, ubatch %d; %s the cards do not hold every expert with this context, so those of the first %d of %d layers (%.0f GiB) stay in RAM",
 		p.splitNote(s), s.ContextSize, s.UBatchSize, basis, s.NCPUMoE, p.model.NumLayers, float64(s.ReclaimableHostWeightsMB)/1024)
