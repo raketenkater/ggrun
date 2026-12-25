@@ -106,6 +106,26 @@ func newContextMinimumNote(req *launchRequest, cfg *config.Config, model *placem
 	return note
 }
 
+// containContext is containHostMemory for a plan that the rules for the context
+// may have changed. When the gate refuses it with its reserve held back too, the
+// launch is planned without the rules.
+func containContext(req *launchRequest, caps *detect.Capabilities, strategy *placement.Strategy,
+	recompute func(*launchRequest) (*placement.Strategy, error),
+	validate func(*launchRequest, *detect.Capabilities, *placement.Strategy) error,
+) (*placement.Strategy, error) {
+	next, err := containHostMemory(req, caps, strategy, recompute, validate)
+	if err == nil || req == nil || strategy == nil || recompute == nil || req.contextFallback || strategy.Fallback == nil && !req.contextRuled {
+		return next, err
+	}
+	fmt.Fprintf(os.Stderr, "[placement] %v; re-planning without %s\n", err, contextRule(strategy))
+	req.contextFallback, req.PlacementHostReserveMB = true, 0
+	next, replanErr := recompute(req)
+	if replanErr != nil {
+		return strategy, fmt.Errorf("%w; re-plan without it failed: %v", err, replanErr)
+	}
+	return containHostMemory(req, caps, next, recompute, validate)
+}
+
 // startWithContextFallback starts a plan. When it does not start, and the rules
 // for the context had a part in that (launchRequest.contextRuled), the launch is
 // planned once more without them, with a fresh recovery record and a fresh

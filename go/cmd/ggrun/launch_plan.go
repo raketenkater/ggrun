@@ -266,7 +266,7 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		if containHost == nil {
 			containHost = validateHostMemoryContainment
 		}
-		strategy, refused = containHostMemory(req, caps, strategy, computeStrategy, containHost)
+		strategy, refused = containContext(req, caps, strategy, computeStrategy, containHost)
 	}
 	if refused == nil {
 		claudeCodeSlotAdjust(strategy, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)

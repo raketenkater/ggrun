@@ -219,7 +219,7 @@ func containReplan(req *launchRequest, caps *detect.Capabilities, strategy *plac
 	if recovery != nil && recovery.dryRun != nil {
 		validate = validateHostMemoryContainment
 	}
-	return containHostMemory(req, caps, strategy, compute, validate)
+	return containContext(req, caps, strategy, compute, validate)
 }
 
 // noOtherPlanHelps reports an error that ends a launch whatever it would plan

@@ -321,39 +321,65 @@ func TestPlanWithoutFallbackIsStartedOnce(t *testing.T) {
 	}
 }
 
-// A raised plan that the host-memory gate refuses gives way first; only then is
-// the gate's reserve held back from placement, as before.
-func TestContainHostMemoryGivesUpTheMinimumFirst(t *testing.T) {
+// A raised plan that the host-memory gate refuses is planned with the gate's
+// reserve held back, then without the minimum. So is a saved one, made when more
+// RAM was free, and one that only the reserve makes the rules raise.
+func TestContainContextGivesUpTheMinimumLast(t *testing.T) {
 	caps := &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 65536, FreeMB: 60000}}
-	raised := &placement.Strategy{ContextSize: 204800, ContextAuto: true, Fallback: &placement.ContextFit{ContextSize: 65536}, PlannedHostFootprintMB: 40000}
+	fallback := &placement.ContextFit{ContextSize: 65536}
+	raised := &placement.Strategy{ContextSize: 204800, ContextAuto: true, Fallback: fallback, PlannedHostFootprintMB: 40000}
+	saved := &placement.Strategy{ContextSize: 204800, ContextAuto: true, Fallback: fallback, PlannedHostFootprintMB: 40000, CRAM: 24000, VerifiedConfigReused: true}
+	longer := &placement.Strategy{ContextSize: 262144, ContextAuto: true, PlannedHostFootprintMB: 48000}
+	contained := &placement.Strategy{ContextSize: 131072, ContextAuto: true, Fallback: fallback, PlannedHostFootprintMB: 36000}
 	before := &placement.Strategy{ContextSize: 65536, PlannedHostFootprintMB: 30000}
 	smaller := &placement.Strategy{ContextSize: 40960, PlannedHostFootprintMB: 20000}
-	recompute := func(req *launchRequest) (*placement.Strategy, error) {
-		switch {
-		case !req.contextFallback:
-			return raised, nil
-		case req.PlacementHostReserveMB == 0:
-			return before, nil
+	for _, c := range []struct {
+		name    string
+		first   *placement.Strategy
+		ceiling int
+		want    *placement.Strategy
+	}{
+		{"fits", raised, 45000, raised},
+		{"with the reserve held back", raised, 38000, contained},
+		{"without the minimum", raised, 35000, before},
+		{"without the minimum, with the reserve held back", raised, 25000, smaller},
+		{"nothing fits", raised, 10000, nil},
+		{"saved, its prompt cache is too large", saved, 45000, contained},
+		{"saved, without the minimum", saved, 35000, before},
+		{"raised by the reserve, fits", longer, 45000, contained},
+		{"raised by the reserve", longer, 35000, before},
+	} {
+		req := &launchRequest{RamBudgetMB: c.ceiling, CgroupHeadroomMB: 4096}
+		recompute := func(req *launchRequest) (*placement.Strategy, error) {
+			if req.PlacementHostReserveMB > 4096 {
+				t.Errorf("%s: %d MiB held back for the prompt cache of the plan that goes", c.name, req.PlacementHostReserveMB)
+			}
+			switch {
+			case !req.contextFallback && req.PlacementHostReserveMB > 0:
+				req.contextRuled = true
+				return contained, nil
+			case !req.contextFallback:
+				return raised, nil
+			case req.PlacementHostReserveMB == 0:
+				return before, nil
+			}
+			return smaller, nil
 		}
-		return smaller, nil
-	}
-	for ceiling, want := range map[int]*placement.Strategy{45000: raised, 35000: before, 25000: smaller, 10000: nil} {
 		gate := func(_ *launchRequest, _ *detect.Capabilities, s *placement.Strategy) error {
-			if s.PlannedHostFootprintMB > ceiling {
-				return fmt.Errorf("needs %d MiB of %d", s.PlannedHostFootprintMB, ceiling)
+			if s.PlannedHostFootprintMB+s.CRAM > c.ceiling {
+				return fmt.Errorf("needs %d MiB of %d", s.PlannedHostFootprintMB+s.CRAM, c.ceiling)
 			}
 			return nil
 		}
-		req := &launchRequest{RamBudgetMB: ceiling, CgroupHeadroomMB: 4096}
-		got, err := containHostMemory(req, caps, raised, recompute, gate)
-		if want == nil {
+		got, err := containContext(req, caps, c.first, recompute, gate)
+		if c.want == nil {
 			if err == nil {
-				t.Errorf("ceiling %d: accepted %+v", ceiling, got)
+				t.Errorf("%s: accepted %+v", c.name, got)
 			}
 			continue
 		}
-		if err != nil || got != want || req.contextFallback != (want != raised) {
-			t.Errorf("ceiling %d: %+v, %v, without the minimum %v; want %+v", ceiling, got, err, req.contextFallback, want)
+		if err != nil || got != c.want || req.contextFallback != (got == before || got == smaller) {
+			t.Errorf("%s: %+v, %v, without the minimum %v; want %+v", c.name, got, err, req.contextFallback, c.want)
 		}
 	}
 }

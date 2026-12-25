@@ -204,29 +204,20 @@ func currentReleaseReadings(gpus []detect.GPU) func() (int, int) {
 // (K2-Horizon-MoVA-36B on one 12 GiB card at a 28 GiB ceiling). Holding the
 // reserve back lets context fit trade context for GPU expert layers; the
 // containment ceiling itself is unchanged, and the gate re-validates the new
-// plan. A plan that passes the first check is returned unchanged. One with a
-// Strategy.Fallback is first planned without the rules that made it.
+// plan. A plan that passes the first check is returned unchanged.
 func containHostMemory(req *launchRequest, caps *detect.Capabilities, strategy *placement.Strategy,
 	recompute func(*launchRequest) (*placement.Strategy, error),
 	validate func(*launchRequest, *detect.Capabilities, *placement.Strategy) error) (*placement.Strategy, error) {
 	err := validate(req, caps, strategy)
-	if err != nil && req != nil && strategy != nil && strategy.Fallback != nil && recompute != nil && !req.contextFallback {
-		fmt.Fprintf(os.Stderr, "[placement] %v; re-planning without %s\n", err, contextRule(strategy))
-		req.contextFallback = true
-		next, replanErr := recompute(req)
-		if replanErr != nil {
-			return strategy, fmt.Errorf("%w; re-plan without it failed: %v", err, replanErr)
-		}
-		strategy, err = next, validate(req, caps, next)
-	}
 	if err == nil || req == nil || strategy == nil || recompute == nil || req.PlacementHostReserveMB > 0 {
 		return strategy, err
 	}
 	reserve := max(req.CgroupHeadroomMB, strategy.CRAM)
-	if hostExpertCardPlan(strategy) {
-		// Every new plan of this kind leaves the reserve free, so this one, like
-		// its prompt cache, was saved when more RAM was free. The next plan sizes
-		// its own cache from what it leaves; only a typed one must fit beside it.
+	if hostExpertCardPlan(strategy) || strategy.VerifiedConfigReused {
+		// This plan and its prompt cache were saved when more RAM was free (every
+		// new card plan with experts in RAM leaves the reserve free). The next plan
+		// sizes its own cache from what it leaves; only a typed one must fit
+		// beside it.
 		reserve = max(req.CgroupHeadroomMB, req.CacheRAMMB)
 	}
 	if reserve <= 0 || strategy.PlannedHostFootprintMB <= 0 {
