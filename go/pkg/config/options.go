@@ -17,6 +17,7 @@ const (
 	Choice             // one of Values
 	Number             // a whole number, Min or more
 	Size               // a memory amount such as 8G
+	File               // a file or folder, saved with its full path
 	Text
 )
 
@@ -152,7 +153,7 @@ var Options = []Option{
 		Values: []string{"off", Auto, "draft", "eagle3", "dflash", "ngram", "ngram-mod", "ngram-k4v", "mtp"},
 		Help:   "guess several tokens ahead and check them in one step", Flags: []string{"--spec"}, Key: "SPEC", Screen: SettingsScreen,
 		More: "Here auto is a value of its own: ggrun picks the method."},
-	{Name: "model-draft", Group: "Draft and vision", Label: "Draft model file", Kind: Text, Automatic: "found beside the model or downloaded",
+	{Name: "model-draft", Group: "Draft and vision", Label: "Draft model file", Kind: File, Automatic: "found beside the model or downloaded",
 		Help: "GGUF file of the draft model", Flags: []string{"--model-draft", "-md", "--spec-draft-model"}, NoKey: fitsOneModel, Screen: OneLaunchScreen, Route: PassedOn, Unplanned: true},
 	{Name: "spec-draft-n-max", Group: "Draft and vision", Label: "Draft length", Kind: Number, Automatic: "by draft model",
 		Help: "tokens guessed at most in one step", Flags: []string{"--spec-draft-n-max"}, Key: "SPEC_DRAFT_N_MAX", Screen: AdvancedScreen, Route: PassedOn, Unplanned: true},
@@ -164,7 +165,7 @@ var Options = []Option{
 		Help: "allow guessing by n-gram, draft model and EAGLE-3 for a MoE model", Flags: []string{"--force-spec-moe"}, Key: "FORCE_SPEC_MOE", Screen: AdvancedScreen},
 	{Name: "vision", Group: "Draft and vision", Label: "Vision", Kind: Switch, Automatic: "off",
 		Help: "load the image projector", Flags: []string{"--vision", "-vision"}, Key: "VISION", Screen: SettingsScreen},
-	{Name: "mmproj", Group: "Draft and vision", Label: "Projector file", Kind: Text, Values: []string{Auto}, Automatic: "found beside the model or downloaded",
+	{Name: "mmproj", Group: "Draft and vision", Label: "Projector file", Kind: File, Values: []string{Auto}, Automatic: "found beside the model or downloaded",
 		Help: "GGUF file of the image projector", Flags: []string{"--mmproj", "-mm"}, NoKey: fitsOneModel, Screen: OneLaunchScreen},
 
 	{Name: "mmap", Group: "Loading", Label: "Map the model from disk", Kind: Switch, Automatic: "off while the RAM part fits",
@@ -178,7 +179,7 @@ var Options = []Option{
 		Help: "read a lookup table (n-gram, Engram) from disk row by row", Flags: []string{"--lazy-mode", "-lzm"}, Key: "LAZY_MODE", Screen: AdvancedScreen, Route: PassedOn},
 	{Name: "ngram-staging", Group: "Loading", Label: "Copy lookup table", Kind: Choice, Values: []string{"off", Auto, "always"}, Automatic: "off",
 		Help: "copy a lookup table to a faster disk first: when it is slow (auto) or always", Flags: []string{"--ngram-staging"}, Key: "NGRAM_STAGING", Screen: AdvancedScreen, Route: FromConfig},
-	{Name: "ngram-stage-dir", Group: "Loading", Label: "Folder for that copy", Kind: Text, Automatic: "ngram-stage in the cache folder",
+	{Name: "ngram-stage-dir", Group: "Loading", Label: "Folder for that copy", Kind: File, Automatic: "ngram-stage in the cache folder",
 		Help: "folder on the faster disk", Flags: []string{"--ngram-stage-dir"}, Key: "NGRAM_STAGE_DIR", Screen: AdvancedScreen, Route: FromConfig},
 
 	{Name: "cache-ram", Group: "Prompt cache", Label: "Prompt cache in RAM", Kind: Number, Automatic: "by the free RAM",
@@ -250,9 +251,9 @@ var Options = []Option{
 		Help: "address the server listens on", Flags: []string{"--host"}, Key: "HOST", Screen: SettingsScreen},
 	{Name: "backend", Group: "Server and engine", Label: "Backend", Kind: Text, Values: []string{Auto}, Automatic: "by model and card",
 		Help: "auto, llama, ik_llama or the tag of an added backend", Flags: []string{"--backend"}, Key: "BACKEND", Screen: SettingsScreen},
-	{Name: "server-bin", Group: "Server and engine", Label: "Server program", Kind: Text, Automatic: "the installed backend",
+	{Name: "server-bin", Group: "Server and engine", Label: "Server program", Kind: File, Automatic: "the installed backend",
 		Help: "path of the llama-server to use", Flags: []string{"--server-bin"}, Key: "LLAMA_SERVER", Screen: AdvancedScreen},
-	{Name: "amd-llama-server", Group: "Server and engine", Label: "Server program for AMD", Kind: Text, Automatic: "none",
+	{Name: "amd-llama-server", Group: "Server and engine", Label: "Server program for AMD", Kind: File, Automatic: "none",
 		Help: "llama-server for the AMD cards that RESERVED_GPUS leaves", Flags: []string{"--amd-llama-server"}, Key: "AMD_LLAMA_SERVER", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "verbosity", Group: "Server and engine", Label: "Server log level", Kind: Number, Automatic: "4, which ggrun reads its measurements from",
 		Help: "how much the server writes to its log", Flags: []string{"--verbosity", "-lv", "--log-verbosity"}, Key: "VERBOSITY", Screen: AdvancedScreen, Route: PassedOn},
@@ -275,20 +276,20 @@ var Options = []Option{
 		Help: "small local model that helps after a failed start", Flags: []string{"--support-expert"}, Key: "SUPPORT_EXPERT", Screen: SettingsScreen},
 	{Name: "support-online", Group: "Claude Code and helpers", Label: "Support online research", Kind: Switch, Automatic: "off",
 		Help: "let that helper read the official llama.cpp pages", Flags: []string{"--support-online"}, NoValue: []string{"--no-support-online"}, Key: "SUPPORT_ONLINE", Screen: SettingsScreen},
-	{Name: "support-model", Group: "Claude Code and helpers", Label: "Support model file", Kind: Text, Automatic: "the installed one",
+	{Name: "support-model", Group: "Claude Code and helpers", Label: "Support model file", Kind: File, Automatic: "the installed one",
 		Help: "GGUF file of the support helper", Flags: []string{"--support-model"}, Key: "SUPPORT_MODEL", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "search-backend", Group: "Claude Code and helpers", Label: "Web search", Kind: Choice, Values: []string{Auto, "searxng", "ddg", "apis", "off"}, Automatic: "SearXNG, then DuckDuckGo, then free APIs",
 		Help: "web search of Claude Code mode", Flags: []string{"--search-backend"}, NoValue: []string{"--no-claude-search"}, Key: "SEARCH_BACKEND", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "search-searxng-url", Group: "Claude Code and helpers", Label: "SearXNG address", Kind: Text, Automatic: "its usual local address",
 		Help: "address of your SearXNG", Flags: []string{"--search-searxng-url"}, Key: "SEARCH_SEARXNG_URL", Screen: AdvancedScreen, Route: FromConfig},
 
-	{Name: "model-dir", Group: "Folders", Label: "Model directory", Kind: Text, Automatic: "ai_models in the home folder",
+	{Name: "model-dir", Group: "Folders", Label: "Model directory", Kind: File, Automatic: "ai_models in the home folder",
 		Help: "folder of the model files", Key: "MODEL_DIR", Screen: SettingsScreen, Route: FromConfig, Exception: "a folder of the installation, no part of a launch"},
-	{Name: "cache-dir", Group: "Folders", Label: "Cache folder", Kind: Text, Automatic: ".cache/ggrun in the home folder",
+	{Name: "cache-dir", Group: "Folders", Label: "Cache folder", Kind: File, Automatic: ".cache/ggrun in the home folder",
 		Help: "folder of saved plans and measurements", Key: "CACHE_DIR", Route: FromConfig, Exception: "a folder of the installation, no part of a launch"},
-	{Name: "log-dir", Group: "Folders", Label: "Log folder", Kind: Text, Automatic: "in the cache folder",
+	{Name: "log-dir", Group: "Folders", Label: "Log folder", Kind: File, Automatic: "in the cache folder",
 		Help: "folder of the logs", Key: "LOG_DIR", Route: FromConfig, Exception: "a folder of the installation, no part of a launch"},
-	{Name: "app-home", Group: "Folders", Label: "Program folder", Kind: Text, Automatic: "where ggrun is installed",
+	{Name: "app-home", Group: "Folders", Label: "Program folder", Kind: File, Automatic: "where ggrun is installed",
 		Help: "folder of the backends", Key: "APP_HOME", Route: FromConfig, Exception: "a folder of the installation, no part of a launch"},
 
 	{Name: "max-restarts", Label: "Restarts (old key)", Kind: Number, Help: "has no effect; RESTARTS_PER_HOUR does", Key: "MAX_RESTARTS", Route: FromConfig,

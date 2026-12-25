@@ -178,7 +178,7 @@ func TestUntouchedPageLaunchesLikeTheCommand(t *testing.T) {
 		}
 	}
 	saved := slices.DeleteFunc(slices.Clone(config.Options), func(o config.Option) bool {
-		return o.Key == "" || o.Exception != "" || values(o)[0] == "" && o.Kind == config.Text
+		return o.Key == "" || o.Exception != "" || values(o)[0] == ""
 	})
 	for _, o := range saved {
 		for _, v := range values(o) {

@@ -102,7 +102,7 @@ func optionsHelp(byKey bool) string {
 			group = o.Group
 			b.WriteString("\n " + group + "\n")
 		}
-		value := map[config.Kind]string{config.Number: "N", config.Size: "SIZE", config.Text: "TEXT"}[o.Kind]
+		value := map[config.Kind]string{config.Number: "N", config.Size: "SIZE", config.File: "PATH", config.Text: "TEXT"}[o.Kind]
 		if byKey || o.Kind != config.Switch {
 			names += " " + cmp.Or(strings.Join(o.Choices(), "|"), value)
 		}

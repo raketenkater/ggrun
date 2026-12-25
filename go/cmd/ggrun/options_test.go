@@ -693,7 +693,6 @@ func TestLaunchNamesTheSavedSettings(t *testing.T) {
 	configNotes.Clear()
 }
 
-// The help names every option once, with all its flags and what auto does.
 // The command line saves a setting too. It never prints a value, and its help
 // names every key that does something.
 func TestConfigSetSavesOneSetting(t *testing.T) {
@@ -713,6 +712,7 @@ func TestConfigSetSavesOneSetting(t *testing.T) {
 	}
 }
 
+// The help names every option once, with all its flags and what auto does.
 func TestHelpListsEveryOption(t *testing.T) {
 	help := usageText()
 	lines := strings.Split(help, "\n")

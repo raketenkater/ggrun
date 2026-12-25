@@ -502,11 +502,15 @@ func TestSaveOptionChangesOneLine(t *testing.T) {
 		return string(data)
 	}
 	const mine = "# my notes: LLM_PORT=1\r\n\nHF_TOKEN=secret\n"
+	folder, err := filepath.Abs("a b")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct{ file, key, value, want string }{
 		{mine + "LLM_UBATCH_SIZE = 256\nLLM_HOST=a\nUBATCH_SIZE=512\n", "UBATCH_SIZE", " 1024", mine + "LLM_UBATCH_SIZE=1024\nLLM_HOST=a\n"},
 		{mine + "LLM_UBATCH_SIZE=256\nLLM_HOST=a\nUBATCH_SIZE=512\n", "ubatch-size", "AUTO", mine + "LLM_HOST=a\n"},
 		{mine + "LLM_HOST=a", "LLM_VISION", "yes", mine + "LLM_HOST=a\nLLM_VISION=true\n"},
-		{mine, "LLAMA_SERVER", "/a b/server", mine + "LLAMA_SERVER=\"/a b/server\"\n"},
+		{mine, "LLAMA_SERVER", "./a b/server", mine + "LLAMA_SERVER=" + strconv.Quote(filepath.Join(folder, "server")) + "\n"},
 		{mine, "SPEC", "auto", mine + "LLM_SPEC=\"auto\"\n"}, // a mode of its own here
 		{mine, "SPEC", "", mine},
 		{"LLM_PORT=many\n", "PORT", "9000", "LLM_PORT=9000\n"}, // a file that does not load can be repaired
@@ -562,6 +566,9 @@ func TestEveryKeySurvivesASave(t *testing.T) {
 			value = "3G"
 		default:
 			value = `C:\some folder`
+			if o.Kind == File {
+				value, _ = filepath.Abs(value)
+			}
 		}
 		optionFile(t)
 		cfg := mustLoad(t)

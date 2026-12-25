@@ -933,7 +933,11 @@ func SaveOption(key, value string) error {
 	if err := cfg.SetOption(o.Key, value, "file"); err != nil {
 		return fmt.Errorf("%s: %w", o.Key, err)
 	}
-	line := o.line(cfg.value(o.Key))
+	saved := cfg.value(o.Key)
+	if full, err := filepath.Abs(saved); o.Kind == File && err == nil {
+		saved = full // a relative one would name another file in another folder
+	}
+	line := o.line(saved)
 	if value = strings.TrimSpace(value); value == "" || strings.EqualFold(value, Auto) && !o.autoIsAMode() {
 		line = ""
 	}
