@@ -166,4 +166,17 @@ func TestLatestMatchesAllOfTheLaunch(t *testing.T) {
 			t.Fatalf("matched %+v", other)
 		}
 	}
+	// The newest of several results counts, also once both are in history.
+	for _, end := range []State{StateDegraded, StateRejected} {
+		p, err := store.Begin(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Transition("scope", p.ID, end, "", "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if last, ok := store.Latest("scope", want); !ok || last.State != StateRejected {
+		t.Fatalf("got %q, want the newer, rejected result", last.State)
+	}
 }
