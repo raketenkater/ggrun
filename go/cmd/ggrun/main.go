@@ -7170,7 +7170,8 @@ func verifyAndActivateLaunch(req *launchRequest, cfg *config.Config, model *plac
 	}
 
 	key := launchKey(evidenceArgs(req, serverArgs))
-	if knownDegradedLaunch(req, store, scope, controller.Profile{BackendIdentity: be.Identity,
+	// A test the user asks for is run; leaving it out is only the default.
+	if cfg.Option("FIRST_START_TEST") != "on" && knownDegradedLaunch(req, store, scope, controller.Profile{BackendIdentity: be.Identity,
 		ModelIdentity: placement.SpecTargetIdentity(model), HardwareIdentity: hardware,
 		Properties: map[string]string{controller.PropertyLaunchKey: key}}) {
 		return nil

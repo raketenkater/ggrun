@@ -90,6 +90,6 @@ func knownDegradedLaunch(req *launchRequest, store controller.Store, scope strin
 		return false
 	}
 	fmt.Fprintf(os.Stderr, "[verify] launch test not repeated: the last two complete tests ended degraded, the latest on %s (%s); "+
-		"serving, placement is not promoted (--no-cached-config tests again)\n", last.At.Local().Format("2006-01-02"), last.Reason)
+		"serving, placement is not promoted (--first-start-test tests again)\n", last.At.Local().Format("2006-01-02"), last.Reason)
 	return true
 }

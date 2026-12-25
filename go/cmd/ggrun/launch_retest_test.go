@@ -48,6 +48,7 @@ func TestDegradedLaunchIsNotTestedAgain(t *testing.T) {
 		caps     detect.Capabilities
 		strategy placement.Strategy
 		args     []string
+		testFlag string // --first-start-test
 	}
 	var cache, placementFile string
 	var base launch
@@ -71,9 +72,19 @@ func TestDegradedLaunchIsNotTestedAgain(t *testing.T) {
 		if change != nil {
 			change(&l)
 		}
-		before := sent.Load()
-		if err := verifyAndActivateLaunch(&l.req, &config.Config{CacheDir: cache}, &l.model, &l.be, &l.caps, &l.strategy, l.args, "", nil); err != nil {
+		cfg := &config.Config{CacheDir: cache}
+		if l.testFlag != "" {
+			if err := cfg.SetOption("FIRST_START_TEST", l.testFlag, "flag"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before, given := sent.Load(), slices.Clone(l.args)
+		if err := verifyAndActivateLaunch(&l.req, cfg, &l.model, &l.be, &l.caps, &l.strategy, l.args, "", nil); err != nil {
 			t.Fatal(err)
+		}
+		// The argv a restart would start the server with is left as it is.
+		if !slices.Equal(l.args, given) {
+			t.Fatalf("the argv was changed: %v", l.args)
 		}
 		return sent.Load() > before
 	}
@@ -115,6 +126,7 @@ func TestDegradedLaunchIsNotTestedAgain(t *testing.T) {
 		"model":                func(l *launch) { l.model.SizeBytes++ },
 		"no cached config":     func(l *launch) { l.req.NoCachedConfig = true },
 		"pending speed search": func(l *launch) { l.req.CalibrationPending = true },
+		"test asked for":       func(l *launch) { l.testFlag = "on" },
 	} {
 		twice()
 		if !tested(change) {
@@ -130,6 +142,9 @@ func TestDegradedLaunchIsNotTestedAgain(t *testing.T) {
 	}
 	if tested(argv("-ot", "17", "-cram", "4608")) {
 		t.Fatal("the third start was tested")
+	}
+	if tested(nil) {
+		t.Fatal("the first command's result is one of the two newest, yet it was tested")
 	}
 
 	// Out of memory while serving revokes the launch for every cache size.
@@ -158,6 +173,17 @@ func TestDegradedLaunchIsNotTestedAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+	// Another command passes after one degraded result of this one.
+	fresh()
+	if !tested(nil) {
+		t.Fatal("not tested")
+	}
+	record([]string{"llama-server", "passed"}, controller.StateAllocationVerified, controller.StateLoadHealthy,
+		controller.StateFunctionalVerified, controller.StateCacheVerified, controller.StatePerformanceVerified,
+		controller.StateActive)
+	if !tested(nil) {
+		t.Fatal("a pass after this launch's degraded result did not lead to a test")
 	}
 	// Degraded, passed, degraded is not two in a row.
 	fresh()
