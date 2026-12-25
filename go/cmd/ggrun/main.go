@@ -5091,21 +5091,22 @@ func startLaunchWithCUDAOOMRecovery(req *launchRequest, cfg *config.Config, mode
 // never forget an argv that an earlier phase disproved.
 //
 // Experts in RAM are the card planner's own idea, so no launch ends over such a
-// plan, whatever went wrong with it: the next start, with its own retries, is
-// afterHostExperts'.
+// plan, whatever went wrong with it, if another plan can help: the next start,
+// with its own retries, is afterHostExperts'.
 func startLaunchWithCUDAOOMRecoveryState(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, strategy *placement.Strategy, be *backendInfo, caps *detect.Capabilities, serverArgs []string, timeout time.Duration, memoryRecovery *launchMemoryRecovery) (*server.Process, *placement.Strategy, []string, error) {
 	if memoryRecovery == nil {
 		memoryRecovery = newLaunchMemoryRecovery()
 	}
 	for {
 		p, last, lastArgs, err := startLaunchWithCUDAOOMRecoveryStateMode(req, cfg, model, strategy, be, caps, serverArgs, timeout, memoryRecovery, false, false)
-		if err == nil || !hostExpertCardPlan(last) || amdStopReason() != "" || errors.Is(err, server.ErrStartCanceled) {
+		if err == nil || !hostExpertCardPlan(last) || noOtherPlanHelps(err) {
 			return p, last, lastArgs, err
 		}
 		why, _, _ := strings.Cut(err.Error(), "\n")
 		fmt.Fprintf(os.Stderr, "[launch] the plan with experts in RAM cannot go on: %s\n", why)
 		if p != nil { // never load the next plan over memory this one still holds
-			if releaseErr := stopFailedLaunchBeforeAdvisor(p, memoryRecovery.loadBaseline, failedStartReleaseWait); releaseErr != nil {
+			loadBaseline := memoryRecovery.loadBaseline
+			if releaseErr := stopFailedLaunchBeforeAdvisor(p, loadBaseline, failedStartReleaseWait); releaseErr != nil {
 				return p, last, lastArgs, fmt.Errorf("%w (after: %v)", releaseErr, err)
 			}
 		}
