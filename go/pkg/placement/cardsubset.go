@@ -133,6 +133,7 @@ type subsetRequest struct {
 	minCards, maxCards int
 	shortMB            map[int]int // per card: what refused plans needed beyond the price
 	priceOnly          bool        // the price of the given cut, without a fit check
+	unproven           bool        // leave a compute buffer nobody measured to the memory check
 	// hostLayers leaves the experts of at least so many layers in RAM; with
 	// priceOnly, of exactly so many. 0 keeps every expert on the cards.
 	hostLayers int
@@ -273,11 +274,13 @@ func planCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options
 	s, why, err := p.choose()
 	if errors.Is(err, errSubsetNoFit) {
 		p.minCard = max(1, cs.Cards) // a refusal may have raised it
-		largest := p.largestResident()
-		if s := p.hostExperts(); s != nil {
-			return s, p.hostExpertsNote(s, largest)
+		if s, why = p.nearFit(); s == nil {
+			largest := p.largestResident()
+			if s := p.hostExperts(); s != nil {
+				return s, p.hostExpertsNote(s, largest)
+			}
+			return nil, p.noFitNote(largest)
 		}
-		return nil, p.noFitNote(largest)
 	}
 	if s == nil {
 		// Anything but a lack of card memory is the general planner's to report.
@@ -315,12 +318,12 @@ func (p *subsetPlanner) cap(slots int) int {
 func (p *subsetPlanner) choose() (s *Strategy, why string, err error) {
 	if refused := p.opts.CardSubset.Refused; len(refused) > 0 {
 		last := refused[len(refused)-1].Plan
-		learned, repeats := false, 0
+		learned, repeats, tried := false, 0, 0
 		for _, r := range refused {
 			if r.Plan.NCPUMoE > 0 {
 				continue
 			}
-			learned = p.learnShortage(r)
+			learned, tried = p.learnShortage(r), max(tried, len(r.Plan.Devices))
 			if slices.Equal(r.Plan.Devices, last.Devices) {
 				repeats++
 			}
@@ -340,7 +343,7 @@ func (p *subsetPlanner) choose() (s *Strategy, why string, err error) {
 				return p.final(s, nil), "less context on the same cards after a memory refusal", nil
 			}
 		}
-		p.minCard = max(p.minCard, len(last.Devices)+1)
+		p.minCard = max(p.minCard, tried+1)
 		why = "after a memory refusal: "
 	}
 	if s, saved := p.savedResult(); s != nil {
@@ -358,6 +361,36 @@ func (p *subsetPlanner) choose() (s *Strategy, why string, err error) {
 		s = raised
 	}
 	return p.final(s, nil), why, nil
+}
+
+// nearFit is a plan at the floor that only the estimated compute buffer speaks
+// against. That estimate can be several times too high, and experts in RAM cost
+// far more speed than a memory check, so the check is asked before any go there:
+// with the ordinary batch pair, then with the pinned one, on as many cards as
+// possible. A refused plan gets one more cut, from the buffers the check measured.
+func (p *subsetPlanner) nearFit() (*Strategy, string) {
+	for _, batch := range []*Strategy{p.typedBatch(), nil} {
+		for n := p.maxCard; n >= p.minCard; n-- {
+			s, err := p.asLaunched(p.floor, p.slots(), subsetRequest{minCards: n, maxCards: n, unproven: true}, batch)
+			if err != nil {
+				continue
+			}
+			refused := slices.DeleteFunc(slices.Clone(p.opts.CardSubset.Refused), func(r CardSubsetRefusal) bool {
+				return r.Plan.NCPUMoE > 0 || r.Plan.ContextSize != s.ContextSize || r.Plan.UBatchSize != s.UBatchSize || !slices.Equal(r.Plan.Devices, s.Devices)
+			})
+			if len(refused) == 0 {
+				return s, "by estimate the cards are too small for it, so the memory check decides"
+			}
+			if len(refused) == 1 {
+				s, err = p.asLaunched(p.floor, p.slots(), subsetRequest{devices: s.Devices}, batch)
+				if err == nil && !sameCardLayout(refused[0].Plan, s) {
+					return s, "another split of the same cards after a memory refusal"
+				}
+			}
+			break
+		}
+	}
+	return nil, ""
 }
 
 // learnShortage records what a refused plan's cards need beyond their price (see
@@ -452,19 +485,29 @@ func (p *subsetPlanner) final(s *Strategy, result *Strategy) *Strategy {
 		view, _ := deviceView(s, nil)
 		req.bounds, _ = residentCutOfSplit(view.TensorSplit, p.model.NumLayers)
 	}
-	o := p.options(s.ContextSize, s.Parallel, req, s)
-	o.VerifiedConfigScopeKey = cardSubsetScopeKey(p.opts.VerifiedConfigScopeKey, 0)
 	if result == nil && p.opts.RuntimePolicy == nil {
-		natural := o
-		natural.BatchSize, natural.UBatchSize = p.opts.BatchSize, p.opts.UBatchSize
-		if final, err := computeResolvedStrategy(p.caps, p.model, natural); err == nil {
+		if final, err := p.asLaunched(s.ContextSize, s.Parallel, req, p.typedBatch()); err == nil {
 			return final
 		}
 	}
-	if final, err := computeResolvedStrategy(p.caps, p.model, o); err == nil {
+	if final, err := p.asLaunched(s.ContextSize, s.Parallel, req, s); err == nil {
 		return final
 	}
 	return s
+}
+
+// typedBatch is the batch pair of the request; what it leaves open, the ordinary
+// batch rule fills.
+func (p *subsetPlanner) typedBatch() *Strategy {
+	return &Strategy{BatchSize: p.opts.BatchSize, UBatchSize: p.opts.UBatchSize}
+}
+
+// asLaunched is try with the planner's own verified record, which a launch may
+// replay.
+func (p *subsetPlanner) asLaunched(context, parallel int, req subsetRequest, batch *Strategy) (*Strategy, error) {
+	o := p.options(context, parallel, req, batch)
+	o.VerifiedConfigScopeKey = cardSubsetScopeKey(p.opts.VerifiedConfigScopeKey, req.hostLayers)
+	return computeResolvedStrategy(p.caps, p.model, o)
 }
 
 // savedResult plans a saved result that matches the launch and fits, and says
@@ -691,6 +734,7 @@ func planCardSubsetLayout(s *Strategy, caps *detect.Capabilities, model *ModelPr
 func cardSubsetBudgets(s *Strategy, caps *detect.Capabilities, model *ModelProfile, opts Options) (cards []residentCard, measured bool) {
 	overhead := PlanningCUDAOverheadByGPU(opts.CacheDir, caps.GPUs)
 	pc := opts.loadProbeCacheForStrategy(model, s, caps.GPUs)
+	measured = pc != nil && pc.ComputeBufMB > 0
 	var related, newer map[int]int
 	if !opts.SkipCachedConfig {
 		tag := cardLayoutScopedTag(opts.BackendTag, opts.subset.hostLayers)
@@ -715,6 +759,9 @@ func cardSubsetBudgets(s *Strategy, caps *detect.Capabilities, model *ModelProfi
 				growth = max(mb, newer[g.Index])
 			}
 		}
+		if opts.subset.unproven && !measured {
+			compute = 0
+		}
 		need := compute + growth
 		if short := opts.subset.shortMB[g.Index]; short > 0 && opts.subset.hostLayers > 0 {
 			need += short
@@ -723,7 +770,7 @@ func cardSubsetBudgets(s *Strategy, caps *detect.Capabilities, model *ModelProfi
 		}
 		cards[i] = residentCard{FreeMB: g.VRAMFreeMB(), FixedMB: overhead[g.Index] + need + 1} // 1: weights and KV round up
 	}
-	return cards, pc != nil && pc.ComputeBufMB > 0
+	return cards, measured
 }
 
 // cardLink is the narrowest link between a card and the root complex, or the

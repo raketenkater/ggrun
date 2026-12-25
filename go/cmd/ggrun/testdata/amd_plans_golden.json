@@ -6592,8 +6592,6 @@
         "49.00",
         "--split-mode",
         "layer",
-        "--n-cpu-moe",
-        "6",
         "--no-mmap",
         "-cram",
         "21504",
@@ -6603,18 +6601,18 @@
         "4"
       ],
       "residency": "tight-resident",
-      "optimization_bottleneck": "GPU 0 backbone service",
+      "optimization_bottleneck": "GPU 0 layer service",
       "resource_ledger": {
         "devices": [
           {
             "gpu": 0,
             "role": "main/layers",
             "free_mb": 32752,
-            "model_mb": 15910,
+            "model_mb": 17890,
             "context_mb": 13056,
             "graph_mb": 1024,
-            "required_mb": 29990,
-            "slack_mb": 2762,
+            "required_mb": 31970,
+            "slack_mb": 782,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 7880
@@ -6622,10 +6620,9 @@
         ],
         "host": {
           "free_mb": 235520,
-          "runtime_mb": 5763,
-          "required_mb": 5763,
-          "slack_mb": 229757,
-          "reclaimable_mb": 1980,
+          "runtime_mb": 3783,
+          "required_mb": 3783,
+          "slack_mb": 231737,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
@@ -6647,12 +6644,12 @@
         "min_parallel": 1,
         "max_parallel": 1,
         "topologies": [
-          "moe_offload:gpu-0"
+          "multi_gpu_dense:gpu-0"
         ],
         "device_slack_mb": {
-          "0": 2762
+          "0": 782
         },
-        "host_slack_mb": 229757,
+        "host_slack_mb": 231737,
         "evidence": "incomplete-compute-evidence"
       }
     },
@@ -6661,7 +6658,7 @@
       "HIP_VISIBLE_DEVICES",
       "GPU_DEVICE_ORDINAL"
     ],
-    "layout": "layout: layer split on 1 of 1 cards (ROCm0), 262144 tokens, ubatch 512; by estimate the cards do not hold every expert with this context, so those of the first 6 of 48 layers (2 GiB) stay in RAM; 234496 tokens is the largest context that stays fully in card memory"
+    "layout": "layout: layer split on 1 of 1 cards (ROCm0), 262144 tokens; by estimate the cards are too small for it, so the memory check decides; 0 cards stay free"
   },
   {
     "case": "subset/amd6/moe-small/auto",

@@ -87,10 +87,7 @@ func (p *subsetPlanner) hostExperts() *Strategy {
 	if best == nil {
 		return nil
 	}
-	// Once more the way a launch would, with this planner's own verified record.
-	o := p.options(best.ContextSize, best.Parallel, req, best)
-	o.VerifiedConfigScopeKey = cardSubsetScopeKey(p.opts.VerifiedConfigScopeKey, best.NCPUMoE)
-	if final, err := computeResolvedStrategy(p.caps, p.model, o); err == nil {
+	if final, err := p.asLaunched(best.ContextSize, best.Parallel, req, best); err == nil {
 		best = final
 	}
 	if p.auto {

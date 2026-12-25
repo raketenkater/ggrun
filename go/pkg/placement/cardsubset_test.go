@@ -114,11 +114,12 @@ func TestCardSubsetTakesTheFewestCardsWithTheBestLinks(t *testing.T) {
 
 // Whatever the model, the cards and the context: the emitted split covers all
 // layers on exactly the chosen cards, no card is over its budget, and every
-// other card has zero use. Experts in RAM are those of the first card's first
-// layers, at exactly the context asked for.
+// other card has zero use. Only a plan the memory check still decides may lack
+// room for its estimated buffer. Experts in RAM are those of the first card's
+// first layers, at exactly the context asked for.
 func TestCardSubsetPlanProperties(t *testing.T) {
 	rng := rand.New(rand.NewSource(7))
-	planned, inRAM := 0, 0
+	planned, inRAM, unproven := 0, 0, 0
 	for range 60 {
 		widths := make([]int, 1+rng.Intn(6))
 		for i := range widths {
@@ -169,8 +170,15 @@ func TestCardSubsetPlanProperties(t *testing.T) {
 				t.Fatalf("%d MiB of experts, host footprint %d of %d MiB, mmap %v", expertsMB, s.PlannedHostFootprintMB, caps.RAM.FreeMB, s.MMap)
 			}
 		}
+		asks := strings.Contains(note, "the memory check decides")
+		if asks {
+			unproven++
+		}
 		for i := range caps.GPUs {
 			used, row := slices.Contains(s.Devices, i), ledger.Devices[i]
+			if asks {
+				row.SlackMB += row.GraphMB
+			}
 			if used != slices.Contains(names, fmt.Sprintf("ROCm%d", i)) || used != (s.TensorSplit[i] > 0) || used != row.Active {
 				t.Fatalf("card %d used=%v names=%v split=%v row=%+v", i, used, names, s.TensorSplit, row)
 			}
@@ -179,8 +187,8 @@ func TestCardSubsetPlanProperties(t *testing.T) {
 			}
 		}
 	}
-	if planned < 40 || inRAM < 10 || planned-inRAM < 20 {
-		t.Fatalf("only %d plans, %d with experts in RAM", planned, inRAM)
+	if planned < 40 || inRAM < 10 || planned-inRAM < 20 || unproven < 1 {
+		t.Fatalf("only %d plans, %d with experts in RAM, %d for the memory check to decide", planned, inRAM, unproven)
 	}
 }
 
@@ -254,9 +262,11 @@ func TestCardSubsetStatesTheLargestContextThatWouldFit(t *testing.T) {
 	model := subsetTestModel(48, 1112) // two cards hold it at a small context
 	largest := 0
 	for ram, after := range map[int]string{120000: "stay in RAM; ", 2500: "planner runs; "} {
-		caps, said := subsetTestCaps(8, 8), 0
+		caps, said, opts := subsetTestCaps(8, 8), 0, subsetTestOptions(t)
 		caps.RAM.FreeMB = ram
-		s := mustCompute(t, caps, model, subsetTestOptions(t))
+		// The memory check says no to the plan that keeps every expert on the cards.
+		opts.CardSubset.Refused = []CardSubsetRefusal{{Plan: mustCompute(t, caps, model, opts)}}
+		s := mustCompute(t, caps, model, opts)
 		_, tail, _ := strings.Cut(s.LayoutNote, after)
 		if _, err := fmt.Sscanf(tail, "%d tokens is the largest", &said); err != nil || said <= 0 || said >= cardSubsetContextFloor {
 			t.Fatalf("note %q: %v", s.LayoutNote, err)
@@ -268,22 +278,22 @@ func TestCardSubsetStatesTheLargestContextThatWouldFit(t *testing.T) {
 	for ctx, fits := range map[int]bool{largest: true, largest + contextGranularity: false} {
 		opts := subsetTestOptions(t)
 		opts.ContextSize = ctx
-		if s := mustCompute(t, subsetTestCaps(8, 8), model, opts); len(s.Devices) != 2 || (s.NCPUMoE == 0) != fits {
+		if s := mustCompute(t, subsetTestCaps(8, 8), model, opts); len(s.Devices) != 2 || s.NCPUMoE != 0 || strings.Contains(s.LayoutNote, "memory check decides") == fits {
 			t.Errorf("ctx %d: devices %v, %d layers in RAM (%s)", ctx, s.Devices, s.NCPUMoE, s.LayoutNote)
 		}
 	}
 }
 
 // A refused plan loses context on the same cards down to the floor, then gets a
-// larger card set, then leaves experts in RAM, more after each refusal, then
-// gets the general planner; no plan comes back.
+// larger card set, then a last question at the floor, then leaves experts in
+// RAM, more after each refusal, then gets the general planner; no plan comes back.
 func TestCardSubsetAnswersRefusals(t *testing.T) {
 	model, caps := subsetTestModel(48, 1200), subsetTestCaps(8, 8, 4, 4, 16)
 	// inRAM are the layers with experts in RAM of the plans that have any; cards
 	// and contexts are those of the others.
 	run := func(opts Options, device, deficitMB int) (cards, contexts, inRAM []int) {
 		t.Helper()
-		seen := map[string]bool{}
+		seen, asked := map[string]bool{}, 0
 		for range 60 {
 			s := mustCompute(t, caps, model, opts)
 			id := strings.Join(s.Args(model.Path, 1), " ")
@@ -301,6 +311,10 @@ func TestCardSubsetAnswersRefusals(t *testing.T) {
 				inRAM = append(inRAM, s.NCPUMoE)
 			case len(inRAM) > 0:
 				t.Fatalf("every expert back on the cards after %v layers in RAM", inRAM)
+			case strings.Contains(s.LayoutNote, "the memory check decides"), strings.Contains(s.LayoutNote, "another split of the same cards"):
+				if asked++; asked > 2 || s.ContextSize != cardSubsetContextFloor {
+					t.Fatalf("question %d to the memory check, %d tokens", asked, s.ContextSize)
+				}
 			case len(cards) > 0 && cards[len(cards)-1] == len(s.Devices) && s.ContextSize >= contexts[len(contexts)-1]:
 				t.Fatalf("the same number of cards with %d tokens after %d", s.ContextSize, contexts[len(contexts)-1])
 			default:

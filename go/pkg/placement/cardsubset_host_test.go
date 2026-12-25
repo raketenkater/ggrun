@@ -17,19 +17,53 @@ func hostSubsetTest(t *testing.T, widths ...int) (*detect.Capabilities, *ModelPr
 	return caps, subsetTestModel(48, 4200), subsetTestOptions(t)
 }
 
-// recordHostSteps stores buffers measured under plans with experts in RAM, by
-// ubatch. The first card's also holds the experts of a layer, which it copies in.
-func recordHostSteps(t *testing.T, caps *detect.Capabilities, model *ModelProfile, opts Options, s *Strategy, ownerMB map[int]int) {
+// recordSteps stores the buffers measured under a card plan, by ubatch. With
+// experts in RAM the first card's also holds those of a layer, which it copies in.
+func recordSteps(t *testing.T, caps *detect.Capabilities, model *ModelProfile, opts Options, s *Strategy, ownerMB map[int]int) {
 	t.Helper()
 	for step, mb := range ownerMB {
 		buffers := map[int]int{}
 		for _, dev := range s.Devices {
 			buffers[dev] = mb
 		}
-		buffers[s.Devices[0]] += bytesToMiBCeil(routedLayerBytes(model, 0))
+		if s.NCPUMoE > 0 {
+			buffers[s.Devices[0]] += bytesToMiBCeil(routedLayerBytes(model, 0))
+		}
 		if err := RecordMeasuredComputeBuffers(opts.CacheDir, model, s.ContextSize, step, s.KVQuality, s.KVPlacement,
 			cardLayoutScopedTag(ScopedBackendCacheTag("rocm", ""), s.NCPUMoE), caps.GPUs, s.Parallel, buffers); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// A model whose weights fit, but by the estimate not its buffers: the memory
+// check is asked with every expert on the cards, with one card and with three, at
+// a typed batch size too. Only what it measures sends experts to RAM.
+func TestCardSubsetAsksBeforeExpertsGoToRAM(t *testing.T) {
+	const asks = "the memory check decides"
+	for _, c := range []struct {
+		widths   []int
+		expertMB int64
+	}{{[]int{8}, 500}, {[]int{8, 4, 16}, 1750}} {
+		caps, model, opts := subsetTestCaps(c.widths...), subsetTestModel(48, c.expertMB), subsetTestOptions(t)
+		s := mustCompute(t, caps, model, opts)
+		if s.NCPUMoE != 0 || len(s.Devices) != len(c.widths) || s.ContextSize != cardSubsetContextFloor || !strings.Contains(s.LayoutNote, asks) {
+			t.Fatalf("%d cards: %v with %d layers in RAM, %d tokens (%s)", len(c.widths), s.Devices, s.NCPUMoE, s.ContextSize, s.LayoutNote)
+		}
+		typed := opts
+		typed.UBatchSize, typed.UBatchSizeExplicit = 2048, true
+		if s := mustCompute(t, caps, model, typed); s.NCPUMoE != 0 || s.UBatchSize != 2048 || !strings.Contains(s.LayoutNote, asks) {
+			t.Fatalf("typed step: %d of 2048 with %d layers in RAM (%s)", s.UBatchSize, s.NCPUMoE, s.LayoutNote)
+		}
+
+		// The next start knows the measured buffers: the same plan without a question.
+		recordSteps(t, caps, model, opts, s, map[int]int{s.UBatchSize: 700})
+		if again := mustCompute(t, caps, model, opts); strings.Contains(again.LayoutNote, asks) || !slices.Equal(again.Args("m.gguf", 1), s.Args("m.gguf", 1)) {
+			t.Fatalf("measured (%s)\n%v\nafter\n%v", again.LayoutNote, again.Args("m.gguf", 1), s.Args("m.gguf", 1))
+		}
+		recordSteps(t, caps, model, opts, s, map[int]int{s.UBatchSize: 9000})
+		if s := mustCompute(t, caps, model, opts); s.NCPUMoE == 0 || strings.Contains(s.LayoutNote, asks) {
+			t.Fatalf("too large by measurement: %d layers in RAM (%s)", s.NCPUMoE, s.LayoutNote)
 		}
 	}
 }
@@ -91,7 +125,7 @@ func TestHostExpertsWeighTheSteps(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			caps, model, opts := hostSubsetTest(t, 8, 8, 4, 4, 16, 8)
 			cold := mustCompute(t, caps, model, opts)
-			recordHostSteps(t, caps, model, opts, cold, c.ownerMB)
+			recordSteps(t, caps, model, opts, cold, c.ownerMB)
 			s := mustCompute(t, caps, model, opts)
 			if s.UBatchSize != c.want || s.BatchSize != 2048 || s.NCPUMoE >= cold.NCPUMoE || !strings.Contains(s.LayoutNote, "stay in RAM") {
 				t.Fatalf("step %d of %d with %d layers in RAM, cold step %d with %d (%s)", s.UBatchSize, s.BatchSize, s.NCPUMoE, cold.UBatchSize, cold.NCPUMoE, s.LayoutNote)
@@ -100,6 +134,19 @@ func TestHostExpertsWeighTheSteps(t *testing.T) {
 				t.Fatalf("steps %v count as unmeasured", left)
 			}
 		})
+	}
+}
+
+// An estimated buffer does not know the layer of experts that the first card
+// copies in: it is added to that card's price, once, and not to a measured one.
+func TestHostExpertsLeaveRoomForTheCopy(t *testing.T) {
+	caps, model, opts := hostSubsetTest(t, 8, 8, 4, 4, 16, 8)
+	opts.UBatchSize, opts.UBatchSizeExplicit = 128, true
+	cold := mustCompute(t, caps, model, opts)
+	recordSteps(t, caps, model, opts, cold, map[int]int{128: firstLaunchComputeBufMB(model, 128)})
+	measured := mustCompute(t, caps, model, opts)
+	if cold.NCPUMoE == 0 || !slices.Equal(cold.Args("m.gguf", 8081), measured.Args("m.gguf", 8081)) {
+		t.Fatalf("estimated\n%v\nmeasured\n%v", cold.Args("m.gguf", 8081), measured.Args("m.gguf", 8081))
 	}
 }
 
@@ -121,19 +168,6 @@ func TestBetterHostExpertPlan(t *testing.T) {
 		if got := BetterHostExpertPlan(c.a, c.b); got != c.better || got && BetterHostExpertPlan(c.b, c.a) {
 			t.Errorf("step %d with %d MiB against step %d with %d MiB: %v", c.a.UBatchSize, c.a.ReclaimableHostWeightsMB, c.b.UBatchSize, c.b.ReclaimableHostWeightsMB, got)
 		}
-	}
-}
-
-// An estimated buffer does not know the layer of experts that the first card
-// copies in: it is added to that card's price, once, and not to a measured one.
-func TestHostExpertsLeaveRoomForTheCopy(t *testing.T) {
-	caps, model, opts := hostSubsetTest(t, 8, 8, 4, 4, 16, 8)
-	opts.UBatchSize, opts.UBatchSizeExplicit = 128, true
-	cold := mustCompute(t, caps, model, opts)
-	recordHostSteps(t, caps, model, opts, cold, map[int]int{128: firstLaunchComputeBufMB(model, 128)})
-	measured := mustCompute(t, caps, model, opts)
-	if cold.NCPUMoE == 0 || !slices.Equal(cold.Args("m.gguf", 8081), measured.Args("m.gguf", 8081)) {
-		t.Fatalf("estimated\n%v\nmeasured\n%v", cold.Args("m.gguf", 8081), measured.Args("m.gguf", 8081))
 	}
 }
 
@@ -196,7 +230,7 @@ func TestHostExpertsEvidenceHasItsOwnScope(t *testing.T) {
 	s := mustCompute(t, caps, model, opts)
 	host := *s
 	host.NCPUMoE = 3
-	recordHostSteps(t, caps, model, opts, &host, map[int]int{s.UBatchSize: 12000})
+	recordSteps(t, caps, model, opts, &host, map[int]int{s.UBatchSize: 12000})
 	same := mustCompute(t, caps, model, opts)
 	if s.NCPUMoE != 0 || !slices.Equal(same.Args("m.gguf", 8081), s.Args("m.gguf", 8081)) {
 		t.Fatalf("changed\n%v\nto\n%v", s.Args("m.gguf", 8081), same.Args("m.gguf", 8081))
