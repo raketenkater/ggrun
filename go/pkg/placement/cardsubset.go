@@ -139,7 +139,7 @@ type subsetRequest struct {
 	minCards, maxCards int
 	shortMB            map[int]int // per card: what refused plans needed beyond the price
 	priceOnly          bool        // the price of the given cut, without a fit check
-	unproven           bool        // leave a compute buffer nobody measured to the memory check
+	unproven           bool        // leave a compute buffer nobody measured to the memory check (nearFit)
 	// hostLayers leaves the experts of at least so many layers in RAM; with
 	// priceOnly, of exactly so many. 0 keeps every expert on the cards.
 	hostLayers int
@@ -339,7 +339,7 @@ func (p *subsetPlanner) choose() (s *Strategy, why string, err error) {
 			if r.Plan.NCPUMoE > 0 {
 				continue
 			}
-			learned, tried = p.learnShortage(r), max(tried, len(r.Plan.Devices))
+			learned, tried = p.learnShortage(r, false), max(tried, len(r.Plan.Devices))
 			if slices.Equal(r.Plan.Devices, last.Devices) {
 				repeats++
 			}
@@ -383,15 +383,20 @@ func (p *subsetPlanner) choose() (s *Strategy, why string, err error) {
 // against. That estimate can be several times too high, and experts in RAM cost
 // far more speed than a memory check, so the check is asked before any go there:
 // with the ordinary batch pair, then with the pinned one, on as many cards as
-// possible. A refused plan gets one more cut, from the buffers the check measured.
+// possible. A refused plan gets one more cut, from the buffers the check measured
+// and what it found short beside them.
 func (p *subsetPlanner) nearFit() (*Strategy, string) {
 	if len(p.opts.CardSubset.Refused) == 0 {
 		if s := p.served(0); s != nil {
 			return s, "the plan of the last start"
 		}
 	}
+	// Only a refusal of this very question counts here: what a plan with a larger
+	// context lacked says nothing about the floor.
+	defer func(short map[int]int) { p.shortMB = short }(p.shortMB)
 	for _, batch := range []*Strategy{p.typedBatch(), nil} {
 		for n := p.maxCard; n >= p.minCard; n-- {
+			p.shortMB = nil
 			s, err := p.asLaunched(p.floor, p.slots(), subsetRequest{minCards: n, maxCards: n, unproven: true}, batch)
 			if err != nil {
 				continue
@@ -403,7 +408,8 @@ func (p *subsetPlanner) nearFit() (*Strategy, string) {
 				return s, "by estimate the cards are too small for it, so the memory check decides"
 			}
 			if len(refused) == 1 {
-				s, err = p.asLaunched(p.floor, p.slots(), subsetRequest{devices: s.Devices}, batch)
+				p.learnShortage(refused[0], true)
+				s, err = p.asLaunched(p.floor, p.slots(), subsetRequest{devices: s.Devices, unproven: true}, batch)
 				if err == nil && !sameCardLayout(refused[0].Plan, s) {
 					return s, "another split of the same cards after a memory refusal"
 				}
@@ -417,7 +423,7 @@ func (p *subsetPlanner) nearFit() (*Strategy, string) {
 // learnShortage records what a refused plan's cards need beyond their price (see
 // cardSubsetBudgets for which price that is). It reports whether the refusal
 // said anything the price did not.
-func (p *subsetPlanner) learnShortage(r CardSubsetRefusal) (learned bool) {
+func (p *subsetPlanner) learnShortage(r CardSubsetRefusal, unproven bool) (learned bool) {
 	if len(r.ShortMB) == 0 {
 		return false
 	}
@@ -427,7 +433,7 @@ func (p *subsetPlanner) learnShortage(r CardSubsetRefusal) (learned bool) {
 		return false
 	}
 	priced, err := p.try(r.Plan.ContextSize, r.Plan.Parallel,
-		subsetRequest{devices: r.Plan.Devices, bounds: bounds, priceOnly: true, hostLayers: r.Plan.NCPUMoE}, r.Plan)
+		subsetRequest{devices: r.Plan.Devices, bounds: bounds, priceOnly: true, hostLayers: r.Plan.NCPUMoE, unproven: unproven}, r.Plan)
 	if err != nil {
 		return false
 	}
@@ -780,8 +786,9 @@ func planCardSubsetLayout(s *Strategy, caps *detect.Capabilities, model *ModelPr
 // runtime overhead, the runtime growth and the compute buffer. The buffer is the
 // one measured while the card owned layers, otherwise the cold estimate or a
 // larger measured peer; never less than the cold price plus a refused plan's
-// shortage. With experts in RAM the shortage is learnt against, and added to,
-// the measured price: at those batch sizes the cold one is several times as high.
+// shortage. With experts in RAM, and for an unproven plan, the shortage is learnt
+// against, and added to, the measured price: there the cold one is several times
+// as high.
 // measured is false when every buffer is an estimate.
 func cardSubsetBudgets(s *Strategy, caps *detect.Capabilities, model *ModelProfile, opts Options) (cards []residentCard, measured bool) {
 	overhead := PlanningCUDAOverheadByGPU(opts.CacheDir, caps.GPUs)
@@ -795,13 +802,14 @@ func cardSubsetBudgets(s *Strategy, caps *detect.Capabilities, model *ModelProfi
 			newer = newerAbortEstimates(opts.CacheDir, model, caps.GPUs, s.Parallel, tag, pc.ModTime)
 		}
 	}
+	onMeasured := opts.subset.hostLayers > 0 || opts.subset.unproven
 	order := orderGPUsByBandwidth(caps.GPUs)
 	cards = make([]residentCard, len(caps.GPUs))
 	for i, g := range caps.GPUs {
 		compute := firstLaunchComputeBufMBForGPUParallelAtContext(model, s.UBatchSize, max(1, s.Parallel), s.ContextSize, i, order)
 		growth := related[g.Index]
 		cold := compute + growth
-		if pc != nil && (!opts.subset.priceOnly || opts.subset.hostLayers > 0) {
+		if pc != nil && (!opts.subset.priceOnly || onMeasured) {
 			if mb, ok := pc.layerOwnerComputeMB(g.Index); ok && mb > 0 {
 				compute = mb
 			} else {
@@ -815,7 +823,7 @@ func cardSubsetBudgets(s *Strategy, caps *detect.Capabilities, model *ModelProfi
 			compute = 0
 		}
 		need := compute + growth
-		if short := opts.subset.shortMB[g.Index]; short > 0 && opts.subset.hostLayers > 0 {
+		if short := opts.subset.shortMB[g.Index]; short > 0 && onMeasured {
 			need += short
 		} else if short > 0 {
 			need = max(need, cold+short)

@@ -65,7 +65,7 @@ func (p *subsetPlanner) hostExperts() *Strategy {
 		case len(r.ShortMB) == 0: // nothing says which card was short
 			req.hostLayers = max(req.hostLayers, r.Plan.NCPUMoE+1)
 		default:
-			p.learnShortage(r)
+			p.learnShortage(r, false)
 		}
 		refusals++
 	}
