@@ -19,6 +19,13 @@ import (
 // (contextMinimumNote).
 const denseMinimumMayUseRAM = false
 
+// MinimumMovesDenseToRAM reports a re-plan for the minimum context per agent
+// that takes a dense model off the GPUs, which denseMinimumMayUseRAM does not
+// allow.
+func MinimumMovesDenseToRAM(before, after *Strategy) bool {
+	return !denseMinimumMayUseRAM && before.Type != DenseCPUOffload && after.Type == DenseCPUOffload
+}
+
 // cacheInRAMReserveMB is the host RAM that a cache moved there leaves free when
 // the launcher names no reserve of its own (its default --cgroup-headroom).
 const cacheInRAMReserveMB = 4096

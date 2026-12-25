@@ -850,6 +850,8 @@ func computeBoundDeviceReplan(
 			next.KVPlacement != strategy.KVPlacement || next.MMapRequired != strategy.MMapRequired ||
 			next.UBatchSize > strategy.UBatchSize || recovery.undoesProvenExpertRelief(next) {
 			reason = "the re-plan changed context, slots, KV, mmap or ubatch"
+		} else if heldContext(req, model, strategy) > 0 && placement.MinimumMovesDenseToRAM(strategy, next) {
+			reason, req.contextRuled = "the re-plan takes a dense model off the GPUs", true
 		}
 	}
 	var nextArgs []string
@@ -1398,6 +1400,10 @@ func recomputeAutomaticContextRecovery(req *launchRequest, cfg *config.Config, m
 	next = holdExpertResidency(caps, model, opts, next, floorNCPUMoE, outcome.Device)
 	if next == nil || next.ContextSize != target {
 		return nil, nil, fmt.Errorf("full context-recovery re-plan did not preserve target %d", target)
+	}
+	if heldContext(req, model, current) > 0 && placement.MinimumMovesDenseToRAM(current, next) {
+		req.contextRuled = true // a shorter context may stay there
+		return nil, nil, fmt.Errorf("full context-recovery re-plan at %d tokens takes a dense model off the GPUs", target)
 	}
 	next.ContextAuto = true
 	next.ContextFitRejected = current.ContextSize

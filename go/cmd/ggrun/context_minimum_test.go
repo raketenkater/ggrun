@@ -296,6 +296,39 @@ func TestRecoveryKeepsATypedContextOnTheGPUs(t *testing.T) {
 	}
 }
 
+// Recovery does not take a dense model off the GPUs to hold the minimum context
+// per agent, or one above it: the launch then knows that a shorter context is
+// left to try. Without the rules both steps go on as before.
+func TestRecoveryKeepsADenseModelOnTheGPUs(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		req, cfg, _, be, caps, current, _ := deviceReplanFixture(t, "fit", 64)
+		model := fitTestModel(262144, 6000)
+		req.contextFallback, current.ContextSize = fallback, 262144
+		args := buildLaunchServerArgs(req, cfg, be, caps, model, current)
+		inRAM := *current
+		inRAM.Type = placement.DenseCPUOffload
+		stub := &stubDeviceReplan{}
+		stub.install(t, &inRAM)
+		outcome := oracleComputeBoundOutcome(computeBoundOracleOutcome())
+		_, _, taken := computeBoundDeviceReplan(req, cfg, model, be, caps, nil, current, args, map[int]int{}, outcome, disprovedRecovery(current, args))
+		if stub.calls != 1 || taken != fallback || req.contextRuled == fallback {
+			t.Errorf("without the rules %v: the device re-plan is taken %v (%d calls), another try is left %v", fallback, taken, stub.calls, req.contextRuled)
+		}
+
+		// The GPUs turn out to hold less than any context above the minimum needs.
+		req.contextRuled = false
+		for i := range caps.GPUs {
+			caps.GPUs[i].VRAMUsedMB = 5500
+		}
+		outcome.DeviceContextMB = 9000
+		next, _, err := recomputeAutomaticContextRecovery(req, cfg, model, be, caps, current, args, outcome, 0, nil)
+		if kept := err != nil && strings.Contains(err.Error(), "takes a dense model off the GPUs"); kept == fallback || req.contextRuled == fallback ||
+			fallback && (next == nil || next.Type != placement.DenseCPUOffload) {
+			t.Errorf("without the rules %v: the shorter context has the plan %+v, %v; another try is left %v", fallback, next, err, req.contextRuled)
+		}
+	}
+}
+
 // Whatever a failed start says about the plan, it is tried without the minimum.
 // A canceled start, a refusing safety check and a file the backend cannot read say
 // nothing about it.
