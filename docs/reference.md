@@ -26,6 +26,7 @@ Flags ggrun does not know are passed to the backend.
 | `--cache-type-k` | yes |
 | `--cache-type-v` | yes |
 | `--calibrate` | yes |
+| `--calibrate-time` | yes |
 | `--cgroup-headroom` | yes |
 | `--chat-template` | yes |
 | `--checkpoint-min-step` | yes |
@@ -49,6 +50,8 @@ Flags ggrun does not know are passed to the backend.
 | `--download` | no (switch) |
 | `--dry-run` | no (switch) |
 | `--emit-server-argv-json` | no (switch) |
+| `--first-start-test` | no (switch) |
+| `--first-start-test-time` | yes |
 | `--flash-attn` | yes |
 | `--force-spec-moe` | no (switch) |
 | `--gateway-host` | yes |
@@ -85,6 +88,7 @@ Flags ggrun does not know are passed to the backend.
 | `--no-cached-config` | no (switch) |
 | `--no-claude-search` | no (switch) |
 | `--no-context-shift` | no (switch) |
+| `--no-first-start-test` | no (switch) |
 | `--no-kv-offload` | no (switch) |
 | `--no-mmap` | no (switch) |
 | `--no-op-offload` | no (switch) |
@@ -94,12 +98,15 @@ Flags ggrun does not know are passed to the backend.
 | `--op-offload` | no (switch) |
 | `--override-tensor` | yes |
 | `--parallel` | yes |
+| `--planner` | yes |
+| `--planner-layout` | yes |
 | `--port` | yes |
 | `--port-auto` | no (switch) |
 | `--ram-budget` | yes |
 | `--ram-headroom` | yes |
 | `--ram-limit-percent` | yes |
 | `--reserved-gpus` | yes |
+| `--restarts-per-hour` | yes |
 | `--retune` | no (switch) |
 | `--rounds` | yes |
 | `--search-backend` | yes |
@@ -173,6 +180,8 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 |---|---|
 | `LLM_RESERVED_GPUS` | `GGRUN_RESERVED_GPUS` |
 | `LLM_CPU_ONLY` | `GGRUN_CPU_ONLY` |
+| `LLM_PLANNER` | `GGRUN_PLANNER` |
+| `LLM_PLANNER_LAYOUT` | `GGRUN_PLANNER_LAYOUT` |
 | `LLM_OP_OFFLOAD` | `GGRUN_OP_OFFLOAD` |
 | `LLM_CPU_RANGE` | `GGRUN_CPU_RANGE` |
 | `LLM_CTX_SIZE` | `GGRUN_CTX_SIZE` |
@@ -212,12 +221,14 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 | `LLM_AMD_POWER_CAP_W` | `GGRUN_AMD_POWER_CAP_W` |
 | `LLM_AMD_FAN_SERVICE` | `GGRUN_AMD_FAN_SERVICE` |
 | `LLM_ASSUME_YES` | `GGRUN_ASSUME_YES` |
+| `LLM_FIRST_START_TEST` | `GGRUN_FIRST_START_TEST` |
+| `LLM_FIRST_START_TEST_TIME` | `GGRUN_FIRST_START_TEST_TIME` |
 | `LLM_CALIBRATE` | `GGRUN_CALIBRATE` |
+| `LLM_CALIBRATE_TIME` | `GGRUN_CALIBRATE_TIME` |
 | `LLM_NO_CACHED_CONFIG` | `GGRUN_NO_CACHED_CONFIG` |
-| `LLM_MAX_RESTARTS` | `GGRUN_MAX_RESTARTS` |
+| `LLM_RESTARTS_PER_HOUR` | `GGRUN_RESTARTS_PER_HOUR` |
 | `LLM_SERVE_HANG_TIMEOUT` | `GGRUN_SERVE_HANG_TIMEOUT` |
 | `LLM_HEALTH_TIMEOUT` | `GGRUN_HEALTH_TIMEOUT` |
-| `LLM_KEEP_ALIVE` | `GGRUN_KEEP_ALIVE` |
 | `LLM_PORT` | `GGRUN_PORT` |
 | `LLM_PORT_AUTO` | `GGRUN_PORT_AUTO` |
 | `LLM_HOST` | `GGRUN_HOST` |
@@ -238,6 +249,8 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 | `LLM_CACHE_DIR` | `GGRUN_CACHE_DIR` |
 | `LLM_LOG_DIR` | `GGRUN_LOG_DIR` |
 | `LLM_APP_HOME` | `GGRUN_APP_HOME` |
+| `LLM_MAX_RESTARTS` | `GGRUN_MAX_RESTARTS` |
+| `LLM_KEEP_ALIVE` | `GGRUN_KEEP_ALIVE` |
 | `LLM_TUNE_ROUNDS` | `GGRUN_TUNE_ROUNDS` |
 
 `RESERVED_GPUS` and `AMD_LLAMA_SERVER` set the [cards and backend of a launch without `--gpus`](usage.md#amd-cards-experimental). The other `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental).
@@ -269,6 +282,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `GGRUN_CACHE_RAM`
 - `GGRUN_CACHE_REUSE`
 - `GGRUN_CALIBRATE`
+- `GGRUN_CALIBRATE_TIME`
 - `GGRUN_CGROUP_HEADROOM_MB`
 - `GGRUN_CHECKPOINT_MIN_STEP`
 - `GGRUN_CLAUDE_AUTO_REVIEWER`
@@ -290,6 +304,8 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `GGRUN_CTX_SIZE`
 - `GGRUN_DOWNLOADER`
 - `GGRUN_EXPERIMENTAL_AMD`
+- `GGRUN_FIRST_START_TEST`
+- `GGRUN_FIRST_START_TEST_TIME`
 - `GGRUN_FLASH_ATTN`
 - `GGRUN_FORCE_SPEC_MOE`
 - `GGRUN_HEALTH_TIMEOUT`
@@ -322,6 +338,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `GGRUN_RAM_HEADROOM`
 - `GGRUN_RAM_LIMIT_PERCENT`
 - `GGRUN_RESERVED_GPUS`
+- `GGRUN_RESTARTS_PER_HOUR`
 - `GGRUN_SCOPE_MODE`
 - `GGRUN_SEARCH_BACKEND`
 - `GGRUN_SEARCH_SEARXNG_URL`
@@ -363,6 +380,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `LLM_CACHE_RAM`
 - `LLM_CACHE_REUSE`
 - `LLM_CALIBRATE`
+- `LLM_CALIBRATE_TIME`
 - `LLM_CGROUP_HEADROOM_MB`
 - `LLM_CHECKPOINT_MIN_STEP`
 - `LLM_CLAUDE_MAX_ACTIVE`
@@ -375,6 +393,8 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `LLM_CPU_RANGE`
 - `LLM_CTX_CHECKPOINTS`
 - `LLM_CTX_SIZE`
+- `LLM_FIRST_START_TEST`
+- `LLM_FIRST_START_TEST_TIME`
 - `LLM_FLASH_ATTN`
 - `LLM_FORCE_SPEC_MOE`
 - `LLM_HEALTH_TIMEOUT`
@@ -394,12 +414,15 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `LLM_NO_CACHED_CONFIG`
 - `LLM_OP_OFFLOAD`
 - `LLM_PARALLEL`
+- `LLM_PLANNER`
+- `LLM_PLANNER_LAYOUT`
 - `LLM_PORT`
 - `LLM_PORT_AUTO`
 - `LLM_RAM_BUDGET`
 - `LLM_RAM_HEADROOM`
 - `LLM_RAM_LIMIT_PERCENT`
 - `LLM_RESERVED_GPUS`
+- `LLM_RESTARTS_PER_HOUR`
 - `LLM_SCRIPT_DIR`
 - `LLM_SEARCH_BACKEND`
 - `LLM_SEARCH_SEARXNG_URL`

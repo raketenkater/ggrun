@@ -247,6 +247,34 @@ func TestRestorationReserveCoversCandidateReleaseAndRestore(t *testing.T) {
 	}
 }
 
+// Invariant: CALIBRATE_TIME replaces the time of the search and nothing else; a
+// baseline is stopped only when the candidate fits into that time.
+func TestSetSearchTimeBoundsTheExperiment(t *testing.T) {
+	for _, tc := range []struct {
+		minutes          string
+		baselineWorkload time.Duration
+		wantStop         bool
+	}{
+		{"auto", 2 * time.Minute, true},
+		{"10", 2 * time.Minute, false},
+		{"auto", 15 * time.Minute, false},
+		{"60", 15 * time.Minute, true},
+	} {
+		h := newBudgetHarness(t, 5*time.Minute, tc.baselineWorkload)
+		h.req.config = config.Defaults()
+		if err := h.req.config.SetOption("CALIBRATE_TIME", tc.minutes, "file"); err != nil {
+			t.Fatal(err)
+		}
+		if set, usual := launchCalibrationBudget(h.req), calibrationBudgetFor(calibrateAuto); set.MaxCandidates != usual.MaxCandidates || set.MaxFailures != usual.MaxFailures {
+			t.Errorf("CALIBRATE_TIME=%s changes more than the time: %+v", tc.minutes, set)
+		}
+		h.run()
+		if stopped := h.count("stop default before") == 1; stopped != tc.wantStop {
+			t.Errorf("CALIBRATE_TIME=%s, baseline workload %s: baseline stopped %v, want %v: %v", tc.minutes, tc.baselineWorkload, stopped, tc.wantStop, h.events)
+		}
+	}
+}
+
 // Before the fix, affordability used the remaining time read before the oracle
 // prescreen; the prescreen's own time was only noticed after the healthy
 // baseline had been stopped.

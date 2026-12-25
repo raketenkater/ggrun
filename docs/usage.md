@@ -200,8 +200,8 @@ need more RAM than is free, an automatic context capped below that size, and lau
 with a draft model, a vision projector, `--kv cpu` or placement flags such as
 `--tensor-split`. So is a launch whose layouts all fail the memory check before the load,
 and one whose plans with experts in RAM pass it but do not load.
-`GGRUN_PLANNER=general` plans every launch that way; `GGRUN_PLANNER_LAYOUT=layer:4` asks
-for four cards.
+`--planner general` plans every launch that way; `--planner-layout layer:4` asks for four
+cards.
 
 **Temperature stop.** A launch on selected AMD cards (`amd:`, `pci:`) always
 runs with one. Each card stops 10 °C below its own critical junction temperature and at

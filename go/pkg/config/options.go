@@ -83,9 +83,9 @@ var Options = []Option{
 	{Name: "cpu", Group: "Cards and layout", Label: "CPU only", Kind: Switch, Automatic: "off when a GPU is found",
 		Help: "use no GPU", Flags: []string{"--cpu", "-cpu"}, Key: "CPU_ONLY", Screen: AdvancedScreen},
 	{Name: "planner", Group: "Cards and layout", Label: "Planner", Kind: Choice, Values: []string{"subset", "general"}, Automatic: "subset for MoE models on AMD cards",
-		Help: "subset picks as few cards as hold the model, general spreads it over all"},
+		Help: "subset picks as few cards as hold the model, general spreads it over all", Flags: []string{"--planner"}, Key: "PLANNER", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "planner-layout", Group: "Cards and layout", Label: "Number of cards", Kind: Text, Automatic: "the fastest saved layout, else the fewest cards that fit",
-		Help: "split mode and card count of the subset planner, e.g. layer:4"},
+		Help: "split mode and card count of the subset planner, e.g. layer:4", Flags: []string{"--planner-layout"}, Key: "PLANNER_LAYOUT", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "tensor-split", Group: "Cards and layout", Label: "Layer split", Kind: Text, Automatic: "by the free memory of the cards",
 		Help: "share of the layers per card, e.g. 3,1", Flags: []string{"--tensor-split", "-ts"}, Route: PassedOn, Unplanned: true},
 	{Name: "split-mode", Group: "Cards and layout", Label: "Split mode", Kind: Choice, Values: []string{"none", "layer", "row", "tensor"}, Automatic: "whole layers",
@@ -210,27 +210,25 @@ var Options = []Option{
 	{Name: "assume-yes", Group: "Checks and restarts", Label: "Answer yes to questions", Kind: Switch, Automatic: "ask",
 		Help: "install backends, even from an open pull request, and delete in models rm without asking", Flags: []string{"--yes", "-y"}, Key: "ASSUME_YES", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "first-start-test", Group: "Checks and restarts", Label: "Test after the first start", Kind: Switch, Automatic: "once per server command",
-		Help: "send a few test requests before the server counts as checked"},
-	{Name: "first-start-test-time", Group: "Checks and restarts", Label: "Time for that test", Kind: Number, Min: 1, Automatic: "5 minutes",
-		Help: "seconds the test may take"},
+		Help: "send a few test requests before the server counts as checked; after a speed search always", Flags: []string{"--first-start-test"}, NoValue: []string{"--no-first-start-test"}, Key: "FIRST_START_TEST", Screen: AdvancedScreen, Route: FromConfig},
+	{Name: "first-start-test-time", Group: "Checks and restarts", Label: "Time for that test", Kind: Number, Min: 1, Automatic: "300",
+		Help: "seconds its long prompt may take; a slow server gets a shorter one", Flags: []string{"--first-start-test-time"}, Key: "FIRST_START_TEST_TIME", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "calibrate", Group: "Checks and restarts", Label: "Speed search", Kind: Choice, Values: []string{Auto, "on", "off"}, Automatic: "a short search where it can pay off",
 		Help: "try other batch sizes and layouts after the first start; on searches wider", Flags: []string{"--calibrate"}, Key: "CALIBRATE", Screen: AdvancedScreen},
-	{Name: "calibrate-time", Group: "Checks and restarts", Label: "Time for the speed search", Kind: Number, Min: 1, Automatic: "20 or 60 minutes",
-		Help: "minutes the speed search may take"},
+	{Name: "calibrate-time", Group: "Checks and restarts", Label: "Time for the speed search", Kind: Number, Min: 1, Automatic: "20, 60 with Speed search on",
+		Help: "minutes the speed search may take", Flags: []string{"--calibrate-time"}, Key: "CALIBRATE_TIME", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "calibrate-rule", Group: "Checks and restarts", Label: "Win rule of the speed search",
 		Exception: "saved results were ranked with it; another rule makes them incomparable"},
 	{Name: "no-cached-config", Group: "Checks and restarts", Label: "Launch without cached config", Kind: Switch, Automatic: "off",
 		Help: "plan afresh instead of using saved plans and measurements", Flags: []string{"--no-cached-config"}, Key: "NO_CACHED_CONFIG", Screen: LaunchScreen},
-	{Name: "max-restarts", Group: "Checks and restarts", Label: "Restarts per hour", Kind: Number, Automatic: "3",
-		Help: "how often a crashed or hanging server is started again", Key: "MAX_RESTARTS", Route: FromConfig},
+	{Name: "restarts-per-hour", Group: "Checks and restarts", Label: "Restarts per hour", Kind: Number, Automatic: "3",
+		Help: "how often a crashed or hanging server is started again; 0 never", Flags: []string{"--restarts-per-hour"}, Key: "RESTARTS_PER_HOUR", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "restart-wait", Group: "Checks and restarts", Label: "Waits between restarts",
 		Exception: "a safety limit: the cards need that time to release memory and cool down"},
 	{Name: "serve-hang-timeout", Group: "Checks and restarts", Label: "Hang limit", Kind: Number, Automatic: "10 minutes or more, by batch",
 		Help: "seconds without progress before a restart; 0 never restarts", Flags: []string{"--serve-hang-timeout"}, Key: "SERVE_HANG_TIMEOUT", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "health-timeout", Group: "Checks and restarts", Label: "Load time limit", Kind: Number, Automatic: "stops only a load without progress",
 		Help: "seconds one start may take in total", Flags: []string{"--health-timeout"}, Key: "HEALTH_TIMEOUT", Screen: AdvancedScreen, Route: FromConfig},
-	{Name: "keep-alive", Group: "Checks and restarts", Label: "Keep the model loaded", Kind: Number, Automatic: "until ggrun is stopped",
-		Help: "has no effect", Key: "KEEP_ALIVE", Route: FromConfig},
 
 	{Name: "port", Group: "Server and engine", Label: "Port", Kind: Number, Min: 1, Automatic: "8081",
 		Help: "port the server listens on", Flags: []string{"--port", "-port"}, Key: "PORT", Screen: SettingsScreen},
@@ -277,8 +275,13 @@ var Options = []Option{
 		Help: "folder of the logs", Key: "LOG_DIR", Route: FromConfig, Exception: "a folder of the installation, no part of a launch"},
 	{Name: "app-home", Group: "Folders", Label: "Program folder", Kind: Text, Automatic: "where ggrun is installed",
 		Help: "folder of the backends", Key: "APP_HOME", Route: FromConfig, Exception: "a folder of the installation, no part of a launch"},
-	{Name: "tune-rounds", Group: "Folders", Label: "Rounds of AI Tune", Kind: Number,
-		Help: "has no effect", Key: "TUNE_ROUNDS", Route: FromConfig, Exception: "AI Tune was removed; the key is only kept so that old files load"},
+
+	{Name: "max-restarts", Label: "Restarts (old key)", Kind: Number, Help: "has no effect; RESTARTS_PER_HOUR does", Key: "MAX_RESTARTS", Route: FromConfig,
+		Exception: "nothing reads it; it is only kept so that old files load"},
+	{Name: "keep-alive", Label: "Keep the model loaded", Kind: Number, Help: "has no effect; the model stays loaded until ggrun is stopped", Key: "KEEP_ALIVE", Route: FromConfig,
+		Exception: "nothing reads it; it is only kept so that old files load"},
+	{Name: "tune-rounds", Label: "Rounds of AI Tune", Kind: Number, Help: "has no effect; AI Tune was removed", Key: "TUNE_ROUNDS", Route: FromConfig,
+		Exception: "nothing reads it; it is only kept so that old files load"},
 }
 
 // OptionByFlag finds the option a command-line spelling belongs to.
@@ -493,6 +496,7 @@ var clashes = []struct {
 	{first: "cpu", second: "split-mode", when: func(cpu, split string) bool { return cpu == "on" && split != "none" }},
 	{first: "cpu", second: "gpu-layers", when: func(cpu, layers string) bool { return cpu == "on" && layers != "0" }},
 	{first: "cpu", second: "kv-placement", when: func(cpu, place string) bool { return cpu == "on" && place == "gpu" }, typedOnly: true},
+	{first: "planner-layout", second: "planner", when: func(_, planner string) bool { return planner == "general" }}, // it has no layouts
 	// Of two saved ones the lower stop holds; a typed one is meant alone.
 	{first: "amd-junction-margin", second: "amd-junction-stop", when: always, typedOnly: true},
 	{first: "search-backend", second: "search-searxng-url", when: func(backend, _ string) bool { return backend != "searxng" }, typedOnly: true, firstOnly: true},
@@ -561,10 +565,25 @@ func (c *Config) reset(o Option) error {
 // way to a typed flag, and the keys that do nothing.
 func (c *Config) Notes() []string {
 	notes := slices.Clone(c.notes)
+	for _, o := range Options { // old versions wrote these keys with their default
+		if strings.HasPrefix(o.Help, "has no effect") && c.isSet(o.Key) {
+			notes = append(notes, fmt.Sprintf("%s=%s %s", o.Key, c.value(o.Key), o.Help))
+		}
+	}
 	if len(c.leftover) > 0 {
 		notes = append(notes, "ignored config keys: "+strings.Join(slices.Sorted(slices.Values(c.leftover)), ", "))
 	}
 	return notes
+}
+
+// Number is the whole number a key of Options is set to; false while ggrun
+// decides.
+func (c *Config) Number(key string) (int, bool) {
+	if c == nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(c.Option(key))
+	return n, err == nil
 }
 
 // MergeArgs joins what the user typed for a launch with this config. A typed

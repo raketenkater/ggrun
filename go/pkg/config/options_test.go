@@ -117,6 +117,8 @@ func TestTypedFlagWinsOverContradictingSavedValue(t *testing.T) {
 		{"cache on a card", "CPU_ONLY=on", "", "--kv-placement gpu", "--kv-placement gpu", "CPU_ONLY=on gives way to --kv-placement gpu"},
 		{"no card, saved cache", "KV_PLACEMENT=gpu", "", "--cpu", "--cpu", "KV_PLACEMENT=gpu gives way to --cpu"},
 		{"native loading", "MMAP=off", "", "--load-mode mlock", "--load-mode mlock", "MMAP=off gives way to --load-mode mlock"},
+		{"typed layout", "PLANNER=general", "", "--planner-layout layer:3", "", "PLANNER=general gives way to --planner-layout layer:3"},
+		{"typed planner", "PLANNER_LAYOUT=layer:3", "", "--planner general", "", "PLANNER_LAYOUT=layer:3 gives way to --planner general"},
 		{"typed stop", "AMD_JUNCTION_CRIT_MARGIN_C=20", "", "--amd-junction-stop 95", "", "AMD_JUNCTION_CRIT_MARGIN_C=20 gives way to --amd-junction-stop 95"},
 		{"typed margin", "AMD_JUNCTION_STOP_C=80", "", "--amd-junction-margin 15", "", "AMD_JUNCTION_STOP_C=80 gives way to --amd-junction-margin 15"},
 		{"typed search address", "SEARCH_BACKEND=ddg", "", "--search-searxng-url http://s", "", "SEARCH_BACKEND=ddg gives way to --search-searxng-url http://s"},
@@ -355,11 +357,12 @@ func TestEveryKeySurvivesASave(t *testing.T) {
 			if err := cfg.SetOption(o.Key, v, "file"); err != nil {
 				t.Fatalf("%s=%s: %v", o.Key, v, err)
 			}
+			useless := v == value && strings.HasPrefix(o.Help, "has no effect") // and gets a line
 			for range 2 {
 				if err := cfg.Save(); err != nil {
 					t.Fatalf("%s=%s: %v", o.Key, v, err)
 				}
-				if cfg = mustLoad(t); cfg.Option(o.Key) != v || len(cfg.Notes()) != 0 {
+				if cfg = mustLoad(t); cfg.Option(o.Key) != v || len(cfg.Notes()) > 0 != useless {
 					t.Errorf("%s=%s was saved and read as %s, notes %q", o.Key, v, cfg.Option(o.Key), cfg.Notes())
 				}
 			}

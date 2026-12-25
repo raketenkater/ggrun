@@ -68,6 +68,18 @@ func calibrationBudgetFor(mode string) calibrationBudget {
 	return calibrationBudget{calibrationAutoMaxCandidates, calibrationAutoFailureBudget, calibrationAutoMaxElapsed}
 }
 
+// launchCalibrationBudget is the budget of this launch, whose config can set
+// another time.
+func launchCalibrationBudget(req *launchRequest) calibrationBudget {
+	budget := calibrationBudgetFor(effectiveCalibrationMode(req))
+	if req != nil {
+		if minutes, set := req.config.Number("CALIBRATE_TIME"); set {
+			budget.MaxElapsed = time.Duration(minutes) * time.Minute
+		}
+	}
+	return budget
+}
+
 func effectiveCalibrationMode(req *launchRequest) string {
 	if req == nil || req.Calibrate == "" {
 		return calibrateAuto
@@ -961,7 +973,7 @@ func runCalibration(req *launchRequest, cfg *config.Config, model *placement.Mod
 		return p, strategy, serverArgs, nil
 	}
 	mode := effectiveCalibrationMode(req)
-	budget := calibrationBudgetFor(mode)
+	budget := launchCalibrationBudget(req)
 	scope := calibrationScope(req, model, be, caps, strategy)
 	scopeKey := scope.String()
 	fx := calibrationEffects

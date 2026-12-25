@@ -1724,10 +1724,26 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 		return nil, err
 	}
 	req.ExtraArgs = normalizePlacementAwareExtraArgs(req, req.ExtraArgs)
-	if req.cardSubset, err = cardSubsetFromEnv(os.Getenv); err != nil {
+	if req.cardSubset, err = cardSubsetFromEnv(plannerSetting(req)); err != nil {
 		return nil, err
 	}
 	return req, nil
+}
+
+// plannerSetting is what cardSubsetFromEnv reads: --planner, --planner-layout and
+// their config keys by the names of the environment. A value in the environment
+// that the config does not know is still handed over, and refused there.
+func plannerSetting(req *launchRequest) func(string) string {
+	return func(name string) string {
+		key := strings.TrimPrefix(name, "GGRUN_")
+		if v := req.config.Option(key); v != config.Auto {
+			return v
+		}
+		if userExplicitBackendFlag(req, "--"+strings.ToLower(strings.ReplaceAll(key, "_", "-"))) {
+			return "" // a typed auto
+		}
+		return os.Getenv(name)
+	}
 }
 
 func parseClaudeProfile(flag, value string) (string, error) {
@@ -2446,6 +2462,15 @@ func parseBackendFlag(value string) (string, bool) {
 // localhost failed every one of them for a server bound to a LAN address.
 func backendBaseURL(req *launchRequest) string {
 	return fmt.Sprintf("http://%s:%d", server.ClientHost(req.Host), req.Port)
+}
+
+// firstStartTestTime is how long the long prompt of the first-start test may
+// take.
+func firstStartTestTime(cfg *config.Config) time.Duration {
+	if seconds, set := cfg.Number("FIRST_START_TEST_TIME"); set {
+		return time.Duration(seconds) * time.Second
+	}
+	return cacheCanaryPrefillBudget
 }
 
 // cacheCanaryPrefillBudget bounds the prefix-cache check that runs before a new
@@ -7151,6 +7176,12 @@ func verifyAndActivateLaunch(req *launchRequest, cfg *config.Config, model *plac
 		return nil
 	}
 
+	// The result of a speed search is kept only when it passed the test.
+	if cfg.Option("FIRST_START_TEST") == "off" && !req.CalibrationPending {
+		fmt.Fprintln(os.Stderr, "[verify] FIRST_START_TEST is off: this server command serves untested, and its plan is not kept as a tested one")
+		return nil
+	}
+
 	profile, err := store.Begin(controller.Profile{
 		Scope:            scope,
 		ModelIdentity:    placement.SpecTargetIdentity(model),
@@ -7202,9 +7233,9 @@ func verifyAndActivateLaunch(req *launchRequest, cfg *config.Config, model *plac
 	runner := &benchmark.Runner{
 		BaseURL:        backendBaseURL(req),
 		Model:          filepath.Base(model.Path),
-		Timeout:        20 * time.Minute,
+		Timeout:        max(20*time.Minute, 2*firstStartTestTime(cfg)),
 		ContextTokens:  canaryContext,
-		PrefillBudget:  cacheCanaryPrefillBudget,
+		PrefillBudget:  firstStartTestTime(cfg),
 		IdleSlotWait:   launchProbeIdleSlotWait,
 		BackendHealthy: backendStillHealthy(backend),
 	}
@@ -8050,7 +8081,7 @@ func cmdLaunch(args []string) {
 	family := familyOf(p)
 	progressLog := &swapLog{}
 	progressLog.set(p)
-	restarts := &restartBudget{}
+	restarts := &restartBudget{config: cfg}
 	startGrowth := func() *servingGrowthRecorder {
 		return startServingGrowthRecorder(cfg.CacheDir, model, strategy, scopedProbeBackendTagForStrategy(req, model, be, strategy),
 			runtimeGrowthCaps(caps, runtimeCaps), visibleToPhysical, serverProcessPID(p))

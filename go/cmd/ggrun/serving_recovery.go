@@ -35,8 +35,20 @@ const (
 
 var servingRestartDelays = [maxServingRestarts]time.Duration{0, 30 * time.Second, 5 * time.Minute}
 
-// restartBudget is the rolling restart budget of one ggrun session.
-type restartBudget struct{ at []time.Time }
+// restartBudget is the rolling restart budget of one ggrun session. config can
+// set another number than maxServingRestarts.
+type restartBudget struct {
+	at     []time.Time
+	config *config.Config
+}
+
+// most is how many restarts one hour may hold.
+func (b *restartBudget) most() int {
+	if n, set := b.config.Number("RESTARTS_PER_HOUR"); set {
+		return n
+	}
+	return maxServingRestarts
+}
 
 // take spends one restart: its number within the last hour and the delay before
 // it. ok is false when the hour's budget is used up.
@@ -44,10 +56,10 @@ func (b *restartBudget) take(now time.Time) (number int, delay time.Duration, ok
 	for len(b.at) > 0 && now.Sub(b.at[0]) >= servingRestartWindow {
 		b.at = b.at[1:]
 	}
-	if len(b.at) >= maxServingRestarts {
+	if len(b.at) >= b.most() {
 		return len(b.at), 0, false
 	}
-	delay = servingRestartDelays[len(b.at)]
+	delay = servingRestartDelays[min(len(b.at), maxServingRestarts-1)]
 	b.at = append(b.at, now)
 	return len(b.at), delay, true
 }
@@ -99,10 +111,16 @@ type cardFullError struct{ detail string }
 
 func (e *cardFullError) Error() string { return e.detail }
 
-type restartsUsedUpError struct{ cause string }
+type restartsUsedUpError struct {
+	cause string
+	most  int
+}
 
 func (e *restartsUsedUpError) Error() string {
-	return fmt.Sprintf("%s. ggrun already restarted the backend %d times within an hour and gives up", e.cause, maxServingRestarts)
+	if e.most == 0 {
+		return e.cause + ". ggrun does not start it again (RESTARTS_PER_HOUR=0)"
+	}
+	return fmt.Sprintf("%s. ggrun already restarted the backend %d times within an hour and gives up", e.cause, e.most)
 }
 
 func startRefused(err error) error {
@@ -196,14 +214,15 @@ func (r *backendRecovery) run(stop <-chan struct{}, cause string) error {
 			cause = sensorStop
 		}
 		number, delay, ok := r.budget.take(time.Now())
-		if !ok || attempt > maxServingRestarts {
-			return &restartsUsedUpError{cause}
+		most := r.budget.most()
+		if !ok || attempt > most {
+			return &restartsUsedUpError{cause, most}
 		}
 		when := ""
 		if delay > 0 {
 			when = " in " + delay.String()
 		}
-		r.say(fmt.Sprintf("%s. Restarting it%s with the same command (restart %d of at most %d an hour); a request that was running has failed and can be sent again", cause, when, number, maxServingRestarts))
+		r.say(fmt.Sprintf("%s. Restarting it%s with the same command (restart %d of at most %d an hour); a request that was running has failed and can be sent again", cause, when, number, most))
 		// Before the delay, so a lost card is named at once; after it, because the
 		// cards may have changed meanwhile.
 		if err := r.release(stop); err != nil {

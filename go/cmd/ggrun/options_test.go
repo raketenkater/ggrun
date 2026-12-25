@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -32,27 +33,20 @@ func optionConfigFile(t *testing.T, lines ...string) {
 // chooses needs a flag, a config key and a row in the terminal interface, or an
 // Exception with its reason in config.Options.
 var optionGaps = map[string]string{
-	"gpus":                  "key, row",
-	"planner":               "flag, key, row",
-	"planner-layout":        "flag, key, row",
-	"tensor-split":          "key, row",
-	"split-mode":            "key, row",
-	"override-tensor":       "key, row",
-	"gpu-layers":            "key, row",
-	"main-gpu":              "key, row",
-	"device":                "key, row",
-	"n-cpu-moe":             "key, row",
-	"cpu-moe":               "key, row",
-	"kv-offload":            "key, row",
-	"model-draft":           "key, row",
-	"device-draft":          "key, row",
-	"mmproj":                "key, row",
-	"first-start-test":      "flag, key, row",
-	"first-start-test-time": "flag, key, row",
-	"calibrate-time":        "flag, key, row",
-	"max-restarts":          "flag, row",
-	"keep-alive":            "flag, row",
-	"chat-template":         "key",
+	"gpus":            "key, row",
+	"tensor-split":    "key, row",
+	"split-mode":      "key, row",
+	"override-tensor": "key, row",
+	"gpu-layers":      "key, row",
+	"main-gpu":        "key, row",
+	"device":          "key, row",
+	"n-cpu-moe":       "key, row",
+	"cpu-moe":         "key, row",
+	"kv-offload":      "key, row",
+	"model-draft":     "key, row",
+	"device-draft":    "key, row",
+	"mmproj":          "key, row",
+	"chat-template":   "key",
 }
 
 func TestEveryOptionIsInEveryPlace(t *testing.T) {
@@ -563,6 +557,45 @@ func TestTypedPortAutoLetsATypedPortMove(t *testing.T) {
 	}
 }
 
+// The planner and its layout come from the command line, the config file or the
+// environment; a layout typed for a launch wins over a saved general planner.
+func TestPlannerFromEveryPlace(t *testing.T) {
+	isolateConfig(t)
+	for _, c := range []struct {
+		file, env, args string
+		want            string // "" is the general planner
+	}{
+		{"", "", "", ":0"},
+		{"PLANNER=general", "", "", ""},
+		{"PLANNER=general", "", "--planner subset", ":0"},
+		{"PLANNER=general", "", "--planner auto", ":0"},
+		{"PLANNER=general", "", "--planner-layout layer:3", "layer:3"},
+		{"PLANNER_LAYOUT=layer:3", "", "", "layer:3"},
+		{"PLANNER_LAYOUT=layer:3", "", "--planner-layout=layer:4", "layer:4"},
+		{"PLANNER_LAYOUT=layer:3", "", "--planner general", ""},
+		{"PLANNER_LAYOUT=layer:3", "layer:5", "", "layer:5"},
+		{"", "layer:5", "--planner-layout auto", ":0"},
+	} {
+		optionConfigFile(t, c.file)
+		t.Setenv("GGRUN_PLANNER_LAYOUT", c.env)
+		req, err := parseLaunchArgs(append([]string{"m.gguf"}, strings.Fields(c.args)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if st := req.cardSubset; st != nil {
+			got = fmt.Sprintf("%s:%d", st.mode, st.cards)
+		}
+		if got != c.want {
+			t.Errorf("%q, environment %q, %q: planner %q, want %q", c.file, c.env, c.args, got, c.want)
+		}
+	}
+	t.Setenv("GGRUN_PLANNER_LAYOUT", "")
+	if _, err := parseLaunchArgs([]string{"m.gguf", "--planner-layout", "layer:many"}); err == nil {
+		t.Error("a layout that is none was accepted")
+	}
+}
+
 // Commands that size a model see the hardware of a launch: without a GPU when
 // that is saved, with the typed cards otherwise.
 func TestSavedCPUOnlyReachesTheSizingCommands(t *testing.T) {
@@ -588,7 +621,7 @@ func TestKeyAndFlagGiveTheSameLaunch(t *testing.T) {
 		"ctx-size": {"4096", "max"}, "kv-quality": {"mid", "low"}, "ram-budget": {"8G", "9G"},
 		"backend": {"ik_llama", "vulkan"}, "claude-profile": {"agent-interactive", "agent-parallel"},
 		"reserved-gpus": {"pci:0000:0c:00.0", "pci:0000:0d:00.0"}, "port-auto": {"off", "on"},
-		"search-searxng-url": {"http://a.example.org", "http://b.example.org"},
+		"search-searxng-url": {"http://a.example.org", "http://b.example.org"}, "planner-layout": {"layer:3", "tensor:4"},
 	}
 	// The marks of a typed value: what recovery leaves alone or a check refuses.
 	marks := []string{"BackendExplicit", "ServerBinExplicit", "SupportOnlineSet", "ClaudePenaltiesSet"}

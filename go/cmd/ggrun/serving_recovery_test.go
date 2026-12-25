@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -349,6 +350,37 @@ func TestRecoveryRetriesAFailedLoadThenGivesUp(t *testing.T) {
 	// The budget is spent for the next death as well.
 	if err := r.run(make(chan struct{}), "the server died"); err == nil || starts != maxServingRestarts {
 		t.Fatalf("restarted over the budget: starts=%d err=%v", starts, err)
+	}
+}
+
+// RESTARTS_PER_HOUR sets the number; each restart after the third waits as long
+// as the third.
+func TestRestartsPerHourIsAnOption(t *testing.T) {
+	for _, c := range []struct{ set, want int }{{0, 0}, {1, 1}, {5, 5}} {
+		cfg := config.Defaults()
+		if err := cfg.SetOption("RESTARTS_PER_HOUR", strconv.Itoa(c.set), "file"); err != nil {
+			t.Fatal(err)
+		}
+		b, now := &restartBudget{config: cfg}, time.Now()
+		for i := range c.want {
+			if _, delay, ok := b.take(now); !ok || i >= 2 && delay != 5*time.Minute {
+				t.Errorf("%d an hour, restart %d: allowed %v, delay %s", c.set, i+1, ok, delay)
+			}
+		}
+		if _, _, ok := b.take(now); ok {
+			t.Errorf("%d an hour: one more was allowed", c.set)
+		}
+	}
+
+	noDelays(t)
+	cfg := config.Defaults()
+	if err := cfg.SetOption("RESTARTS_PER_HOUR", "0", "file"); err != nil {
+		t.Fatal(err)
+	}
+	r := backendRecovery{budget: &restartBudget{config: cfg}, release: released, say: func(s string) { t.Errorf("said %q", s) },
+		start: func() error { t.Error("restarted"); return nil }}
+	if err := r.run(make(chan struct{}), "the server died"); err == nil || !strings.Contains(err.Error(), "RESTARTS_PER_HOUR=0") || recoveryExitStatus(err) != exitNoRestart {
+		t.Errorf("no restarts: %v", err)
 	}
 }
 
