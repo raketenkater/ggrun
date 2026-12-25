@@ -822,7 +822,7 @@ type launchRequest struct {
 	// lookup tables ("on"/"off"; "" lets placement choose).
 	SparseLookupLazy string
 	Parallel         int
-	ParallelSet      bool // --parallel given explicitly; claude-code mode must not override it
+	ParallelSet      bool // chosen by flag or config; claude-code mode must not override it
 	Threads          int  // --threads; 0 keeps the physical-core default
 	CacheRAMMB       int  // --cache-ram; 0 keeps the derived prompt-cache budget
 	// MaxCheckpoints overrides the derived --ctx-checkpoints cap. -1 (the zero
@@ -1052,6 +1052,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 		BackendExplicit:      backendExplicit,
 		SpecMode:             cfg.Spec,
 		Parallel:             cfg.Parallel,
+		ParallelSet:          cfg.ParallelChosen(),
 		RamBudgetMB:          parseBudgetMB(cfg.RamBudget),
 		RAMLimitPercent:      cfg.RAMLimitPercent,
 		VRAMHeadroomMB:       parseBudgetMB(cfg.VRAMHeadroom),

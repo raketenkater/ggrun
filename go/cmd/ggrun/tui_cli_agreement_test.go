@@ -8,6 +8,35 @@ import (
 	"github.com/raketenkater/ggrun/pkg/tui"
 )
 
+// A saved number of parallel requests counts as chosen, as it does in the
+// terminal interface; the 1 that every saved config holds does not.
+func TestSavedParallelIsAChoice(t *testing.T) {
+	for _, c := range []struct {
+		file, env string
+		args      []string
+		want      int
+		chosen    bool
+	}{
+		{"LLM_PARALLEL=1", "", nil, 1, false},
+		{"LLM_PARALLEL=2", "", nil, 2, true},
+		{"LLM_PARALLEL=2", "1", nil, 1, true},
+		{"LLM_PARALLEL=2", "", []string{"--parallel", "3"}, 3, true},
+		{"LLM_PARALLEL=2", "", []string{"--parallel", "auto"}, 1, false},
+		{"LLM_PARALLEL=2", "", []string{"--claude-profile", "agent-interactive"}, 1, false},
+		{"LLM_PARALLEL=2", "", []string{"--claude-profile", "agent-parallel"}, 2, true},
+	} {
+		optionConfigFile(t, c.file)
+		t.Setenv("LLM_PARALLEL", c.env)
+		req, err := parseLaunchArgs(append([]string{"m.gguf", "--claude-code"}, c.args...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req.Parallel != c.want || req.ParallelSet != c.chosen {
+			t.Errorf("%s, environment %q, %v: parallel %d, chosen %v; want %d, %v", c.file, c.env, c.args, req.Parallel, req.ParallelSet, c.want, c.chosen)
+		}
+	}
+}
+
 // The TUI does not plan anything itself: cmdGUI turns the user's selections
 // into argv with tuiLaunchArgs and then calls the same cmdLaunch the command
 // line calls. So "the TUI and the CLI agree" reduces to one property — every

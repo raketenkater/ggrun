@@ -46,6 +46,7 @@
 - A launch and a dry run name the `llama-server` flags they pass on without planning with them, for example `--tensor-split`.
 - A `llama-server` flag you set takes the place of ggrun's own, so none is given twice. `-ot` rules now stand in front of ggrun's and `--n-cpu-moe` or `--cpu-moe` replaces them; before, neither had an effect on a model ggrun placed.
 - A typed flag also wins over a saved value of another option that contradicts it, for example `-b 512` over `UBATCH_SIZE=1024`; the launch says which saved value gave way.
+- A saved `PARALLEL` above 1 counts as chosen in Claude Code mode, as it already did in the TUI; before, the command replaced it.
 - `ggrun config show` lists settings by topic.
 - A numeric `--gpus` is refused while `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` driver, or is installed at all when `RESERVED_GPUS` is set: the number could name an AMD card.
 - After a refused memory check the card planner answers every card that is short, not only the worst one, so the layers can be spread differently than before.

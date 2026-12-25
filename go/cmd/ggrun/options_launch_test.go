@@ -3,8 +3,6 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,15 +51,6 @@ func setAdvanced(t *testing.T, label, value string) {
 	if !strings.Contains(m.View(), "Saved: "+label+" = "+value) {
 		t.Fatalf("%s = %s was not saved:\n%s", label, value, m.View())
 	}
-}
-
-func optionConfigFile(t *testing.T, lines ...string) {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "config")
-	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("LLM_CONFIG", path)
 }
 
 // serverValue is the value the server gets for a flag, which stands in its

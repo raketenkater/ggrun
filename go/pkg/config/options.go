@@ -382,19 +382,25 @@ func (o Option) Choices() []string {
 }
 
 // Option is the value a key of Options is set to, or Auto while ggrun decides:
-// the key is not set, or the file says what it is by default (Save writes many
-// keys that nobody chose).
+// the key is not set, or set to what it is by default.
 func (c *Config) Option(key string) string {
-	v := c.value(key)
-	switch {
-	case v == Defaults().value(key) && (c.sources[key] != "env" || v == ""):
+	switch v := c.value(key); v {
+	case Defaults().value(key):
 		return Auto
-	case v == "true":
+	case "true":
 		return "on"
-	case v == "false":
+	case "false":
 		return "off"
+	default:
+		return v
 	}
-	return v
+}
+
+// ParallelChosen reports a number of parallel requests that the user chose. A 1
+// in the file is no choice: Save writes it for everybody, and Claude Code mode
+// must stay free to use more.
+func (c *Config) ParallelChosen() bool {
+	return c.Parallel > 0 && c.IsExplicit("PARALLEL") && (c.Parallel > 1 || c.sources["PARALLEL"] == "env")
 }
 
 // SavedKeys are the options of a launch that are set here, by their keys.

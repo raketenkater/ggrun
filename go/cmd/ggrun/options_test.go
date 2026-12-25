@@ -15,6 +15,16 @@ import (
 	"github.com/raketenkater/ggrun/pkg/config"
 )
 
+// optionConfigFile points the config at a file with these lines.
+func optionConfigFile(t *testing.T, lines ...string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LLM_CONFIG", path)
+}
+
 // optionGaps names the places where an option cannot be set yet. A value ggrun
 // chooses needs a flag, a config key and a row in the terminal interface, or an
 // Exception with its reason in config.Options.
