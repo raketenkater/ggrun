@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -275,17 +274,6 @@ func oneLaunchFakeSMI(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", smi+string(os.PathListSeparator)+os.Getenv("PATH"))
-}
-
-// oneLaunchFreePort is a port nothing listens on: a launch probes its port.
-func oneLaunchFreePort(t *testing.T) int {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
 }
 
 // The launch hands planLaunch the dry run's inputs except for the fields named

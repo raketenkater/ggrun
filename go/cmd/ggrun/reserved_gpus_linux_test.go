@@ -1243,7 +1243,7 @@ func TestOtherCardsMemoryNeitherDelaysNorFailsALaunch(t *testing.T) {
 func TestRecoveryIgnoresTheMemoryOfOtherCards(t *testing.T) {
 	for name, used := range map[string][2]int{"loads": {2000, 9000}, "unloads": {9000, 2000}} {
 		t.Run(name, func(t *testing.T) {
-			req, model, strategy, be, caps, args, loads := warmupFixture(t, fmt.Sprint(oneLaunchFreePort(t)), "512")
+			req, model, strategy, be, caps, args, loads := warmupFixture(t, "512")
 			own := caps.GPUs[0]
 			own.Index = 1
 			caps.GPUs = []detect.GPU{{Index: 0, Name: "NVIDIA other card", VRAMTotalMB: 24576, VRAMUsedMB: used[0], BandwidthMBps: 15760}, own}

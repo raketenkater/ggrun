@@ -1,10 +1,12 @@
 package main
 
 import (
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -58,10 +60,21 @@ func TestWarmupCUDAOOMRecognizesOnlyPostAllocationAborts(t *testing.T) {
 	}
 }
 
+// oneLaunchFreePort is a port nothing listens on: a launch probes its port.
+func oneLaunchFreePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
 // warmupFixture is a one-GPU MoE launch whose fake backend aborts in warmup
 // whenever its microbatch is in failUB (or always, with "*"), and otherwise
 // serves /health. Every load appends its argv to the returned log path.
-func warmupFixture(t *testing.T, port, failUB string) (*launchRequest, *placement.ModelProfile, *placement.Strategy, *backendInfo, *detect.Capabilities, []string, string) {
+func warmupFixture(t *testing.T, failUB string) (*launchRequest, *placement.ModelProfile, *placement.Strategy, *backendInfo, *detect.Capabilities, []string, string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX fakes")
@@ -130,23 +143,15 @@ esac
 		RAM: detect.RAMInfo{TotalMB: 262144, FreeMB: 200000},
 		CPU: detect.CPUInfo{Cores: 24},
 	}
+	port := oneLaunchFreePort(t)
 	req := &launchRequest{SpecMode: "off", CtxFlag: "65536", Parallel: 1, ParallelSet: true, KVPlacement: "gpu",
-		RAMLimitPercent: 95, Port: mustAtoi(t, port)}
+		RAMLimitPercent: 95, Port: port}
 	be := &backendInfo{Path: server, Dialect: "llama", Tag: "llama", Identity: "test",
 		Help: "--op-offload, --no-op-offload  whether to offload host tensor operations to device (default: true)"}
 	strategy := &placement.Strategy{Type: placement.MoEOffload, ContextSize: 65536, BatchSize: 2048, UBatchSize: 64,
 		Parallel: 1, NCPUMoE: 47, KVQuality: "q8_0", KVPlacement: "gpu", PlannedHostFootprintMB: 1000}
-	args := []string{server, "-m", model.Path, "-c", "65536", "-b", "2048", "-ub", "64", "--port", port}
+	args := []string{server, "-m", model.Path, "-c", "65536", "-b", "2048", "-ub", "64", "--port", strconv.Itoa(port)}
 	return req, model, strategy, be, caps, args, loads
-}
-
-func mustAtoi(t *testing.T, s string) int {
-	t.Helper()
-	n := 0
-	for _, r := range s {
-		n = n*10 + int(r-'0')
-	}
-	return n
 }
 
 func loadedArgvs(t *testing.T, path string) []string {
@@ -165,7 +170,7 @@ func loadedArgvs(t *testing.T, path string) []string {
 // exact preflight admitted before the raise, loaded once. The raised argv is
 // never loaded again, and the next launch's raise keeps the estimate free.
 func TestWarmupOOMOnRaisedPlanRestoresTheAdmittedBaseline(t *testing.T) {
-	req, model, strategy, be, caps, args, loads := warmupFixture(t, "59981", "512")
+	req, model, strategy, be, caps, args, loads := warmupFixture(t, "512")
 	cacheDir := t.TempDir()
 	recovery := newLaunchMemoryRecovery()
 	recovery.plannerDisproved = true // keep the proven fit; no planner re-plan
@@ -216,18 +221,14 @@ func TestWarmupOOMOnRaisedPlanRestoresTheAdmittedBaseline(t *testing.T) {
 // warmup failure once the budget is spent.
 func TestWarmupOOMWithoutARaiseNeverReloadsAFailedArgv(t *testing.T) {
 	for _, withGPUExperts := range []bool{false, true} {
-		port := "59982"
-		if withGPUExperts {
-			port = "59983"
-		}
 		t.Run(map[bool]string{false: "no movable expert", true: "two expert layers on CUDA0"}[withGPUExperts], func(t *testing.T) {
-			warmupWithoutRaise(t, port, withGPUExperts)
+			warmupWithoutRaise(t, withGPUExperts)
 		})
 	}
 }
 
-func warmupWithoutRaise(t *testing.T, port string, withGPUExperts bool) {
-	req, model, strategy, be, caps, args, loads := warmupFixture(t, port, "*")
+func warmupWithoutRaise(t *testing.T, withGPUExperts bool) {
+	req, model, strategy, be, caps, args, loads := warmupFixture(t, "*")
 	req.UBatchSize, req.UBatchSizeSet = 64, true // explicit: no raise
 	if withGPUExperts {
 		model.ExpertBytes = 48 << 30 // 1 GiB per routed layer

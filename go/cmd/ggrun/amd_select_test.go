@@ -873,15 +873,15 @@ func TestAMDSelectionOnHIPWithTwoCards(t *testing.T) {
 // at once, loaded once, with the verified config kept and no recovery retry.
 func TestLaunchLoopStopsOnTheBackendsDeviceLines(t *testing.T) {
 	for _, c := range []struct {
-		name, port, printed, failUB string
-		stop                        bool
+		name, printed, failUB string
+		stop                  bool
 	}{
-		{"the planned card", "59986", synthNV0, "", false},
-		{"another card", "59987", synthNV1, "", true},
-		{"another card, failed start", "59988", synthNV1, "*", true},
+		{"the planned card", synthNV0, "", false},
+		{"another card", synthNV1, "", true},
+		{"another card, failed start", synthNV1, "*", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			req, model, strategy, be, caps, args, loads := warmupFixture(t, c.port, c.failUB)
+			req, model, strategy, be, caps, args, loads := warmupFixture(t, c.failUB)
 			script, err := os.ReadFile(be.Path)
 			if err != nil {
 				t.Fatal(err)
@@ -916,7 +916,7 @@ func TestLaunchLoopStopsOnTheBackendsDeviceLines(t *testing.T) {
 			if c.stop {
 				free := false
 				for i := 0; i < 50 && !free; i++ {
-					if l, err := net.Listen("tcp", "127.0.0.1:"+c.port); err == nil {
+					if l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(req.Port))); err == nil {
 						l.Close()
 						free = true
 					} else {
