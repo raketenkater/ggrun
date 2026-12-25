@@ -1253,6 +1253,7 @@ func Compute(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Str
 	if err := knownGPUState(caps); err != nil {
 		return nil, err
 	}
+	opts.ContextMinimum = MinimumContext(model, opts.ContextMinimum) // the model's own limit counts in every planner
 	if model != nil && model.SparseLookupBytes > 0 && opts.sparseLookupPolicy == "" {
 		return computeSparseLookup(caps, model, opts)
 	}
@@ -1305,7 +1306,6 @@ func computeAutomaticContextStrategy(caps *detect.Capabilities, model *ModelProf
 		return nil, err
 	}
 	placements := autoContextPlacementCandidates(caps, opts)
-	opts.ContextMinimum = MinimumContext(model, opts.ContextMinimum)
 	shapes := autoContextParallelShapes(opts, floorContext, capContext)
 	tiers := autoContextTiers(caps, opts)
 

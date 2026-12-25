@@ -217,6 +217,18 @@ func TestEverySlotGetsTheMinimum(t *testing.T) {
 	}
 }
 
+// The card planner counts slots by the same minimum: a model with a shorter limit
+// of its own needs no more than that for each.
+func TestCardPlanSlotsCountByTheModelsLimit(t *testing.T) {
+	const limit = 131072
+	model, opts := subsetTestModel(48, 600), subsetTestOptions(t)
+	model.CTXTrain, model.ContextSize = limit, limit
+	opts.Parallel, opts.AutoParallel = 4, true
+	if s := mustCompute(t, subsetTestCaps(16, 8), model, opts); len(s.Devices) != 2 || s.Parallel != 4 || s.ContextSize != 4*limit {
+		t.Errorf("%d tokens on %d slots and %d cards, want 4 slots with the model's own limit on 2 (%s)", s.ContextSize, s.Parallel, len(s.Devices), s.LayoutNote)
+	}
+}
+
 // The minimum itself can be chosen, smaller and larger.
 func TestChosenMinimum(t *testing.T) {
 	model := func() *ModelProfile { return minimumTestMoE(40, 400) }
