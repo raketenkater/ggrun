@@ -361,8 +361,8 @@ func layouts(t *testing.T, path string) []string {
 			devices = args[i+1]
 		}
 		layout := devices + "@" + strconv.Itoa(argIntValue(args, "--ctx-size", "-c"))
-		if n := argValue(args, "--n-cpu-moe"); n != "" && devices != "all" {
-			layout += "/" + argValue(args, "-ub") + "+" + n
+		if n := argIntValue(args, "--n-cpu-moe"); n > 0 && devices != "all" {
+			layout += fmt.Sprintf("/%d+%d", argIntValue(args, "-ub"), n)
 		}
 		out = append(out, layout)
 	}
