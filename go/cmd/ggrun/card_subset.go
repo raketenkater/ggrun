@@ -190,6 +190,7 @@ func afterHostExperts(req *launchRequest, cfg *config.Config, model *placement.M
 		return passed, args, nil
 	}
 	req.cardSubset.off, req.PlacementHostReserveMB = true, 0
+	model.MeasuredComputeCoefficient = 0 // it was read for these plans; the general planner reads its own
 	compute := func(req *launchRequest) (*placement.Strategy, error) {
 		return firstStrategy(req, cfg, model, be, caps, recovery.dryRun == nil)
 	}

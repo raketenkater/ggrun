@@ -270,26 +270,35 @@ func TestDryRunAsksForTheCardsFirst(t *testing.T) {
 }
 
 // hostExpertStart starts the fixture's model on one of its cards, which leaves
-// experts in RAM, and returns the served argv and the argvs the memory tool and
-// the server were given meanwhile.
+// experts in RAM.
 func (l *subsetLaunch) hostExpertStart(t *testing.T) (served, asked, loaded []string) {
 	t.Helper()
+	return l.start(t, &cardSubsetState{mode: "layer", cards: 1})
+}
+
+// start is one start of the fixture's model, with nil by the general planner
+// alone. It returns the served argv and the argvs the memory tool and the server
+// were given meanwhile.
+func (l *subsetLaunch) start(t *testing.T, planner *cardSubsetState) (served, asked, loaded []string) {
+	t.Helper()
 	_, _ = os.Remove(l.fits), os.Remove(l.loads)
-	l.req.cardSubset = &cardSubsetState{mode: "layer", cards: 1}
-	strategy, err := placement.Compute(l.caps, l.model, placementOptionsFromRequestCaps(l.req, l.model, l.be, l.cfg.CacheDir, l.caps))
-	if err != nil || !hostExpertCardPlan(strategy) {
-		t.Fatalf("not a card plan with experts in RAM: %v", err)
+	request, profile := *l.req, *l.model // each start reads its own
+	req, model := &request, &profile
+	req.cardSubset = planner
+	strategy, err := placement.Compute(l.caps, model, placementOptionsFromRequestCaps(req, model, l.be, l.cfg.CacheDir, l.caps))
+	if err != nil || hostExpertCardPlan(strategy) != (planner != nil) {
+		t.Fatalf("the first plan has experts in RAM: %v, %v", hostExpertCardPlan(strategy), err)
 	}
-	args := buildLaunchServerArgs(l.req, l.cfg, l.be, l.caps, l.model, strategy)
-	p, strategy, args, err := startLaunchWithCUDAOOMRecoveryState(l.req, l.cfg, l.model, strategy, l.be, l.caps, args, 30*time.Second, newLaunchMemoryRecovery())
+	args := buildLaunchServerArgs(req, l.cfg, l.be, l.caps, model, strategy)
+	p, strategy, args, err := startLaunchWithCUDAOOMRecoveryState(req, l.cfg, model, strategy, l.be, l.caps, args, 30*time.Second, newLaunchMemoryRecovery())
 	if err != nil {
 		t.Fatalf("%v, asked %v", err, layouts(t, l.fits))
 	}
 	defer p.Stop()
 	// What a promoted launch files: the buffers its log shows, here smaller than
 	// the memory tool's, and its configuration.
-	recordMeasuredLaunchProbes(l.req, l.cfg, l.model, strategy, l.be, l.caps, p.LogBuf.String()+"sched_reserve: ROCm4 compute buffer size = 300.00 MiB\n", nil, 0)
-	saveVerifiedConfigForLaunch(l.cfg, l.req, l.model, l.be, l.caps, strategy, args)
+	recordMeasuredLaunchProbes(req, l.cfg, model, strategy, l.be, l.caps, p.LogBuf.String()+"sched_reserve: ROCm4 compute buffer size = 300.00 MiB\n", nil, 0)
+	saveVerifiedConfigForLaunch(l.cfg, req, model, l.be, l.caps, strategy, args)
 	return args, layouts(t, l.fits), layouts(t, l.loads)
 }
 
@@ -381,11 +390,19 @@ func TestHostExpertPlanThatPassedIsKept(t *testing.T) {
 }
 
 // No plan with experts in RAM loads, for a reason no plan answers: both that
-// passed have their turn, then the general planner's serves.
+// passed have their turn, then the plan that the general planner alone makes
+// serves. What the others measured does not price it.
 func TestHostExpertPlanHandsOverAfterALoad(t *testing.T) {
 	l := newSubsetLaunch(t, "", "0", "n > 0", "the backend gave up")
-	served, asked, loaded := l.hostExpertStart(t)
+	path := l.model.Path
+	l.model = amdPlanMoELarge(4160, 5400) // more than the cards hold, also for the general planner
+	l.model.Path, l.model.ModelArch = path, ""
+	served, asked, loaded := l.start(t, &cardSubsetState{})
 	if len(loaded) != 3 || loaded[1] != asked[0] || loaded[0] == asked[0] || slices.Contains(served, "--device") {
 		t.Errorf("loaded %v, asked %v", loaded, asked)
+	}
+	l.cfg.CacheDir = t.TempDir()
+	if alone, _, _ := l.start(t, nil); !slices.Equal(served, alone) {
+		t.Errorf("served %v\nthe general planner alone %v", served, alone)
 	}
 }
