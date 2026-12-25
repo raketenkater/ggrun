@@ -7163,8 +7163,10 @@ func verifyAndActivateLaunch(req *launchRequest, cfg *config.Config, model *plac
 		fmt.Fprintln(os.Stderr, "[verify] exact launch profile is already active; reusing its canary result")
 		return nil
 	}
-	if knownDegradedLaunch(req, store, scope, controller.Profile{ArgsHash: argsHash, BackendIdentity: be.Identity,
-		ModelIdentity: placement.SpecTargetIdentity(model), HardwareIdentity: hardware}) {
+	key := launchKey(evidenceArgs(req, serverArgs))
+	if knownDegradedLaunch(req, store, scope, controller.Profile{BackendIdentity: be.Identity,
+		ModelIdentity: placement.SpecTargetIdentity(model), HardwareIdentity: hardware,
+		Properties: map[string]string{controller.PropertyLaunchKey: key}}) {
 		return nil
 	}
 
@@ -7188,6 +7190,8 @@ func verifyAndActivateLaunch(req *launchRequest, cfg *config.Config, model *plac
 			"kv_placement": strategy.KVPlacement,
 			"swa_full":     strconv.FormatBool(strategy.SWAFull),
 			"checkpoints":  strconv.Itoa(strategy.MaxCheckpoints),
+
+			controller.PropertyLaunchKey: key,
 		},
 	})
 	if err != nil {
@@ -8623,7 +8627,7 @@ func invalidateRuntimeOOMLaunch(req *launchRequest, cfg *config.Config, model *p
 	if _, err := store.RejectActiveIfMatch(scope, controller.HashArgs(evidenceArgs(req, serverArgs)), reason, "runtime-oom"); err != nil {
 		return fmt.Errorf("revoke active profile: %w", err)
 	}
-	if err := store.RejectDegradedIfMatch(scope, controller.HashArgs(evidenceArgs(req, serverArgs)), reason, "runtime-oom"); err != nil {
+	if err := store.RejectDegradedIfMatch(scope, launchKey(evidenceArgs(req, serverArgs)), reason, "runtime-oom"); err != nil {
 		return fmt.Errorf("revoke degraded result: %w", err)
 	}
 	if path := strings.TrimSpace(strategy.PlacementCachePath); path != "" {

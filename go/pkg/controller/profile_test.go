@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -146,29 +147,12 @@ func TestUnreadableOrOtherSchemaRecordIsSetAside(t *testing.T) {
 	}
 }
 
-// A test result belongs to one argv, engine build, model and hardware.
-func TestLatestMatchesAllOfTheLaunch(t *testing.T) {
+// Results are newest first wherever they are kept, and a revoke reaches every
+// degraded result of a launch key.
+func TestResultsAreNewestFirst(t *testing.T) {
 	store := Store{CacheDir: t.TempDir()}
-	want := Profile{Scope: "scope", ArgsHash: "args", BackendIdentity: "build", ModelIdentity: "model", HardwareIdentity: "host"}
-	if _, err := store.Begin(want); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := store.Latest("scope", want); !ok {
-		t.Fatal("the launch's own result was not found")
-	}
-	for _, other := range []Profile{
-		{ArgsHash: "x", BackendIdentity: "build", ModelIdentity: "model", HardwareIdentity: "host"},
-		{ArgsHash: "args", BackendIdentity: "x", ModelIdentity: "model", HardwareIdentity: "host"},
-		{ArgsHash: "args", BackendIdentity: "build", ModelIdentity: "x", HardwareIdentity: "host"},
-		{ArgsHash: "args", BackendIdentity: "build", ModelIdentity: "model", HardwareIdentity: "x"},
-	} {
-		if _, ok := store.Latest("scope", other); ok {
-			t.Fatalf("matched %+v", other)
-		}
-	}
-	// The newest of several results counts, also once both are in history.
-	for _, end := range []State{StateDegraded, StateRejected} {
-		p, err := store.Begin(want)
+	for i, end := range []State{StateDegraded, StateRejected, StateDegraded} {
+		p, err := store.Begin(Profile{Scope: "scope", ArgsHash: fmt.Sprint(i), Properties: map[string]string{PropertyLaunchKey: "key"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -176,7 +160,16 @@ func TestLatestMatchesAllOfTheLaunch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if last, ok := store.Latest("scope", want); !ok || last.State != StateRejected {
-		t.Fatalf("got %q, want the newer, rejected result", last.State)
+	got := store.Results("scope")
+	if len(got) != 3 || got[0].ArgsHash != "2" || got[1].ArgsHash != "1" || got[2].ArgsHash != "0" {
+		t.Fatalf("order: %+v", got)
+	}
+	if err := store.RejectDegradedIfMatch("scope", "key", "OOM", "runtime-oom"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range store.Results("scope") {
+		if p.State != StateRejected {
+			t.Fatalf("not revoked: %+v", p)
+		}
 	}
 }
