@@ -216,20 +216,9 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	// rides the request so every Compute path — first plan and every re-plan —
 	// asks the same question.
 	req.DenseOffloadPrompt = confirmDenseCPUOffloadWith(cfg.AssumeYes, in.Answers.input(), stderr, in.Answers.Terminal)
-	// The plan for one request: placement (the saved verified config when this
-	// scope has one), then a prior calibration decision for that exact scope,
-	// which already measured the fastest placement. The first plan and every
-	// re-plan below use it.
-	planOptions := dryRunPlacementOptions
-	if in.Policy.Launch {
-		planOptions = placementOptionsFromRequestCaps
-	}
+	// The first plan and every re-plan below use it.
 	computeStrategy := func(candidate *launchRequest) (*placement.Strategy, error) {
-		next, computeErr := placement.Compute(caps, model, planOptions(candidate, model, be, cfg.CacheDir, caps))
-		if computeErr != nil {
-			return nil, computeErr
-		}
-		return applyCalibrationDecision(candidate, cfg, model, be, caps, next), nil
+		return firstStrategy(candidate, cfg, model, be, caps, in.Policy.Launch)
 	}
 	strategy, err := computeStrategy(req)
 	if err != nil {
@@ -449,6 +438,22 @@ func (p *launchPlan) describeProcess() {
 	// hash: when recovery silently fails to find a previous OOM, the only
 	// way to see why is to compare this between two runs.
 	p.LaunchScope = claudeLaunchLogScope(req, p.Model, be, p.ServerArgv)
+}
+
+// firstStrategy is the plan for one request, without what a launch measured:
+// placement (the saved verified config when this scope has one), then a prior
+// calibration decision for that exact scope, which already measured the fastest
+// placement.
+func firstStrategy(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, launch bool) (*placement.Strategy, error) {
+	options := dryRunPlacementOptions
+	if launch {
+		options = placementOptionsFromRequestCaps
+	}
+	next, err := placement.Compute(caps, model, options(req, model, be, cfg.CacheDir, caps))
+	if err != nil {
+		return nil, err
+	}
+	return applyCalibrationDecision(req, cfg, model, be, caps, next), nil
 }
 
 // planAfterPlacementFailure is the ladder below a first plan that failed:

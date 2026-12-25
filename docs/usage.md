@@ -149,7 +149,8 @@ they fit, and the line says what a slot gets.
 All other launches are planned as on other vendors' cards: dense models, models that
 need more RAM than is free, an automatic context capped below that size, and launches
 with a draft model, a vision projector, `--kv cpu` or placement flags such as
-`--tensor-split`. So is a launch whose layouts all fail the memory check before the load.
+`--tensor-split`. So is a launch whose layouts all fail the memory check before the load,
+and one whose plans with experts in RAM pass it but do not load.
 `GGRUN_PLANNER=general` plans every launch that way; `GGRUN_PLANNER_LAYOUT=layer:4` asks
 for four cards.
 

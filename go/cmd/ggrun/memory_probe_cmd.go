@@ -111,7 +111,6 @@ func cmdMemoryProbe(args []string) {
 	// configuration the launch path plans successfully.
 	recovery := newLaunchMemoryRecovery()
 	progress := newProbeSearchProgress(strategy)
-	var passedHost passedHostPlans
 
 	maxAttempts := memoryProbeMaxAttempts
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -162,11 +161,9 @@ func cmdMemoryProbe(args []string) {
 				req, cfg, model, be, caps, runtimeCaps, visibleToPhysical,
 				strategy, serverArgs, oomPenalty, outcome, recovery,
 			)
-			if replanErr != nil || !hostExpertCardPlan(next) || attempt == maxAttempts {
-				if passed, _ := passedHost.back(serverArgs, recovery); passed != nil {
-					strategy, maxAttempts = passed, attempt+1
-					continue
-				}
+			if hostExpertCardPlan(strategy) && (replanErr != nil || attempt == maxAttempts) {
+				next, nextArgs, replanErr = afterHostExperts(req, cfg, model, be, caps, serverArgs, recovery)
+				maxAttempts = attempt + memoryProbeMaxAttempts
 			}
 			if replanErr != nil {
 				fmt.Fprintf(os.Stderr, "Error: measured placement does not fit and recovery failed closed: %v\n", replanErr)
@@ -195,7 +192,7 @@ func cmdMemoryProbe(args []string) {
 		}
 		opts := memoryProbeRecomputeOptions(req, model, be, cfg.CacheDir, recovery)
 		if attempt < maxAttempts {
-			if next, _ := passedHost.next(req, cfg, model, be, caps, opts, strategy, serverArgs, recovery, true); next != nil {
+			if next, _ := recovery.passedHost.next(req, cfg, model, be, caps, opts, strategy, serverArgs, recovery, true); next != nil {
 				strategy = next
 				continue
 			}
