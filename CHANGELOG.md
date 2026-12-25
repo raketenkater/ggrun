@@ -49,7 +49,8 @@
 - A typed flag also wins over a saved value of another option that contradicts it, for example `-b 512` over `UBATCH_SIZE=1024`; the launch says which saved value gave way.
 - A saved `PARALLEL` above 1 counts as chosen in Claude Code mode, as it already did in the TUI; before, the command replaced it.
 - `--flash-attn off` and `FLASH_ATTN=off` plan with an uncompressed cache; before, the server refused to start with ggrun's compressed one.
-- `ggrun config show` lists settings by topic.
+- `ggrun config show` lists settings by topic: your value and where it comes from, or `auto` with what ggrun does.
+- A config key that is no setting, and a wrong value that was read without a word, such as `VISION=ja`, is named in one line.
 - A numeric `--gpus` is refused while `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` driver, or is installed at all when `RESERVED_GPUS` is set: the number could name an AMD card.
 - After a refused memory check the card planner answers every card that is short, not only the worst one, so the layers can be spread differently than before.
 - A launch on selected cards (`--gpus`, `RESERVED_GPUS`, `--cpu`) no longer waits for or fails on memory in use on the other cards.

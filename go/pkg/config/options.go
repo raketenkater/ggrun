@@ -372,21 +372,28 @@ func (o Option) normalize(value string) (string, error) {
 
 // Choices are the values to pick from, Auto first; none for a value to type.
 func (o Option) Choices() []string {
-	switch o.Kind {
-	case Switch:
+	switch {
+	case o.Kind == Switch:
 		return []string{Auto, "on", "off"}
-	case Choice:
+	case o.Kind == Choice && o.autoIsAMode():
+		return o.Values
+	case o.Kind == Choice:
 		return append([]string{Auto}, slices.DeleteFunc(slices.Clone(o.Values), func(v string) bool { return v == Auto })...)
 	}
 	return nil
 }
 
+// autoIsAMode says that Auto switches on something that is off by default, as
+// SPEC=auto does. The way back to the default is then "off".
+func (o Option) autoIsAMode() bool { return o.knowsAuto() && Defaults().value(o.Key) == "off" }
+
 // Option is the value a key of Options is set to, or Auto while ggrun decides:
 // the key is not set, or set to what it is by default.
 func (c *Config) Option(key string) string {
-	switch v := c.value(key); v {
-	case Defaults().value(key):
+	if o, _ := optionByKey(key); !c.isSet(key) && !o.autoIsAMode() {
 		return Auto
+	}
+	switch v := c.value(key); v {
 	case "true":
 		return "on"
 	case "false":
@@ -395,6 +402,9 @@ func (c *Config) Option(key string) string {
 		return v
 	}
 }
+
+// isSet reports a key with another value than by default.
+func (c *Config) isSet(key string) bool { return c.value(key) != Defaults().value(key) }
 
 // ParallelChosen reports a number of parallel requests that the user chose. A 1
 // in the file is no choice: Save writes it for everybody, and Claude Code mode
@@ -407,7 +417,7 @@ func (c *Config) ParallelChosen() bool {
 func (c *Config) SavedKeys() []string {
 	var keys []string
 	for _, o := range Options {
-		if o.Key != "" && o.Exception == "" && c.Option(o.Key) != Auto {
+		if o.Key != "" && o.Exception == "" && c.isSet(o.Key) {
 			keys = append(keys, o.Key)
 		}
 	}
@@ -481,10 +491,10 @@ func (c *Config) setting(name string, given map[string]setting) setting {
 		return s
 	}
 	o, _ := findOption(func(o Option) bool { return o.Name == name })
-	value := c.Option(o.Key)
-	if value == Auto {
+	if !c.isSet(o.Key) {
 		return setting{}
 	}
+	value := c.Option(o.Key)
 	s := setting{option: o, value: value, text: o.Key + "=" + value, place: inFile}
 	if c.sources[o.Key] == "env" {
 		s.place = inEnv
@@ -511,7 +521,7 @@ func (c *Config) settle(given map[string]setting) error {
 		if err := c.reset(loser.option); err != nil {
 			return err
 		}
-		c.gaveWay = append(c.gaveWay, loser.text+" gives way to "+winner.text)
+		c.notes = append(c.notes, loser.text+" gives way to "+winner.text)
 	}
 	return nil
 }
@@ -525,10 +535,10 @@ func (c *Config) reset(o Option) error {
 	return setConfigValue(c, o.Key, value, "default")
 }
 
-// Notes are the lines for the user about this config: what gave way to a typed
-// flag, and the keys that do nothing.
+// Notes are the lines for the user about this config: wrong values, what gave
+// way to a typed flag, and the keys that do nothing.
 func (c *Config) Notes() []string {
-	notes := slices.Clone(c.gaveWay)
+	notes := slices.Clone(c.notes)
 	if len(c.leftover) > 0 {
 		notes = append(notes, "ignored config keys: "+strings.Join(slices.Sorted(slices.Values(c.leftover)), ", "))
 	}

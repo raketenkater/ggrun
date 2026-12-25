@@ -121,9 +121,9 @@ type Config struct {
 	// provenance next to the merged value lets `config show` report the source
 	// of each individual setting rather than guessing from file/env existence.
 	sources map[string]string
-	// leftover are the MIXED_ keys that are set but no longer read, gaveWay the
-	// saved values that contradicted a typed flag.
-	leftover, gaveWay []string
+	// leftover are the keys that are set but not read, notes the lines about
+	// wrong values and about saved ones that gave way to a typed flag.
+	leftover, notes []string
 }
 
 // DefaultKeys is the display order for config show.
@@ -428,6 +428,15 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 	if toAuto {
 		val, source = Defaults().value(key), "default"
 	}
+	if known && slices.Contains(readAsTheyAre, key) {
+		if _, err := o.normalize(val); err != nil {
+			note := fmt.Sprintf("%s=%s %v", key, val, err)
+			if o.Kind == Switch {
+				note += "; it counts as off"
+			}
+			cfg.notes = append(cfg.notes, note)
+		}
+	}
 	switch key {
 	case "PORT":
 		n, err := ParsePort(val)
@@ -600,8 +609,9 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 			return cfg.leftoverKey(key, val)
 		}
 		v, err := o.normalize(val)
-		if err != nil {
-			return err
+		if err != nil { // the key may be older than its meaning: start without it
+			cfg.notes = append(cfg.notes, fmt.Sprintf("%s=%s is ignored: it %v", key, val, err))
+			return nil
 		}
 		if cfg.options == nil {
 			cfg.options = map[string]string{}
@@ -611,6 +621,10 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 	mark()
 	return nil
 }
+
+// readAsTheyAre are keys that take a wrong value without an error. They still
+// do, so that every file loads, but now a line says what is allowed.
+var readAsTheyAre = []string{"PORT_AUTO", "KV_PLACEMENT", "SWA_FULL", "ASSUME_YES", "ALLOW_LIVE_MEMORY_PROBE", "VISION", "SUPPORT_ONLINE"}
 
 // leftoverPrefix starts the keys of the mixed NVIDIA + AMD Vulkan mode, which
 // is on the branch mixed-nvidia-amd only.
@@ -622,7 +636,8 @@ var renamedLimits = []string{"FAN_SERVICE", "JUNCTION_CRIT_MARGIN_C", "JUNCTION_
 
 // leftoverKey refuses the key that switched the mode on, because a launch
 // without the mode would start something else, and the old names of the AMD
-// limits, because cards would run without them. It notes the mode's other keys.
+// limits, because cards would run without them. It notes every other key that
+// is no option.
 func (c *Config) leftoverKey(key, val string) error {
 	if key == "MIXED_VENDOR_VULKAN" && parseBool(val) {
 		return errors.New("the mixed NVIDIA + AMD Vulkan mode is only on the branch mixed-nvidia-amd; remove this key to launch without it")
@@ -630,7 +645,7 @@ func (c *Config) leftoverKey(key, val string) error {
 	if limit, ok := strings.CutPrefix(key, leftoverPrefix); ok && slices.Contains(renamedLimits, limit) {
 		return fmt.Errorf("this limit is now read from AMD_%s only; rename the key, otherwise AMD cards run without it", limit)
 	}
-	if strings.HasPrefix(key, leftoverPrefix) && !slices.Contains(c.leftover, key) {
+	if key != "" && !slices.Contains(c.leftover, key) {
 		c.leftover = append(c.leftover, key)
 	}
 	return nil
@@ -1032,18 +1047,28 @@ func (c *Config) value(key string) string {
 	}
 }
 
-// Show prints the current config with source attribution.
+// Show prints every setting: the user's value and where it comes from, or auto
+// with what ggrun does.
 func (c *Config) Show() string {
 	var b strings.Builder
 	b.WriteString("ggrun configuration\n")
 	b.WriteString("═══════════════════════\n\n")
-	for _, k := range DefaultKeys {
-		val := cmp.Or(c.value(k), "(empty)")
-		source := "default"
-		if c.sources != nil && c.sources[k] != "" {
-			source = c.sources[k]
+	for _, o := range Options {
+		if o.Key == "" {
+			continue
 		}
-		b.WriteString(fmt.Sprintf("  %-18s %-20s (%s)\n", k+":", val, source))
+		val, source := c.value(o.Key), cmp.Or(c.sources[o.Key], "default")
+		if !c.isSet(o.Key) {
+			source = "default"
+			if !o.autoIsAMode() {
+				does := o.Automatic
+				if o.Group == "Folders" {
+					does = cmp.Or(val, does)
+				}
+				val = strings.TrimSuffix(Auto+": "+does, ": ")
+			}
+		}
+		b.WriteString(fmt.Sprintf("  %-28s %-20s (%s)\n", o.Key+":", val, source))
 	}
 	return b.String()
 }

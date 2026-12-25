@@ -765,7 +765,7 @@ func TestJunctionMarginZeroIsKept(t *testing.T) {
 	}
 	// The display tells the choice apart from an unset margin.
 	line := regexp.MustCompile(`AMD_JUNCTION_CRIT_MARGIN_C:\s+(\S+)`)
-	if unset, zero := line.FindStringSubmatch(Defaults().Show()), line.FindStringSubmatch(cfg.Show()); unset == nil || zero == nil || unset[1] != "(empty)" || zero[1] != "0" {
+	if unset, zero := line.FindStringSubmatch(Defaults().Show()), line.FindStringSubmatch(cfg.Show()); unset == nil || zero == nil || unset[1] != "auto:" || zero[1] != "0" {
 		t.Fatalf("shown unset %q, set to 0 %q", unset, zero)
 	}
 }

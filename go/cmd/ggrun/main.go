@@ -10182,6 +10182,7 @@ func cmdConfig(args []string) {
 			os.Exit(1)
 		}
 		fmt.Println(cfg.Show())
+		printConfigNotes(cfg)
 	case "path":
 		fmt.Println(config.Path())
 	case "edit":
@@ -10190,6 +10191,7 @@ func cmdConfig(args []string) {
 			os.Exit(1)
 		}
 		fmt.Println("Saved.")
+		loadConfigOrExit() // names what a launch will not use
 	case "reset":
 		if err := config.Reset(); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)

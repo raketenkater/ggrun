@@ -178,7 +178,7 @@ func ComputeDraft(target *ModelProfile, caps *detect.Capabilities, opts Options)
 		return cfg
 	}
 
-	fmt.Fprintf(os.Stderr, "[spec] unknown speculative decoding mode %q; skipping\n", opts.SpecMode)
+	fmt.Fprintf(os.Stderr, "[spec] unknown speculative decoding mode %q; skipping (--spec and SPEC take off, auto, draft, eagle3, dflash, ngram, ngram-mod, ngram-k4v or mtp)\n", opts.SpecMode)
 	return cfg
 }
 

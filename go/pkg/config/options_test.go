@@ -222,8 +222,12 @@ func TestOptionWithoutFieldIsSavedAndClearedAgain(t *testing.T) {
 func TestOptionValuesAreChecked(t *testing.T) {
 	for _, line := range []string{"LLM_UBATCH_SIZE=0", "LLM_UBATCH_SIZE=many", "LLM_FLASH_ATTN=perhaps"} {
 		optionFile(t, line)
-		if _, err := Load(); err == nil {
-			t.Errorf("%s was accepted", line)
+		key, value, _ := strings.Cut(strings.TrimPrefix(line, "LLM_"), "=")
+		if cfg := mustLoad(t); cfg.Option(key) != Auto || len(cfg.Notes()) != 1 {
+			t.Errorf("%s was accepted: %s, notes %q", line, cfg.Option(key), cfg.Notes())
+		}
+		if err := Defaults().SetOption(key, value, "flag"); err == nil {
+			t.Errorf("%s was accepted from the command line or the terminal interface", line)
 		}
 	}
 	optionFile(t, "LLM_FLASH_ATTN=OFF")
@@ -267,5 +271,106 @@ func TestConfigKeysAreOptions(t *testing.T) {
 	slices.Sort(shown)
 	if len(set) == 0 || !slices.Equal(set, shown) {
 		t.Errorf("setConfigValue and value know different keys:\n%v\n%v", set, shown)
+	}
+}
+
+// Every file loads. A line names each value that is wrong, with what is
+// allowed, and each key that is none; a key that always refused a wrong value
+// still does.
+func TestWrongValuesAndUnknownKeysAreNamed(t *testing.T) {
+	optionFile(t, "LLM_KV_PLACEMENT=vram", "LLM_VISION=ja", "LLM_SWA_FULL=1", "LLM_SPEC=eagle", "LLM_KV_QUALITY=high",
+		"LLM_UBATCH_SIZE=many", "LLM_FLASH_ATTN=maybe", "LLM_CACHE_REUSE=-1", "LLM_THEME=dark", "COLOUR=blue", "THEME=light")
+	t.Setenv("GGRUN_OP_OFFLOAD", "perhaps")
+	cfg := mustLoad(t)
+	want := []string{
+		"KV_PLACEMENT=vram must be one of auto, gpu, cpu",
+		"VISION=ja must be auto, on or off; it counts as off",
+		"UBATCH_SIZE=many is ignored: it must be auto or a whole number from 1",
+		"FLASH_ATTN=maybe is ignored: it must be one of auto, on, off",
+		"CACHE_REUSE=-1 is ignored: it must be auto or a whole number from 0",
+		"OP_OFFLOAD=perhaps is ignored: it must be auto, on or off",
+		"ignored config keys: COLOUR, THEME",
+	}
+	if got := cfg.Notes(); !slices.Equal(got, want) {
+		t.Errorf("notes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if cfg.Vision || !cfg.SWAFull || cfg.KVPlacement != "vram" || !slices.Equal(cfg.SavedKeys(), []string{"KV_PLACEMENT", "KV_QUALITY", "SWA_FULL", "SPEC"}) {
+		t.Errorf("read as %+v, set: %v", cfg, cfg.SavedKeys())
+	}
+	for _, o := range Options {
+		if o.Key == "" || o.Kind != Switch && o.Kind != Choice {
+			continue
+		}
+		optionFile(t, optionKeys("LLM_")[slices.Index(DefaultKeys, o.Key)]+"=nonsense")
+		cfg, err := Load()
+		if err != nil {
+			for _, want := range append(o.Values, "LLM_"+o.Key+": ") {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%s: the error does not name the key and what is allowed: %v", o.Key, err)
+				}
+			}
+		} else if notes := cfg.Notes(); o.Key != "SPEC" && (len(notes) != 1 || !strings.HasPrefix(notes[0], o.Key+"=nonsense ")) {
+			t.Errorf("%s: a wrong value is not named: %q", o.Key, notes) // SPEC has more spellings; the planner names it
+		}
+	}
+}
+
+// A value of every key is saved and read again, and so is the way back to auto.
+func TestEveryKeySurvivesASave(t *testing.T) {
+	samples := map[string]string{
+		"CTX_SIZE": "4096", "KV_QUALITY": "high", "RESERVED_GPUS": "pci:0000:0a:00.0", "SEARCH_SEARXNG_URL": "http://127.0.0.1:9",
+	}
+	for _, o := range Options {
+		if o.Key == "" {
+			continue
+		}
+		value := samples[o.Key]
+		switch {
+		case value != "":
+		case o.Kind == Switch:
+			value = map[bool]string{true: "off", false: "on"}[Defaults().value(o.Key) == "true"]
+		case o.Kind == Choice:
+			value = o.Values[len(o.Values)-1]
+		case o.Kind == Number:
+			value = "7"
+		case o.Kind == Size:
+			value = "3G"
+		default:
+			value = `C:\some folder`
+		}
+		optionFile(t)
+		cfg := mustLoad(t)
+		unset := cfg.Option(o.Key)
+		for _, v := range []string{value, unset} {
+			if err := cfg.SetOption(o.Key, v, "file"); err != nil {
+				t.Fatalf("%s=%s: %v", o.Key, v, err)
+			}
+			for range 2 {
+				if err := cfg.Save(); err != nil {
+					t.Fatalf("%s=%s: %v", o.Key, v, err)
+				}
+				if cfg = mustLoad(t); cfg.Option(o.Key) != v || len(cfg.Notes()) != 0 {
+					t.Errorf("%s=%s was saved and read as %s, notes %q", o.Key, v, cfg.Option(o.Key), cfg.Notes())
+				}
+			}
+		}
+	}
+}
+
+// config show prints what the user set, else auto and what ggrun does.
+func TestShowSaysAutoForWhatIsNotSet(t *testing.T) {
+	optionFile(t, "LLM_PORT=8081", "LLM_UBATCH_SIZE=256", "LLM_SPEC=auto")
+	show := mustLoad(t).Show()
+	for _, want := range []string{
+		"  PORT:                        auto: 8081           (default)\n", // what Save writes for everybody
+		"  UBATCH_SIZE:                 256                  (file)\n",
+		"  FLASH_ATTN:                  auto: on, unless the cache is in RAM (default)\n",
+		"  MODEL_DIR:                   auto: " + Defaults().ModelDir + " (default)\n",
+		"  SPEC:                        auto                 (file)\n",
+		"  NGRAM_STAGING:               off                  (default)\n",
+	} {
+		if !strings.Contains(show, want) {
+			t.Errorf("%q is missing:\n%s", want, show)
+		}
 	}
 }

@@ -3523,7 +3523,7 @@ func settingRows() []settingRow {
 			get: func(c *config.Config) string { return strconv.Itoa(c.RAMLimitPercent) },
 			set: atoiSet(func(c *config.Config, n int) { c.RAMLimitPercent = n })},
 		{label: "Speculative", kind: "enum",
-			options: []string{"off", "auto", "draft", "eagle3", "ngram", "ngram-mod", "ngram-k4v", "mtp"},
+			options: []string{"off", "auto", "draft", "eagle3", "dflash", "ngram", "ngram-mod", "ngram-k4v", "mtp"},
 			get:     func(c *config.Config) string { return c.Spec },
 			set:     func(c *config.Config, v string) { c.Spec = v }},
 		{label: "Vision", kind: "bool",

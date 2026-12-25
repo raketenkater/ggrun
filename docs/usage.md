@@ -37,6 +37,9 @@ A saved option of the server, such as `CACHE_REUSE=256`, is passed on in the spe
 chosen backend. If the backend or the model cannot do it, the launch leaves it out and names it;
 a flag you type is always passed on, and a server that does not know it refuses to start.
 
+`ggrun config show` prints every setting: your value, or `auto` and what ggrun does then. A
+key in the file that is no setting, and a value ggrun cannot use, is named when you launch.
+
 A flag wins over a saved value, also over one that contradicts it under another name: with
 `UBATCH_SIZE=1024` in the config, `-b 512` runs without that step and the launch says so.
 
