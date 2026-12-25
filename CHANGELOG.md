@@ -54,6 +54,7 @@
 - A saved plan with a context below that minimum is planned anew when clearly more RAM is free than when it was saved. One that needs more RAM than is free now is planned again with a prompt cache of the right size instead of being refused.
 - Checksums of the engine's files are kept between starts; an unchanged file is not read again.
 - A launch is not tested again after two complete tests ended as degraded; another prompt cache size is the same launch, and `--first-start-test` tests it again.
+- On Linux and macOS, stopping a backend that runs without a memory scope ends as soon as it is gone, not always after 2 seconds.
 - A launch whose configured or default port is taken by another server uses the next free one (up to 20 further) and says so; a port given with `--port` is still refused, and `LLM_PORT_AUTO=false` keeps the configured one too.
 - A launch and a dry run name the `llama-server` flags they pass on without planning with them, for example `--tensor-split`, and the settings of the config file or environment that decide something in them.
 - `-np`, `-mm` and `--swa-checkpoints` are read like `--parallel`, `--mmproj` and `--ctx-checkpoints`; before, the server got `-np 4` with a plan for one request.
