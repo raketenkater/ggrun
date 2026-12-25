@@ -7163,16 +7163,16 @@ func verifyAndActivateLaunch(req *launchRequest, cfg *config.Config, model *plac
 		fmt.Fprintln(os.Stderr, "[verify] exact launch profile is already active; reusing its canary result")
 		return nil
 	}
+	// The result of a speed search is kept only when it passed the test.
+	if cfg.Option("FIRST_START_TEST") == "off" && !req.CalibrationPending {
+		fmt.Fprintln(os.Stderr, "[verify] FIRST_START_TEST is off: this server command serves untested, and its plan is not kept as a tested one")
+		return nil
+	}
+
 	key := launchKey(evidenceArgs(req, serverArgs))
 	if knownDegradedLaunch(req, store, scope, controller.Profile{BackendIdentity: be.Identity,
 		ModelIdentity: placement.SpecTargetIdentity(model), HardwareIdentity: hardware,
 		Properties: map[string]string{controller.PropertyLaunchKey: key}}) {
-		return nil
-	}
-
-	// The result of a speed search is kept only when it passed the test.
-	if cfg.Option("FIRST_START_TEST") == "off" && !req.CalibrationPending {
-		fmt.Fprintln(os.Stderr, "[verify] FIRST_START_TEST is off: this server command serves untested, and its plan is not kept as a tested one")
 		return nil
 	}
 
