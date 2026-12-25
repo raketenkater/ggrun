@@ -215,6 +215,8 @@ func TestDryRunHandsOverToTheGeneralPlanner(t *testing.T) {
 		{"every plan refused", "90000", nil},
 		{"every check fails", "1 // 0", nil},
 		{"typed context", "90000", []string{"--ctx-size", "204800"}},
+		// The general planner's plan is checked against the RAM limit too.
+		{"little RAM", "90000", []string{"--ram-budget", "70000", "--cgroup-headroom", "4096"}},
 	} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "amd/moe-large/" + c.name}}, func(t *testing.T) {
 			dryRun := moeLargeDryRun(t, amdPlanMoELarge(4160, 5400), make([]int, 6), c.extra, c.args...)
@@ -228,7 +230,7 @@ func TestDryRunHandsOverToTheGeneralPlanner(t *testing.T) {
 			if usesCardSubset(alone.Strategy) || !slices.Equal(alone.ServerArgv, plan.ServerArgv) {
 				t.Errorf("the general planner alone ends with %s", strings.Join(alone.ServerArgv, " "))
 			}
-			if ruled := len(c.args) > 0; alone.Strategy.Fallback != nil != ruled || slices.Contains(plan.ServerArgv, "--no-kv-offload") {
+			if ruled := slices.Contains(c.args, "--ctx-size"); alone.Strategy.Fallback != nil != ruled || slices.Contains(plan.ServerArgv, "--no-kv-offload") {
 				t.Errorf("the rules for the context changed the general plan: %v, want %v", !ruled, ruled)
 			}
 		})
