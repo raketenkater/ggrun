@@ -216,7 +216,9 @@ func chargeHostExperts(s *Strategy, caps *detect.Capabilities, model *ModelProfi
 	restMB := plannedRAMRuntimeOverheadMB(caps, model, s.UBatchSize, totalSizeMB, opts) + bytesToMiBCeil(model.TokenEmbdBytes) +
 		checkpointFootprintMB(model, 0, s.Parallel, kvTotalMB, s.ContextSize, s.MeasuredCheckpointMB)
 	needMB := s.ReclaimableHostWeightsMB + restMB
-	s.PlanFreeRAMMB = caps.RAM.FreeMB
+	if s.UBatchSize < hostExpertSteps[0] && !opts.UBatchSizeExplicit {
+		s.PlanFreeRAMMB = caps.RAM.FreeMB
+	}
 	if needMB > caps.RAM.FreeMB && !opts.subset.priceOnly {
 		return errSubsetNoFit
 	}

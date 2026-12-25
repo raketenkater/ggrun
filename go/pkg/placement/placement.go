@@ -265,7 +265,8 @@ type Strategy struct {
 	// under transiently tight VRAM -- a previous server mid-teardown -- is
 	// recomputed once the VRAM is back, instead of replaying its pessimism.
 	PlanFreeVRAM map[int]int `json:"plan_free_vram,omitempty"`
-	// PlanFreeRAMMB is the same for the RAM, of a card plan with experts there.
+	// PlanFreeRAMMB is the same for the RAM, of a card plan with experts there
+	// whose step more RAM could raise.
 	PlanFreeRAMMB int `json:"-"`
 	// MeasuredPromptCacheBPT and PromptCacheTypicalTokens carry a measured
 	// prompt-cache cost into CRAM sizing. Zero means nothing was measured, and

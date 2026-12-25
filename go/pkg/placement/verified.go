@@ -441,7 +441,7 @@ func rebuildOTStringFromAssignments(vc *VerifiedConfig, caps *detect.Capabilitie
 // config computed under tighter VRAM than the machine now shows would replay
 // its pessimism forever. Mirrors cache.go:121-129. It returns false (not
 // stale) when the config carries no reading, mirroring the placement cache's
-// grandfathering of entries without the field.
+// grandfathering of entries without the field. PlanFreeRAMMB guards the RAM alike.
 func verifiedConfigFreeVRAMStale(vc *VerifiedConfig, caps *detect.Capabilities) (string, bool) {
 	if vc == nil || caps == nil || len(vc.PlanFreeVRAM) == 0 {
 		return "", false
@@ -459,6 +459,9 @@ func verifiedConfigFreeVRAMStale(vc *VerifiedConfig, caps *detect.Capabilities) 
 					idx, g.VRAMFreeMB(), plannedFree), true
 			}
 		}
+	}
+	if vc.PlanFreeRAMMB > 0 && caps.RAM.FreeMB > vc.PlanFreeRAMMB+planFreeVRAMSlackMB {
+		return fmt.Sprintf("verified config is stale: %dMB of RAM are free now but the config was verified against %dMB", caps.RAM.FreeMB, vc.PlanFreeRAMMB), true
 	}
 	return "", false
 }
