@@ -255,7 +255,7 @@ Launch flags:
   --gateway-port int   Remote gateway port (default 8080)
   --gateway-url str    Advertised client base URL, e.g. an HTTPS reverse proxy
   --gateway-token-file str  Private bearer credential file (created if missing)
-  --claude-profile str Claude Code scheduling (requires --claude-code): agent-interactive|agent-parallel
+  --claude-profile str Claude Code scheduling (requires --claude-code): auto|agent-interactive|agent-parallel
   --claude-reviewer str  Local reviewer/worker for Claude Code (requires --claude-code):
                        auto|qwen|qwen2b|nanbeige|off (default auto). auto and qwen
                        run the Qwen3.5-4B worker+reviewer; qwen2b the light
@@ -826,7 +826,7 @@ type launchRequest struct {
 	// lookup tables ("on"/"off"; "" lets placement choose).
 	SparseLookupLazy string
 	Parallel         int
-	ParallelSet      bool // chosen by flag or config; claude-code mode must not override it
+	ParallelSet      bool // --parallel given explicitly; claude-code mode must not override it
 	Threads          int  // --threads; 0 keeps the physical-core default
 	CacheRAMMB       int  // --cache-ram; 0 keeps the derived prompt-cache budget
 	// MaxCheckpoints overrides the derived --ctx-checkpoints cap. -1 (the zero
@@ -1060,7 +1060,6 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 		BackendExplicit:      backendExplicit,
 		SpecMode:             cfg.Spec,
 		Parallel:             cfg.Parallel,
-		ParallelSet:          cfg.ParallelChosen(),
 		RamBudgetMB:          parseBudgetMB(cfg.RamBudget),
 		RAMLimitPercent:      cfg.RAMLimitPercent,
 		VRAMHeadroomMB:       parseBudgetMB(cfg.VRAMHeadroom),
@@ -1690,6 +1689,9 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 	if req.ClaudeProfile != "" && !req.ClaudeCode {
 		return nil, fmt.Errorf("--claude-profile requires --claude-code")
 	}
+	if req.ClaudeProfile == config.Auto {
+		req.ClaudeProfile = ""
+	}
 	if req.ClaudePenaltiesSet && !req.ClaudeCode {
 		return nil, fmt.Errorf("--claude-penalties requires --claude-code")
 	}
@@ -1749,10 +1751,10 @@ func plannerSetting(req *launchRequest) func(string) string {
 func parseClaudeProfile(flag, value string) (string, error) {
 	profile := strings.ToLower(strings.TrimSpace(value))
 	switch profile {
-	case claudeProfileInteractive, claudeProfileParallel:
+	case config.Auto, claudeProfileInteractive, claudeProfileParallel:
 		return profile, nil
 	default:
-		return "", fmt.Errorf("%s must be %q or %q, got %q", flag, claudeProfileInteractive, claudeProfileParallel, value)
+		return "", fmt.Errorf("%s must be %q, %q or %q, got %q", flag, config.Auto, claudeProfileInteractive, claudeProfileParallel, value)
 	}
 }
 
@@ -3364,7 +3366,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		BackendHelp:             be.Help,
 		SpecCandidateValidator:  backendSpecCandidateValidator(be, model.ModelArch),
 		Parallel:                req.Parallel,
-		ParallelExplicit:        req.ParallelSet,
+		ParallelExplicit:        req.parallelChosen(),
 		Threads:                 req.Threads,
 		CacheRAMMB:              req.CacheRAMMB,
 		MaxCheckpoints:          req.MaxCheckpoints,
@@ -3414,7 +3416,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 	// could still land on DenseCPUOffload asks the user instead of silently
 	// spilling the model into system RAM.
 	opts.DenseCPUOffloadPrompt = req.DenseOffloadPrompt
-	requestedParallel := claudeCodeParallel(opts.Parallel, req.ClaudeCode, req.ParallelSet, req.ClaudeProfile)
+	requestedParallel := claudeCodeParallel(opts.Parallel, req.ClaudeCode, req.parallelChosen(), req.ClaudeProfile)
 	requestedParallel = claudeHybridSSMSlots(requestedParallel, model, req.ClaudeCode, req.ParallelSet, req.ClaudeProfile)
 	if automaticSlots(req) && opts.ContextMinimum > 0 {
 		opts.ContextMinimum = max(opts.ContextMinimum, claudeSlotMin)
@@ -3463,6 +3465,14 @@ func attachVerifiedScopeKey(opts *placement.Options, req *launchRequest, model *
 		req.verifiedScopeShape = shape
 	}
 	opts.VerifiedConfigScopeKey = req.verifiedScopeKey
+}
+
+// parallelChosen reports a number of parallel requests that the user typed or
+// saved: ggrun starts from it, and its speed search leaves it alone. A saved one
+// can still be lowered where several requests break Claude Code on this model or
+// context; only a typed one (ParallelSet) is kept there too.
+func (req *launchRequest) parallelChosen() bool {
+	return req.ParallelSet || req.config.ParallelChosen()
 }
 
 // claudeCodeSlotsForPlacement applies the same context-driven slot clamp that
@@ -8941,27 +8951,8 @@ func parseTUIHardwareArgs(args []string) (string, bool, error) {
 	return strings.TrimSpace(*gpus), *cpuOnly, nil
 }
 
-func tuiLaunchArgs(req *tui.LaunchRequest, cfg *config.Config) []string {
-	if req == nil {
-		return nil
-	}
-	args := req.LaunchArgs()
-	drop := func(flag string) {
-		if i := slices.Index(args, flag); i >= 0 && i+1 < len(args) {
-			args = slices.Delete(args, i, i+2)
-		}
-	}
-	// The TUI always fills in the configured port. Passed on as --port it would
-	// count as typed, and a taken port would be refused instead of moved. A
-	// configured number of requests would win over the Claude profile.
-	if cfg != nil && req.Port == cfg.Port {
-		drop("--port")
-	}
-	if cfg != nil && req.Parallel == cfg.Parallel && cfg.ParallelChosen() {
-		drop("--parallel")
-	}
-	return args
-}
+// tuiLaunchArgs turns the user's selections into the arguments of cmdLaunch.
+func tuiLaunchArgs(req *tui.LaunchRequest, cfg *config.Config) []string { return req.ArgsBeside(cfg) }
 
 func cmdGUI() {
 	go recommend.MaybeRefresh() // refresh catalog in the background; TUI uses cache-or-embedded

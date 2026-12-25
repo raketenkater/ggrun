@@ -69,7 +69,7 @@ func TestPageRowsOverSavedValues(t *testing.T) {
 	flags := func() string {
 		args := strings.Join(m.buildLaunchRequest().LaunchArgs(), " ")
 		var got []string
-		for _, f := range []string{"--claude-reviewer auto", "--claude-profile agent-parallel", "--no-cached-config=off", "--vision=off",
+		for _, f := range []string{"--claude-reviewer auto", "--claude-profile auto", "--no-cached-config=off", "--vision=off",
 			"--claude-reviewer", "--claude-profile", "--no-cached-config", "--vision"} {
 			if strings.Contains(args, f) {
 				args = strings.ReplaceAll(args, f, "")
@@ -88,12 +88,123 @@ func TestPageRowsOverSavedValues(t *testing.T) {
 		t.Errorf("the replayed page lost saved values: %q %q %v %v", replayed.claudeReviewer, replayed.claudeProfile, replayed.noCachedConfig, replayed.vision)
 	}
 	m.claudeReviewer, m.claudeProfile, m.noCachedConfig, m.vision = "auto", "", false, false
-	if got, want := flags(), "--claude-reviewer auto, --claude-profile agent-parallel, --no-cached-config=off, --vision=off"; got != want {
+	if got, want := flags(), "--claude-reviewer auto, --claude-profile auto, --no-cached-config=off, --vision=off"; got != want {
 		t.Errorf("rows set back to automatic give %q, want %q", got, want)
 	}
 	replayed.applyLaunchRequestFields(m.buildLaunchRequest())
-	if replayed.claudeReviewer != "auto" || replayed.noCachedConfig || replayed.vision {
-		t.Errorf("the replayed page forgot the rows set back: %q %v %v", replayed.claudeReviewer, replayed.noCachedConfig, replayed.vision)
+	if replayed.claudeReviewer != "auto" || replayed.claudeProfile != "" || replayed.noCachedConfig || replayed.vision {
+		t.Errorf("the replayed page forgot the rows set back: %q %q %v %v", replayed.claudeReviewer, replayed.claudeProfile, replayed.noCachedConfig, replayed.vision)
+	}
+}
+
+// The untouched page of a launch gives the launch of the plain command, whatever
+// is saved: a value the page only repeats does not count as typed.
+func TestUntouchedPageLaunchesLikeTheCommand(t *testing.T) {
+	path := isolatedModelDir(t)
+	t.Setenv("LLM_BACKEND", "")
+	t.Setenv("LLM_CONFIG", filepath.Join(t.TempDir(), "config"))
+	values := func(o config.Option) []string {
+		switch {
+		case o.Key == "PORT":
+			return []string{"9090"}
+		case o.Key == "CTX_SIZE":
+			return []string{"4096", "max"}
+		case o.Kind == config.Switch:
+			return []string{"on", "off"}
+		case o.Kind == config.Choice:
+			return slices.DeleteFunc(o.Choices(), func(v string) bool { return v == config.Auto })
+		case o.Kind == config.Number:
+			return []string{"7"}
+		case o.Kind == config.Size:
+			return []string{"3G"}
+		}
+		return []string{map[string]string{"RESERVED_GPUS": "pci:0000:0a:00.0", "SEARCH_SEARXNG_URL": "http://a.example.org", "PLANNER_LAYOUT": "layer:3"}[o.Key]}
+	}
+	merged := func(args []string) (*config.Config, []string, []string) {
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		args, passedOn, err := cfg.MergeArgs(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg, args, passedOn
+	}
+	var repeated []config.Option // options the page always names
+	command, claudeCode := []string(nil), []string{"--claude-code"}
+	compare := func(modes [][]string, lines ...string) {
+		t.Helper()
+		if err := os.WriteFile(config.Path(), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, mode := range modes {
+			m := sessionModel()
+			m.models, m.claudeCode = []ModelItem{{Name: "tiny", Path: path}}, mode != nil
+			page, pageArgs, pageOn := merged(m.buildLaunchRequest().ArgsBeside(m.startCfg))
+			plain, plainArgs, plainOn := merged(append([]string{path}, mode...))
+			if !slices.Equal(page.Notes(), plain.Notes()) || !slices.Equal(pageOn, plainOn) {
+				t.Errorf("%q %v: the page says %q and passes on %v; the command says %q and passes on %v", lines, mode, page.Notes(), pageOn, plain.Notes(), plainOn)
+			}
+			for _, o := range config.Options {
+				if o.Key != "" && page.Option(o.Key) != plain.Option(o.Key) {
+					t.Errorf("%q %v: %s is %s from the page and %s from the command", lines, mode, o.Key, page.Option(o.Key), plain.Option(o.Key))
+				}
+			}
+			for i, arg := range plainArgs { // a saved value the page names is typed instead
+				if o, ok := config.OptionByFlag(arg); ok && !slices.Contains(pageArgs, arg) {
+					t.Errorf("%q %v: the page lost %s of %v (option %s): %v", lines, mode, arg, plainArgs[i:], o.Name, pageArgs)
+				}
+			}
+			for _, arg := range m.buildLaunchRequest().LaunchArgs() {
+				flag, _, _ := strings.Cut(arg, "=")
+				if o, ok := config.OptionByFlag(flag); ok && o.Key != "" && !slices.ContainsFunc(repeated, func(r config.Option) bool { return r.Name == o.Name }) {
+					repeated = append(repeated, o)
+				}
+			}
+		}
+	}
+	saved := slices.DeleteFunc(slices.Clone(config.Options), func(o config.Option) bool {
+		return o.Key == "" || o.Exception != "" || values(o)[0] == "" && o.Kind == config.Text
+	})
+	for _, o := range saved {
+		for _, v := range values(o) {
+			compare([][]string{command, claudeCode}, o.Key+"="+v)
+		}
+	}
+	for _, r := range repeated { // beside the others, some at a time
+		for _, v := range values(r) {
+			for others := range slices.Chunk(saved, 6) {
+				lines := []string{r.Key + "=" + v}
+				for _, o := range others {
+					if o.Name != r.Name {
+						lines = append(lines, o.Key+"="+values(o)[0])
+					}
+				}
+				compare([][]string{claudeCode}, lines...)
+			}
+		}
+	}
+	t.Logf("%d keys, %d of them named by the page", len(saved), len(repeated))
+}
+
+func TestParallelLabelSaysWhereTheNumberIsFrom(t *testing.T) {
+	isolatedModelDir(t)
+	t.Setenv("LLM_CONFIG", filepath.Join(t.TempDir(), "config"))
+	if err := os.WriteFile(config.Path(), []byte("PARALLEL=4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := sessionModel()
+	m.claudeCode = true
+	for _, c := range []struct{ parallel, profile, want string }{
+		{"4", "", "4 (saved)"},
+		{"4", "agent-interactive", "agent-interactive (1 foreground slot)"},
+		{"3", "agent-interactive", "3 (explicit)"},
+	} {
+		m.parallel, m.claudeProfile = c.parallel, c.profile
+		if got := m.prelaunchParallelLabel(); got != c.want {
+			t.Errorf("%s on the page, profile %q: %q, want %q", c.parallel, c.profile, got, c.want)
+		}
 	}
 }
 

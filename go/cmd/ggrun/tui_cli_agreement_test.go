@@ -5,35 +5,49 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/raketenkater/ggrun/pkg/placement"
 	"github.com/raketenkater/ggrun/pkg/tui"
 )
 
-// A saved number of parallel requests counts as chosen, as it does in the
-// terminal interface; the 1 that every saved config holds does not.
+// A saved number of parallel requests is where ggrun starts in Claude Code mode;
+// the 1 that every saved config holds is no choice. A model that breaks with
+// several requests gets one, unless the number is typed.
 func TestSavedParallelIsAChoice(t *testing.T) {
+	isolateConfig(t)
+	warn := claudeHybridSSMWarn
+	claudeHybridSSMWarn = func(int) {}
+	t.Cleanup(func() { claudeHybridSSMWarn = warn })
 	for _, c := range []struct {
-		file, env string
-		args      []string
-		want      int
-		chosen    bool
+		file, env, typed string
+		want, fragile    int // requests at once
+		chosen           bool
 	}{
-		{"LLM_PARALLEL=1", "", nil, 1, false},
-		{"LLM_PARALLEL=2", "", nil, 2, true},
-		{"LLM_PARALLEL=2", "1", nil, 1, true},
-		{"LLM_PARALLEL=2", "", []string{"--parallel", "3"}, 3, true},
-		{"LLM_PARALLEL=2", "", []string{"--parallel", "auto"}, 1, false},
-		{"LLM_PARALLEL=2", "", []string{"--claude-profile", "agent-interactive"}, 1, false},
-		{"LLM_PARALLEL=2", "", []string{"--claude-profile", "agent-parallel"}, 2, true},
+		{"LLM_PARALLEL=1", "", "", 4, 1, false},
+		{"LLM_PARALLEL=2", "", "", 2, 1, true},
+		{"LLM_PARALLEL=4", "", "", 4, 1, true},
+		{"LLM_PARALLEL=2", "1", "", 1, 1, true},
+		{"LLM_PARALLEL=2", "", "--parallel 3", 3, 3, true},
+		{"LLM_PARALLEL=2", "", "--parallel auto", 4, 1, false},
+		{"LLM_PARALLEL=2", "", "--claude-profile agent-interactive", 1, 1, false},
+		{"LLM_PARALLEL=2", "", "--claude-profile agent-parallel", 2, 2, true},
+		{"CLAUDE_PROFILE=agent-parallel", "", "--claude-profile auto", 4, 1, false},
 	} {
 		optionConfigFile(t, c.file)
 		t.Setenv("LLM_PARALLEL", c.env)
-		req, err := parseLaunchArgs(append([]string{"m.gguf", "--claude-code"}, c.args...))
+		req, err := parseLaunchArgs(append([]string{"m.gguf", "--claude-code"}, strings.Fields(c.typed)...))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if req.Parallel != c.want || req.ParallelSet != c.chosen {
-			t.Errorf("%s, environment %q, %v: parallel %d, chosen %v; want %d, %v", c.file, c.env, c.args, req.Parallel, req.ParallelSet, c.want, c.chosen)
+		for hybrid, want := range []int{c.want, c.fragile} {
+			opts := placementOptionsFromRequest(req, &placement.ModelProfile{Name: "m", HasSSM: hybrid}, &backendInfo{Tag: "llama"}, t.TempDir())
+			if opts.Parallel != want || opts.ParallelExplicit != c.chosen {
+				t.Errorf("%s, environment %q, %q, hybrid model %d: %d requests, the speed search leaves them %v; want %d, %v",
+					c.file, c.env, c.typed, hybrid, opts.Parallel, opts.ParallelExplicit, want, c.chosen)
+			}
 		}
+	}
+	if _, err := parseLaunchArgs([]string{"m.gguf", "--claude-profile", "auto"}); err == nil {
+		t.Error("--claude-profile auto was accepted without Claude Code mode")
 	}
 }
 

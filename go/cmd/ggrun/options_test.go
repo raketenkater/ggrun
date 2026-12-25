@@ -491,21 +491,27 @@ func TestSavedServerOptionsFitTheBackend(t *testing.T) {
 // launch as the command: a Claude profile for one agent wins over that number.
 func TestPageLeavesSavedRequestsToTheConfig(t *testing.T) {
 	isolateConfig(t)
-	optionConfigFile(t, "PARALLEL=4")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, c := range []struct {
-		profile      string
-		onPage, want int
-	}{{"", 4, 4}, {"agent-interactive", 4, 1}, {"agent-interactive", 3, 3}} {
+		file, profile string
+		onPage, want  int
+		typed         bool
+	}{
+		{"PARALLEL=4", "", 4, 4, false},
+		{"PARALLEL=4", "agent-interactive", 4, 1, false},
+		{"PARALLEL=4", "agent-interactive", 3, 3, true},
+		{"PARALLEL=1", "", 1, 2, true}, // everybody's file says 1: the one on the page is typed
+	} {
+		optionConfigFile(t, c.file)
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
 		req, err := parseLaunchArgs(tuiLaunchArgs(&tui.LaunchRequest{ModelPath: "m.gguf", ClaudeCode: true, ClaudeProfile: c.profile, Parallel: c.onPage, ParallelSet: true}, cfg))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := requestWorkloadConcurrency(req); got != c.want {
-			t.Errorf("profile %q, %d on the page: %d at once, want %d", c.profile, c.onPage, got, c.want)
+		if got := requestWorkloadConcurrency(req); got != c.want || req.ParallelSet != c.typed {
+			t.Errorf("%s, profile %q, %d on the page: %d at once, typed %v; want %d, %v", c.file, c.profile, c.onPage, got, req.ParallelSet, c.want, c.typed)
 		}
 	}
 }
@@ -623,8 +629,9 @@ func TestKeyAndFlagGiveTheSameLaunch(t *testing.T) {
 		"reserved-gpus": {"pci:0000:0c:00.0", "pci:0000:0d:00.0"}, "port-auto": {"off", "on"},
 		"search-searxng-url": {"http://a.example.org", "http://b.example.org"}, "planner-layout": {"layer:3", "tensor:4"},
 	}
-	// The marks of a typed value: what recovery leaves alone or a check refuses.
-	marks := []string{"BackendExplicit", "ServerBinExplicit", "SupportOnlineSet", "ClaudePenaltiesSet"}
+	// The marks of a typed value: what recovery and the rules of Claude Code mode
+	// leave alone or a check refuses.
+	marks := []string{"BackendExplicit", "ServerBinExplicit", "SupportOnlineSet", "ClaudePenaltiesSet", "ParallelSet"}
 	launch := func(file string, args ...string) (map[string]any, *config.Config) {
 		t.Helper()
 		optionConfigFile(t, file)
@@ -636,6 +643,9 @@ func TestKeyAndFlagGiveTheSameLaunch(t *testing.T) {
 		data, err := requestWithoutArgs(t, args)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if passedOn, _ := data["ExtraArgs"].([]any); len(passedOn) == 0 {
+			data["ExtraArgs"] = nil
 		}
 		return data, req.config
 	}
@@ -668,18 +678,19 @@ func TestKeyAndFlagGiveTheSameLaunch(t *testing.T) {
 			}
 		}
 		plain, plainCfg := launch("", mode...)
-		saved, savedCfg := launch(o.Key+"="+values[0], mode...)
-		typed, typedCfg := launch("", append(slices.Clone(mode), o.Typed(values[0])...)...)
 		over, overCfg := launch(o.Key+"="+values[0], append(slices.Clone(mode), o.Typed(values[1])...)...)
 		other, otherCfg := launch("", append(slices.Clone(mode), o.Typed(values[1])...)...)
 		same("the typed value over the saved one", over, other, overCfg, otherCfg)
-		for _, mark := range marks {
-			saved[mark], typed[mark] = nil, nil
-			plain[mark] = nil
-		}
-		same("the saved value", saved, typed, savedCfg, typedCfg)
-		if reflect.DeepEqual(saved, plain) && savedCfg.Option(o.Key) == plainCfg.Option(o.Key) {
-			t.Errorf("%s=%s changes nothing", o.Key, values[0])
+		for i, value := range values {
+			saved, savedCfg := launch(o.Key+"="+value, mode...)
+			typed, typedCfg := launch("", append(slices.Clone(mode), o.Typed(value)...)...)
+			for _, mark := range marks {
+				saved[mark], typed[mark], plain[mark] = nil, nil, nil
+			}
+			same("the saved "+value, saved, typed, savedCfg, typedCfg)
+			if i == 0 && reflect.DeepEqual(saved, plain) && savedCfg.Option(o.Key) == plainCfg.Option(o.Key) {
+				t.Errorf("%s=%s changes nothing", o.Key, value)
+			}
 		}
 	}
 }

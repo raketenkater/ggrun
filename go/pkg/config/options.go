@@ -249,7 +249,6 @@ var Options = []Option{
 
 	{Name: "claude-reviewer", Group: "Claude Code and helpers", Label: "Reviewer/worker", Kind: Choice, Values: []string{Auto, "qwen", "qwen2b", "nanbeige", "off"}, Automatic: "a small local model",
 		Help: "model that checks Claude Code's actions", Flags: []string{"--claude-reviewer"}, Key: "CLAUDE_REVIEWER", Screen: LaunchScreen},
-	// parseLaunchArgs has always refused a typed "auto" here; it still does.
 	{Name: "claude-profile", Group: "Claude Code and helpers", Label: "Claude profile", Kind: Choice, Values: []string{Auto, "agent-interactive", "agent-parallel"}, Automatic: "agent-parallel",
 		Help: "one agent in front, or several at once", Flags: []string{"--claude-profile"}, Key: "CLAUDE_PROFILE", Screen: LaunchScreen},
 	{Name: "claude-max-active", Group: "Claude Code and helpers", Label: "Requests at once", Kind: Number, Automatic: "by the measured speed",
@@ -421,7 +420,7 @@ func (c *Config) isSet(key string) bool { return c.value(key) != Defaults().valu
 // in the file is no choice: Save writes it for everybody, and Claude Code mode
 // must stay free to use more.
 func (c *Config) ParallelChosen() bool {
-	return c.Parallel > 0 && c.IsExplicit("PARALLEL") && (c.Parallel > 1 || c.sources["PARALLEL"] == "env")
+	return c != nil && c.Parallel > 0 && c.IsExplicit("PARALLEL") && (c.Parallel > 1 || c.sources["PARALLEL"] == "env")
 }
 
 // SavedKeys are the options of a launch that are set here, by their keys.
@@ -490,7 +489,7 @@ var clashes = []struct {
 	{first: "mmap", second: "load-mode", when: always, firstOnly: true},
 	// These need a card.
 	{first: "cpu", second: "gpus", when: noGPU},
-	{first: "cpu", second: "device", when: noGPU},
+	{first: "cpu", second: "device", when: func(cpu, device string) bool { return cpu == "on" && device != "none" }},
 	{first: "cpu", second: "main-gpu", when: noGPU},
 	{first: "cpu", second: "tensor-split", when: noGPU},
 	{first: "cpu", second: "split-mode", when: func(cpu, split string) bool { return cpu == "on" && split != "none" }},
@@ -637,7 +636,10 @@ func (c *Config) MergeArgs(argv []string) (args, passedOn []string, err error) {
 		if forServer || !toAuto && (o.Route != FromConfig || turnsOff && o.Kind != Switch) {
 			args = append(args, argv[i])
 			if o.Kind == Switch && value == "off" && o.Route == Planned && o.Key != "" && !forServer {
-				// The parser only leaves the switch out.
+				// The parser only leaves out a switch that is "=off".
+				if !turnsOff && len(o.NoValue) > 0 {
+					args[len(args)-1] = o.NoValue[0]
+				}
 				if err := c.SetOption(o.Key, value, "flag"); err != nil {
 					return nil, nil, fmt.Errorf("%s: %w", flag, err)
 				}

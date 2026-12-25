@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1106,6 +1107,9 @@ func (m *Model) applyLaunchRequestFields(req *LaunchRequest) {
 	m.claudeHeadless = req.ClaudeHeadless
 	m.gatewayHost, m.gatewayPort, m.gatewayURL, m.gatewayTokenFile = req.GatewayHost, req.GatewayPort, req.GatewayURL, req.GatewayTokenFile
 	m.claudeProfile = cmp.Or(req.ClaudeProfile, m.saved("CLAUDE_PROFILE"))
+	if req.Options["claude-profile"] == config.Auto {
+		m.claudeProfile = ""
+	}
 	m.claudeReviewer = cmp.Or(req.ClaudeReviewerOverride, req.Options["claude-reviewer"], m.saved("CLAUDE_REVIEWER"))
 	if req.SupportSet || req.SupportExpert != "" {
 		m.supportExpert = req.SupportExpert
@@ -4273,7 +4277,7 @@ func (m Model) overSaved(req *LaunchRequest) {
 		case saved:
 			req.ClaudeProfile = ""
 		case "":
-			req.ClaudeProfile = "agent-parallel" // the flag has no word for automatic
+			back("claude-profile", config.Auto)
 		}
 	}
 	if m.saved("NO_CACHED_CONFIG") == "on" && !req.NoCachedConfig {
@@ -4289,7 +4293,27 @@ func (m Model) buildArgs() []string {
 	if req == nil {
 		return nil
 	}
-	return append([]string{"ggrun", "dry-run"}, req.LaunchArgs()...)
+	return append([]string{"ggrun", "dry-run"}, req.ArgsBeside(m.startCfg)...)
+}
+
+// ArgsBeside are the arguments of this launch without the values that the page
+// only repeats from the config. Typed they would mean more: a taken port is
+// refused instead of moved, and a saved value that gives way to another setting
+// or to a rule of ggrun would win over it.
+func (req *LaunchRequest) ArgsBeside(cfg *config.Config) []string {
+	args := req.LaunchArgs()
+	if req == nil || cfg == nil {
+		return args
+	}
+	drop := func(flag string, repeated bool) {
+		if i := slices.Index(args, flag); repeated && i >= 0 && i+1 < len(args) {
+			args = slices.Delete(args, i, i+2)
+		}
+	}
+	drop("--port", req.Port == cfg.Port)
+	drop("--parallel", req.Parallel == cfg.Parallel && cfg.ParallelChosen())
+	drop("--kv-placement", req.KVPlacement == cfg.KVPlacement)
+	return args
 }
 
 // LaunchRequest is returned when the user chooses to launch a model.
@@ -4605,7 +4629,12 @@ func claudeProfileLabel(profile string) string {
 // slot count; explicit --parallel remains authoritative.
 func (m Model) prelaunchParallelLabel() string {
 	if m.parallelSet && m.parallel != "" {
-		return m.parallel + " (explicit)"
+		if m.parallel != m.saved("PARALLEL") {
+			return m.parallel + " (explicit)"
+		}
+		if !m.claudeCode || m.claudeProfile != "agent-interactive" { // it wins over a saved number
+			return m.parallel + " (saved)"
+		}
 	}
 	if m.claudeCode {
 		switch m.claudeProfile {

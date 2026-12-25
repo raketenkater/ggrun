@@ -113,9 +113,12 @@ func TestTypedFlagWinsOverContradictingSavedValue(t *testing.T) {
 		{"backend", "LLAMA_SERVER=srv", "", "--backend ik_llama", "--backend ik_llama", ""}, // used if it is one
 		{"a card by number", "CPU_ONLY=on", "", "--gpus 1", "--gpus 1", "CPU_ONLY=on gives way to --gpus 1"},
 		{"layers on a card", "CPU_ONLY=on", "", "-ngl 20", "-ngl 20", "CPU_ONLY=on gives way to -ngl 20"},
+		{"no device", "CPU_ONLY=on", "", "--device none", "--cpu --device none", ""},
+		{"a device", "CPU_ONLY=on", "", "--device CUDA0", "--device CUDA0", "CPU_ONLY=on gives way to --device CUDA0"},
 		{"no layer on a card", "CPU_ONLY=on", "", "-ngl 0", "--cpu -ngl 0", ""},
 		{"cache on a card", "CPU_ONLY=on", "", "--kv-placement gpu", "--kv-placement gpu", "CPU_ONLY=on gives way to --kv-placement gpu"},
 		{"no card, saved cache", "KV_PLACEMENT=gpu", "", "--cpu", "--cpu", "KV_PLACEMENT=gpu gives way to --cpu"},
+		{"native loading, saved lock", "MLOCK=on", "", "--load-mode dio", "--load-mode dio", "MLOCK=on gives way to --load-mode dio"},
 		{"native loading", "MMAP=off", "", "--load-mode mlock", "--load-mode mlock", "MMAP=off gives way to --load-mode mlock"},
 		{"typed layout", "PLANNER=general", "", "--planner-layout layer:3", "", "PLANNER=general gives way to --planner-layout layer:3"},
 		{"typed planner", "PLANNER_LAYOUT=layer:3", "", "--planner general", "", "PLANNER_LAYOUT=layer:3 gives way to --planner general"},
@@ -162,6 +165,48 @@ func TestTypedFlagWinsOverContradictingSavedValue(t *testing.T) {
 		}
 		if o, _ := findOption(func(o Option) bool { return o.Name == pair.first }); o.Key == "" {
 			t.Errorf("%s cannot be saved, so it never gives way", pair.first)
+		}
+	}
+}
+
+// Two saved values that a typed one of either would replace, but that can both
+// hold, both stay.
+func TestSavedValuesThatCanBothHold(t *testing.T) {
+	for _, file := range [][]string{
+		{"BACKEND=ik_llama", "LLAMA_SERVER=srv"},
+		{"CPU_ONLY=on", "KV_PLACEMENT=gpu"},
+		{"AMD_JUNCTION_CRIT_MARGIN_C=20", "AMD_JUNCTION_STOP_C=80"},
+		{"SEARCH_BACKEND=ddg", "SEARCH_SEARXNG_URL=http://s"},
+	} {
+		optionFile(t, file...)
+		cfg := mustLoad(t)
+		if _, _, err := cfg.MergeArgs([]string{"m.gguf"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range file {
+			if key, value, _ := strings.Cut(line, "="); cfg.Option(key) != value {
+				t.Errorf("%v: %s is %q now", file, key, cfg.Option(key))
+			}
+		}
+		if len(cfg.Notes()) != 0 {
+			t.Errorf("%v: notes %q", file, cfg.Notes())
+		}
+	}
+}
+
+// A list to pick from offers "auto" first, except where the word switches
+// something on that is off by default: there it stands where the option puts it.
+func TestChoicesOfferAuto(t *testing.T) {
+	for _, o := range Options {
+		choices := o.Choices()
+		if len(choices) == 0 {
+			continue
+		}
+		if !slices.Contains(choices, Auto) {
+			t.Errorf("%s: no way back to auto in %v", o.Name, choices)
+		}
+		if first := choices[0]; (first == Auto) == (o.Key != "" && Defaults().value(o.Key) == "off" && slices.Contains(o.Values, Auto)) {
+			t.Errorf("%s: %q is the first of %v", o.Name, first, choices)
 		}
 	}
 }
