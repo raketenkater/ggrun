@@ -1879,8 +1879,11 @@ func (m Model) viewModelConfig() string {
 	if m.cfgCursor < len(rows) {
 		focused = rows[m.cfgCursor]
 	}
+	head := b.Len()
+	focus := head
 	line := func(key, label, value string) {
 		if key == focused {
+			focus = b.Len()
 			b.WriteString(selectedStyle.Render(fmt.Sprintf("  > %-26s %s", label, value)) + "\n")
 		} else {
 			b.WriteString(fmt.Sprintf("    %-26s ", label) + subtitleStyle.Render(value) + "\n")
@@ -1989,6 +1992,7 @@ func (m Model) viewModelConfig() string {
 	statline("[y] Clear caches", "drop cached placement/calibration for this model (keep GGUF)")
 	line("launch", "[L] Launch", "▶ start the server")
 	line("dryrun", "[D] Dry run", "print the command, don't run")
+	foot := b.Len()
 
 	b.WriteString("\n" + mutedStyle.Render("  Enter on Launch to start · Esc to go back"))
 
@@ -2007,12 +2011,7 @@ func (m Model) viewModelConfig() string {
 		}
 	}
 
-	// Keep the focused row visible on short terminals: clip the body but add a
-	// hint that more rows exist above/below.
-	if body, clipped := clipToFocused(b.String(), m.viewportLines()); clipped {
-		return body + "\n" + mutedStyle.Render("  (use ↑/↓ — more rows above/below)")
-	}
-	return b.String()
+	return m.fitRows(b.String(), head, focus, foot)
 }
 
 func (m Model) updatePrelaunch(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -2267,7 +2266,7 @@ func (m Model) viewPrelaunch() string {
 	}
 	// On short terminals keep the launch actions visible; the tail-first clip
 	// guarantees [Enter]/[r]/[Esc] are never silently cut off.
-	if body, clipped := clipToFocused(b.String(), m.viewportLines()); clipped {
+	if body, clipped := clipToTail(b.String(), m.viewportLines()); clipped {
 		return body + "\n" + mutedStyle.Render("  (use ↑/↓ to review the full summary)")
 	}
 	return b.String()
@@ -2481,40 +2480,31 @@ func (m *Model) refreshRecommendations() {
 	}
 }
 
-// clipToFocused clips a rendered screen to maxLines, keeping the focused row
-// (the line whose trimmed text starts with the "> " cursor marker) visible. A
-// config screen can run to ~30 lines while a 24-row terminal only shows ~20;
-// without this the bottom is silently cut off and Launch becomes unreachable.
-// When no focused marker exists (e.g. the prelaunch screen) it keeps the tail,
-// so the launch actions stay visible. It returns (clipped, clippedFlag).
-func clipToFocused(s string, maxLines int) (string, bool) {
-	if maxLines <= 0 {
-		return s, false
+// fitRows fits a screen with a list into the terminal: rows far from the focused
+// one are left out, the title above and everything below the list stay. The
+// terminal would cut off the top, with the title and often the cursor. head and
+// foot are where the rows start and end in s, focus is where the focused one
+// starts.
+func (m Model) fitRows(s string, head, focus, foot int) string {
+	rows := strings.SplitAfter(strings.TrimSuffix(s[head:foot], "\n"), "\n")
+	room := m.viewportLines() - strings.Count(s[:head], "\n") - strings.Count(s[foot:], "\n")
+	if m.viewportLines() == 0 || len(rows) <= room {
+		return s
 	}
+	room = max(room-1, 1) // the hint takes a line
+	start := min(max(strings.Count(s[head:focus], "\n")-room/2, 0), len(rows)-room)
+	shown := strings.TrimSuffix(strings.Join(rows[start:start+room], ""), "\n")
+	return s[:head] + shown + "\n" + mutedStyle.Render("  (use ↑/↓ — more rows above/below)") + "\n" + s[foot:]
+}
+
+// clipToTail clips a rendered screen without a list to its last maxLines, so
+// that the launch actions stay visible. It reports whether it clipped.
+func clipToTail(s string, maxLines int) (string, bool) {
 	lines := strings.Split(s, "\n")
-	if len(lines) <= maxLines {
+	if maxLines <= 0 || len(lines) <= maxLines {
 		return s, false
 	}
-	focused := -1
-	for i, l := range lines {
-		if strings.HasPrefix(strings.TrimSpace(l), "> ") {
-			focused = i
-			break
-		}
-	}
-	var start int
-	if focused < 0 {
-		start = len(lines) - maxLines
-	} else {
-		start = focused - maxLines/2
-		if start < 0 {
-			start = 0
-		}
-		if start+maxLines > len(lines) {
-			start = len(lines) - maxLines
-		}
-	}
-	return strings.Join(lines[start:start+maxLines], "\n"), true
+	return strings.Join(lines[len(lines)-maxLines:], "\n"), true
 }
 
 // viewportLines returns how many rows a full-screen render may use. The TUI
@@ -4096,6 +4086,8 @@ func (m Model) viewSettings() string {
 	}
 	b.WriteString(titleStyle.Render("═══ "+title+" ═══") + "\n\n")
 	rows := m.screenRows()
+	head := b.Len()
+	focus := head
 	group := ""
 	for i, row := range rows {
 		val := row.get(m.settingsCfg)
@@ -4113,11 +4105,13 @@ func (m Model) viewSettings() string {
 		}
 		line := fmt.Sprintf("%-*s %s", width, row.label+":", val)
 		if i == m.settingsCursor {
+			focus = b.Len()
 			b.WriteString("  " + selectedStyle.Render("> "+line) + "\n")
 		} else {
 			b.WriteString("    " + line + "\n")
 		}
 	}
+	foot := b.Len()
 	if m.inputMode == "setting" {
 		b.WriteString("\n  " + m.input.View() + "\n")
 	}
@@ -4137,7 +4131,7 @@ func (m Model) viewSettings() string {
 			b.WriteString(highlightStyle.Render(m.message))
 		}
 	}
-	return b.String()
+	return m.fitRows(b.String(), head, focus, foot)
 }
 
 func (m Model) buildLaunchRequest() *LaunchRequest {
