@@ -399,3 +399,50 @@ func TestParsedCommandsUseTheRequestsConfig(t *testing.T) {
 		t.Errorf("only %d commands parse launch arguments: the check does not see them", commands)
 	}
 }
+
+// A server flag the user sets stands in ggrun's command once, with the user's
+// value, and in ggrun's spelling where ggrun writes the flag itself.
+func TestUserFlagsReplaceOwn(t *testing.T) {
+	const own = "srv -m m.gguf --flash-attn on --threads-batch 8 --cpu-range 0-7 --cpu-range-batch 0-7 --kv-offload -mg 0 " +
+		"--override-kv a=int:1 --timeout 3600 -ot A=CUDA0,exps=CPU --n-cpu-moe 40"
+	for _, c := range []struct{ user, old, want string }{ // want stands where old stood, at the end if there is no old
+		{"", "", ""},
+		{"-fa off", "--flash-attn on", "--flash-attn off"},
+		{"--flash-attn off -fa auto", "--flash-attn on", "--flash-attn auto"},
+		{"-tb 4", "--threads-batch 8", "--threads-batch 4"},
+		{"-Cr 0-3", "--cpu-range 0-7 --cpu-range-batch 0-7", "--cpu-range 0-3 --cpu-range-batch 0-3"},
+		{"-kvo", "", ""},
+		{"-nkvo", "--kv-offload", "--no-kv-offload"},
+		{"-mg -1", "-mg 0", "-mg -1"},
+		{"--timeout 60", "--timeout 3600", "--timeout 60"},
+		{"--override-kv b=int:2 --override-kv c=int:3", "", "--override-kv b=int:2 --override-kv c=int:3"},
+		{"--some-switch --lora x --lora y", "", "--some-switch --lora x --lora y"},
+		{"--cache-reuse 1 --no-warmup --cache-reuse 2", "", "--cache-reuse 2 --no-warmup"},
+		// Rules of the user come first; ggrun's place the rest.
+		{"-ot B=CPU --override-tensor C=CUDA1", "-ot A=CUDA0,exps=CPU", "-ot B=CPU,C=CUDA1,A=CUDA0,exps=CPU"},
+		// A number of layers is another way to place the experts.
+		{"-ncmoe 5", "-ot A=CUDA0,exps=CPU --n-cpu-moe 40", "-ncmoe 5"},
+		{"--cpu-moe", "-ot A=CUDA0,exps=CPU --n-cpu-moe 40", "--cpu-moe"},
+		{"--n-cpu-moe 5 -ot B=CPU", "-ot A=CUDA0,exps=CPU --n-cpu-moe 40", "--n-cpu-moe 5 -ot B=CPU"},
+	} {
+		want := own + " " + c.want
+		if c.old != "" {
+			want = strings.Replace(own, c.old, c.want, 1)
+		}
+		got := withUserFlags(strings.Fields(own), strings.Fields(c.user))
+		if !slices.Equal(got, strings.Fields(want)) {
+			t.Errorf("%s:\n got %v\nwant %v", c.user, got, strings.Fields(want))
+		}
+	}
+	got := withUserFlags(strings.Fields("srv --n-cpu-moe 40"), strings.Fields("-ot B=CPU --cpu-range"))
+	if want := strings.Fields("srv -ot B=CPU --n-cpu-moe 40 --cpu-range"); !slices.Equal(got, want) {
+		t.Errorf("no rules of ggrun's: got %v, want %v", got, want)
+	}
+
+	for cpus, want := range map[string]string{"": "14 14", "0-3": "4 4", "-1": "2 2", "4-": "14 14", "0-27": "14 14", "x": "14 14"} {
+		got := fitThreads(strings.Fields("srv --threads 14 --threads-batch 14"), cpus)
+		if strings.Join([]string{got[2], got[4]}, " ") != want {
+			t.Errorf("--cpu-range %q: got %v, want %s threads", cpus, got, want)
+		}
+	}
+}

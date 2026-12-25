@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/raketenkater/ggrun/pkg/config"
@@ -92,6 +93,148 @@ func unplannedFlags(args []string) []string {
 		}
 	}
 	return flags
+}
+
+// withUserFlags puts the server flags the user set into ggrun's own command. A
+// flag of ggrun's takes the user's value where it stands, so nothing is said
+// twice and whoever reads the command later reads what the server does. The
+// rest follows at the end.
+func withUserFlags(own, user []string) []string {
+	last := map[string][]string{}
+	for _, g := range flagGroups(user) {
+		last[flagOption(g[0])] = g
+	}
+	rules := tensorRules(user)
+	if rules != "" {
+		last["override-tensor"] = []string{"-ot", rules}
+	}
+	// ggrun's tensor rules name a place for every expert. Beside them a number
+	// of layers in RAM changes nothing, so it replaces them.
+	layers := last["n-cpu-moe"] != nil || last["cpu-moe"] != nil
+
+	var out []string
+	done := map[string]bool{}
+	for _, g := range flagGroups(own) {
+		name := flagOption(g[0])
+		experts := name == "override-tensor" || name == "n-cpu-moe"
+		switch set := last[name]; {
+		case experts && layers:
+			continue
+		case experts && rules != "" && !done["override-tensor"]:
+			// The server takes the first rule that matches a tensor, so ggrun's
+			// place what the user's leave open.
+			done["override-tensor"] = true
+			if name == "override-tensor" {
+				g = []string{g[0], rules + "," + g[1]}
+			} else {
+				out = append(out, "-ot", rules)
+			}
+		case g[0] == "--cpu-range-batch" && len(last["cpu-range"]) == 2:
+			g = []string{g[0], last["cpu-range"][1]}
+		case set != nil && !experts && name != "--override-kv": // that one adds up
+			g, done[name] = inPlaceOf(g, set), true
+		}
+		out = append(out, g...)
+	}
+	for _, g := range flagGroups(user) {
+		name := flagOption(g[0])
+		if done[name] {
+			continue
+		}
+		if name != g[0] { // an option; the server knows best what other flags do twice
+			g, done[name] = last[name], true
+		}
+		out = append(out, g...)
+	}
+	return out
+}
+
+// inPlaceOf is the flag own as the user set it.
+func inPlaceOf(own, set []string) []string {
+	o, _ := config.OptionByFlag(own[0])
+	switch {
+	case len(own) != len(set):
+		return set
+	case len(own) > 1:
+		return []string{own[0], set[1]}
+	case slices.Contains(o.NoValue, own[0]) != slices.Contains(o.NoValue, set[0]):
+		return o.Opposite(own[0])
+	}
+	return own
+}
+
+// flagGroups splits a server command into its flags, each with its value.
+func flagGroups(args []string) [][]string {
+	var groups [][]string
+	for i := 0; i < len(args); {
+		n := 1
+		if strings.HasPrefix(args[i], "-") && i+1 < len(args) {
+			if _, err := strconv.ParseFloat(args[i+1], 64); err == nil || !strings.HasPrefix(args[i+1], "-") {
+				n = 2
+			}
+		}
+		groups = append(groups, args[i:i+n])
+		i += n
+	}
+	return groups
+}
+
+// flagOption is the name of the option a flag sets, or the flag itself.
+func flagOption(flag string) string {
+	if o, ok := config.OptionByFlag(flag); ok {
+		return o.Name
+	}
+	return flag
+}
+
+// userValue is the last value an option has in the user's server flags.
+func userValue(user []string, option string) string {
+	value := ""
+	for _, g := range flagGroups(user) {
+		if flagOption(g[0]) == option && len(g) == 2 {
+			value = g[1]
+		}
+	}
+	return value
+}
+
+// fitThreads lowers ggrun's own thread counts to the CPUs of a --cpu-range such
+// as 0-3: more threads than CPUs only wait for each other.
+func fitThreads(own []string, cpuRange string) []string {
+	first, last, _ := strings.Cut(cpuRange, "-")
+	from, _ := strconv.Atoi(first) // the server reads "-3" as 0-3
+	to, err := strconv.Atoi(last)
+	if err != nil || to < from {
+		return own
+	}
+	for _, flag := range []string{"--threads", "--threads-batch"} {
+		if argIntValue(own, flag) > to-from+1 {
+			own = setArgValue(own, flag, strconv.Itoa(to-from+1))
+		}
+	}
+	return own
+}
+
+// tensorRules are the tensor rules of a server command, joined to one value.
+func tensorRules(args []string) string {
+	var rules []string
+	mapTensorRules(args, func(r string) string {
+		rules = append(rules, r)
+		return r
+	})
+	return strings.Join(rules, ",")
+}
+
+// mapTensorRules changes the tensor rules of a server command.
+func mapTensorRules(args []string, change func(rules string) string) []string {
+	var out []string
+	for _, g := range flagGroups(args) {
+		if flagOption(g[0]) == "override-tensor" && len(g) == 2 {
+			g = []string{g[0], change(g[1])}
+		}
+		out = append(out, g...)
+	}
+	return out
 }
 
 // savedFlags names the options of the config that a launch reads as flags. The

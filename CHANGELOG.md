@@ -44,6 +44,7 @@
 - A saved plan with a context below that minimum is planned anew when clearly more RAM is free than when it was saved. One that needs more RAM than is free now is planned again with a prompt cache of the right size instead of being refused.
 - A launch whose configured or default port is taken by another server uses the next free one (up to 20 further) and says so; a port given with `--port` is still refused, and `LLM_PORT_AUTO=false` keeps the configured one too.
 - A launch and a dry run name the `llama-server` flags they pass on without planning with them, for example `--tensor-split`.
+- A `llama-server` flag you set takes the place of ggrun's own, so none is given twice. `-ot` rules now stand in front of ggrun's and `--n-cpu-moe` or `--cpu-moe` replaces them; before, neither had an effect on a model ggrun placed.
 - `ggrun config show` lists settings by topic.
 - A numeric `--gpus` is refused while `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` driver, or is installed at all when `RESERVED_GPUS` is set: the number could name an AMD card.
 - After a refused memory check the card planner answers every card that is short, not only the worst one, so the layers can be spread differently than before.

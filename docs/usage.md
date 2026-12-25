@@ -29,7 +29,9 @@ ggrun                                   # the same file from the TUI: s (Setting
 ```
 
 A `llama-server` flag that ggrun does not plan with, such as `--flash-attn off` or
-`--tensor-split 3,1`, still reaches the server; the launch names it in one line.
+`--tensor-split 3,1`, still reaches the server; the launch names it in one line. It takes the
+place of ggrun's own flag. `-ot` rules come before ggrun's, which place the tensors yours
+leave open; `--n-cpu-moe` and `--cpu-moe` replace ggrun's rules.
 
 ```bash
 # Backends

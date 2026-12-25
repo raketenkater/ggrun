@@ -3603,7 +3603,10 @@ func buildLaunchServerArgs(req *launchRequest, cfg *config.Config, be *backendIn
 	serverArgs = append(serverArgs, hy3CompatibilityArgs(req.ExtraArgs, model, be)...)
 	serverArgs = append(serverArgs, hy3TemplateArgs(req.ExtraArgs, be)...)
 	serverArgs = append(serverArgs, catalogTemplateArgs(req, cfg, model)...)
-	serverArgs = append(serverArgs, req.ExtraArgs...)
+	if req.Threads == 0 {
+		serverArgs = fitThreads(serverArgs, userValue(req.ExtraArgs, "cpu-range"))
+	}
+	serverArgs = withUserFlags(serverArgs, req.ExtraArgs)
 	serverArgs = claudeCodeAliasArgs(serverArgs, req.ClaudeCode)
 	var samplingSummary string
 	serverArgs, samplingSummary = claudeCodeSampling(serverArgs, req.ClaudeCode, model, effectiveClaudePenalties(req), claudeSamplersSupported(be))
@@ -4424,13 +4427,18 @@ func hostExpertPinningEnv(be *backendInfo, serverArgs []string) []string {
 
 // argsOffloadExpertsToCPU reports whether the generated command line actually
 // parks expert tensors in host memory. Keyed off the emitted argv rather than
-// the strategy so it cannot drift from what the backend is really told.
+// the strategy so it cannot drift from what the backend is really told, the
+// user's own spelling of these flags included.
 func argsOffloadExpertsToCPU(serverArgs []string) bool {
 	for i, a := range serverArgs {
-		if a == "--n-cpu-moe" && i+1 < len(serverArgs) && serverArgs[i+1] != "0" {
+		option := flagOption(a)
+		if option == "cpu-moe" {
 			return true
 		}
-		if a == "-ot" && i+1 < len(serverArgs) && strings.Contains(strings.ToUpper(serverArgs[i+1]), "=CPU") {
+		if option == "n-cpu-moe" && i+1 < len(serverArgs) && serverArgs[i+1] != "0" {
+			return true
+		}
+		if option == "override-tensor" && i+1 < len(serverArgs) && strings.Contains(strings.ToUpper(serverArgs[i+1]), "=CPU") {
 			return true
 		}
 	}
@@ -8803,8 +8811,7 @@ func cmdKVProbe(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	serverArgs := append([]string{be.Path}, strategy.Args(req.ModelPath, req.Port)...)
-	serverArgs = append(serverArgs, req.ExtraArgs...)
+	serverArgs := withUserFlags(append([]string{be.Path}, strategy.Args(req.ModelPath, req.Port)...), req.ExtraArgs)
 
 	fmt.Printf("[kv-probe] Measuring KV for %s at cache-type %s — two short launches; a big model takes a few minutes each.\n", model.Basename, strategy.KVType)
 	if placement.ProbeKVViaVRAMDelta(be.Path, serverArgs[1:], caps.GPUs, cfg.CacheDir, model, strategy.KVType) {

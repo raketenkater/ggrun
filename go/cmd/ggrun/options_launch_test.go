@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/raketenkater/ggrun/pkg/config"
+	"github.com/raketenkater/ggrun/pkg/placement"
 	"github.com/raketenkater/ggrun/pkg/tui"
 )
 
@@ -63,13 +64,19 @@ func optionConfigFile(t *testing.T, lines ...string) {
 	t.Setenv("LLM_CONFIG", path)
 }
 
-// serverValue is the value the server uses for a flag: the last one it is given.
-func serverValue(argv []string, spellings ...string) string {
-	value := ""
+// serverValue is the value the server gets for a flag, which stands in its
+// command once.
+func serverValue(t *testing.T, argv []string, spellings ...string) string {
+	t.Helper()
+	value, times := "", 0
 	for i := 0; i+1 < len(argv); i++ {
 		if slices.Contains(spellings, argv[i]) {
 			value = argv[i+1]
+			times++
 		}
+	}
+	if times > 1 {
+		t.Errorf("%s is %d times in the server's command: %v", spellings[0], times, argv)
 	}
 	return value
 }
@@ -99,7 +106,7 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 				t.Helper()
 				args = append([]string{model.Path, "--port", port}, args...)
 				argv, _ := oneLaunchArgv(t, oneLaunchNVIDIA24, model, 600, launch, args)
-				return serverValue(argv, c.serverFlags...)
+				return serverValue(t, argv, c.serverFlags...)
 			}
 			check := func(from, got, want string) {
 				t.Helper()
@@ -145,6 +152,52 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A launch saves its plan for the next ones. A placement the user typed belongs
+// to its own launch: the next one without the flag gets the plain plan again.
+func TestTypedPlacementEndsWithItsLaunch(t *testing.T) {
+	launchOrderTestEnv(t)
+	oneLaunchFakeSMI(t)
+	launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "typed-placement"}}, func(t *testing.T) {
+		optionConfigFile(t)
+		model := amdPlanMoENgram()
+		args := []string{model.Path, "--port", strconv.Itoa(oneLaunchFreePort(t))}
+		_, in, _ := oneLaunchInputs(t, oneLaunchNVIDIA3, model, 600, args)
+		plan := func(typed ...string) *launchPlan {
+			t.Helper()
+			req, err := parseLaunchArgs(append(slices.Clone(args), typed...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, planErr := planLaunch(req, in)
+			if planErr != nil || plan.Refusal != nil {
+				t.Fatalf("%v: %+v %+v", typed, planErr, plan)
+			}
+			return plan
+		}
+		plain := plan().ServerArgv
+		for _, typed := range [][]string{
+			{"-ot", `blk\.1\.ffn_.*_exps.*=CUDA1`}, {"--tensor-split", "3,1,1"}, {"--split-mode", "row"},
+			{"--n-cpu-moe", "3"}, {"--cpu-moe"}, {"-ngl", "20"}, {"--no-kv-offload"}, {"--cpu-range", "0-1"},
+		} {
+			p := plan(typed...)
+			if slices.Equal(p.ServerArgv, plain) {
+				t.Errorf("%v changes nothing: the case proves nothing", typed)
+			}
+			// What a launch that serves keeps (verifyAndActivateLaunch).
+			if err := placement.SavePlacementCache(p.Strategy.PlacementCachePath, placement.StrategyToCacheEntry(p.Strategy)); err != nil {
+				t.Fatal(err)
+			}
+			saveVerifiedConfigForLaunch(p.Config, p.Req, model, p.Backend, p.Caps, p.Strategy, p.ServerArgv)
+			if again := plan(typed...); !again.Strategy.VerifiedConfigReused || !slices.Equal(again.ServerArgv, p.ServerArgv) {
+				t.Errorf("%v: the saved plan is not used again: %v\n%v\n%v", typed, again.Strategy.VerifiedConfigReused, again.ServerArgv, p.ServerArgv)
+			}
+			if got := plan().ServerArgv; !slices.Equal(got, plain) {
+				t.Errorf("after a launch with %v, one without it gets\n%v, want\n%v", typed, got, plain)
+			}
+		}
+	})
 }
 
 // --yes sets a config value for one launch. It answers the question a dense

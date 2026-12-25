@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -244,6 +245,41 @@ func TestSharedMemoryRecoveryAppliesLayerFirstStrategyAndArgsTogether(t *testing
 	if next.NCPUMoE != 50 || next.UBatchSize != 512 ||
 		!strings.Contains(fingerprint, "n-cpu-moe=50") || !strings.Contains(fingerprint, "ubatch=512") {
 		t.Fatalf("strategy/argv recovery drifted: strategy=%+v args=%v", next, nextArgs)
+	}
+}
+
+// Recovery moves the plan's experts. The user's placement flags stay in the
+// command and out of the plan, which is saved for launches without them.
+func TestSharedMemoryRecoveryKeepsTheUsersPlacement(t *testing.T) {
+	outcome := preflightOutcome{Device: 0, AllocMB: 2132, DeficitMB: 1, IsComputeBuffer: true}
+	model, caps, args, current := preflightRecoveryFixture()
+	plain, _, _, ok := applyMemoryRecoverySelection(&launchRequest{}, current, args, nil, model, caps, "", outcome)
+	if !ok {
+		t.Fatal("no recovery without flags")
+	}
+	model, caps, args, current = preflightRecoveryFixture()
+	req := &launchRequest{ExtraArgs: []string{"-ot", `blk\.9\.ffn_.*_exps.*=CUDA1`, "-ts", "3,1", "--split-mode", "row"}}
+	args = withUserFlags(args, req.ExtraArgs)
+	next, nextArgs, method, ok := applyMemoryRecoverySelection(req, current, args, nil, model, caps, "", outcome)
+	if !ok || method != "expert-derate" || next.NCPUMoE != 50 {
+		t.Fatalf("recovery = method %q ok=%v strategy=%+v", method, ok, next)
+	}
+	if got := lastArg(nextArgs, "-ot"); got != req.ExtraArgs[1]+","+next.OTString {
+		t.Errorf("-ot is %q, want the user's rule and then the plan's %q", got, next.OTString)
+	}
+	if ts, sm := lastArg(nextArgs, "--tensor-split"), lastArg(nextArgs, "--split-mode"); ts != "3,1" || sm != "row" {
+		t.Errorf("recovery changed the user's flags: --tensor-split %s --split-mode %s", ts, sm)
+	}
+	if got, want := placement.StrategyToCacheEntry(next), placement.StrategyToCacheEntry(plain); !reflect.DeepEqual(got, want) {
+		t.Errorf("the user's flags are in the plan a launch saves:\n%+v\n%+v", got, want)
+	}
+
+	// With a number of layers in RAM set, nothing of the plan's is left to move.
+	model, caps, args, current = preflightRecoveryFixture()
+	req = &launchRequest{ExtraArgs: []string{"--n-cpu-moe", "20"}}
+	if _, nextArgs, method, ok := applyMemoryRecoverySelection(req, current, withUserFlags(args, req.ExtraArgs), nil, model, caps, "",
+		preflightOutcome{Device: 0, AllocMB: 2132, DeficitMB: 1}); ok {
+		t.Errorf("recovery %s changed a launch with --n-cpu-moe 20: %v", method, nextArgs)
 	}
 }
 
