@@ -310,6 +310,45 @@ func TestOptionChangesThePlan(t *testing.T) {
 	}
 }
 
+// Claude Code mode lowers a saved number of parallel requests that would leave
+// each too little context, and names it. A typed number is kept.
+func TestLoweredParallelIsNamed(t *testing.T) {
+	launchOrderTestEnv(t)
+	for _, c := range []struct {
+		name, args string
+		model      func() *placement.ModelProfile
+		line       string
+	}{
+		{"typed context", "--claude-code --cpu --ctx-size 32768", goldenPlanModels["dense-small"],
+			"PARALLEL=3 is lowered to 1, for 32768 tokens per request; --parallel 3 keeps it\n"},
+		{"automatic context", "--claude-code --claude-reviewer off", withoutRecurrentState, "PARALLEL=3 is lowered to 1, for "},
+		{"typed number", "--claude-code --claude-reviewer off --parallel 3", withoutRecurrentState, ""},
+		{"no Claude Code", "", withoutRecurrentState, ""},
+	} {
+		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.name}}, func(t *testing.T) {
+			optionConfigFile(t, "PARALLEL=3")
+			model := c.model()
+			args := append([]string{model.Path, "--port", strconv.Itoa(oneLaunchFreePort(t))}, strings.Fields(c.args)...)
+			req, in, _ := oneLaunchInputs(t, oneLaunchNVIDIA24, model, 600, args)
+			var notes strings.Builder
+			in.Note = func(n planNote) { notes.WriteString(n.Text) }
+			plan, _, _, planErr := planDryRun(req, in)
+			if planErr != nil {
+				t.Fatal(planErr)
+			}
+			t.Cleanup(plan.discardScratch)
+			slots := 3
+			if c.line != "" {
+				slots = 1
+			}
+			out := notes.String()
+			if plan.Strategy.Parallel != slots || !strings.Contains(out, c.line) || strings.Contains(out, "is lowered to") != (c.line != "") {
+				t.Errorf("%d requests at once, want %d and the line %q in\n%s", plan.Strategy.Parallel, slots, c.line, out)
+			}
+		})
+	}
+}
+
 // The same settings give one server command, typed, saved in the config file and
 // chosen in the terminal interface, in the dry run and in the launch.
 func TestOneLaunchPlanWithSettings(t *testing.T) {

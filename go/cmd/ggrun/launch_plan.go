@@ -226,6 +226,10 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	if why := placement.SpecLeftOut(model, caps, spec); why != "" {
 		note(planNote{Stream: planStderr, Text: "[spec] " + req.SpecMode + " is left out: " + why + "\n"})
 	}
+	savedParallel := 0 // requests at once that the user saved and did not type
+	if !req.ParallelSet && req.config.ParallelChosen() {
+		savedParallel = req.config.Parallel
+	}
 	// The first plan and every re-plan below use it.
 	computeStrategy := func(candidate *launchRequest) (*placement.Strategy, error) {
 		return firstStrategy(candidate, cfg, model, be, caps, in.Policy.Launch)
@@ -310,6 +314,10 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		if err := settleLaunchArgv(plan, cfg, in.RepairArgv); err != nil {
 			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
 		}
+	}
+	if n := max(1, plan.Strategy.Parallel); n < savedParallel {
+		note(planNote{Stream: planStderr, Text: fmt.Sprintf("%sPARALLEL=%d is lowered to %d, for %d tokens per request; --parallel %d keeps it\n",
+			tag, savedParallel, n, plan.Strategy.ContextSize/n, savedParallel)})
 	}
 	if line := newContextMinimumNote(req, cfg, model, be, caps, plan.Strategy, req.contextFallback); line != "" {
 		note(planNote{Stream: planStderr, Text: tag + line + "\n"})

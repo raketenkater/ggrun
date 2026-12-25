@@ -521,8 +521,12 @@ func TestRefusedHostMemoryGivesTheSlotsBack(t *testing.T) {
 // rules: then a start that fails is planned once more.
 func TestSlotsGivenUp(t *testing.T) {
 	claude, plain := launchRequest{ClaudeCode: true}, &placement.ModelProfile{}
-	fallback, typed, interactive := claude, claude, claude
+	fallback, typed, interactive, saved := claude, claude, claude, claude
 	fallback.contextFallback, typed.ParallelSet, interactive.ClaudeProfile = true, true, claudeProfileInteractive
+	saved.Parallel, saved.config = 2, config.Defaults()
+	if err := saved.config.SetOption("PARALLEL", "2", "file"); err != nil {
+		t.Fatal(err)
+	}
 	for name, c := range map[string]struct {
 		req            launchRequest
 		model          *placement.ModelProfile
@@ -536,6 +540,8 @@ func TestSlotsGivenUp(t *testing.T) {
 		"no room for two":       {claude, plain, 1, 131072 - 1024, nil, false},
 		"all four":              {claude, plain, 4, 819200, nil, false},
 		"a typed number":        {typed, plain, 1, 204800, nil, false},
+		"a saved two":           {saved, plain, 2, 614400, nil, false},
+		"one of a saved two":    {saved, plain, 1, 204800, nil, true},
 		"one interactive agent": {interactive, plain, 1, 204800, nil, false},
 		"an SSM layout":         {claude, &placement.ModelProfile{HasSSM: 1}, 1, 262144, nil, false},
 		"the card planner's":    {claude, plain, 1, 204800, []int{0}, false},
