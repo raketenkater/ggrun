@@ -267,3 +267,140 @@ func TestLookupTiersCompareWhatTheMinimumCost(t *testing.T) {
 		}
 	}
 }
+
+// A typed context follows the order of an automatic one. What takes the place
+// of the plan of before names it, and PlanFallback still plans that one.
+func TestTypedContextKeepsItsCacheOnTheGPUs(t *testing.T) {
+	dense := func() *ModelProfile { return minimumTestDense(6000, 262144) }
+	experts := func() *ModelProfile { return minimumTestMoE(40, 400) }
+	for _, tc := range []struct {
+		name           string
+		model          func() *ModelProfile
+		caps           *detect.Capabilities
+		context        int
+		quality, place string
+		kv, at         string
+		kind           StrategyType
+		moved          bool
+	}{
+		{"experts give way to the cache", experts, minimumTestCaps(60000, 12000), 65536, "", "", "q8_0", "gpu", MoEOffload, true},
+		{"and a smaller cache type does", experts, minimumTestCaps(60000, 12000), 204800, "", "", "q4_0", "gpu", MoEOffload, true},
+		{"a typed cache type is kept", experts, minimumTestCaps(60000, 12000), 204800, "mid", "", "q8_0", "cpu", MoEOffload, false},
+		{"a typed place is kept", experts, minimumTestCaps(60000, 12000), 65536, "", "cpu", "q8_0", "cpu", MoEOffload, false},
+		{"the cards do not hold it", experts, minimumTestCaps(60000, 8000), 204800, "", "", "q8_0", "cpu", MoEOffload, false},
+		{"no layers of a dense model in RAM", dense, minimumTestCaps(60000, 16000), 204800, "", "", "q4_0", "gpu", SingleGPU, true},
+		{"a dense model that does not fit", dense, minimumTestCaps(60000, 8000), 204800, "", "", "q8_0", "gpu", DenseCPUOffload, false},
+		{"what fitted before", dense, minimumTestCaps(60000, 16000), 32768, "", "", "q8_0", "gpu", SingleGPU, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := minimumTestOptions(t)
+			opts.ContextSize, opts.KVQuality, opts.KVPlacement = tc.context, tc.quality, tc.place
+			got, before := planAndFallback(t, tc.caps, tc.model, opts)
+			if got.ContextSize != tc.context || got.ContextAuto {
+				t.Errorf("context %d (automatic %v), want the typed %d", got.ContextSize, got.ContextAuto, tc.context)
+			}
+			if got.KVType != tc.kv || got.KVPlacement != tc.at || got.Type != tc.kind || got.MMapRequired {
+				t.Errorf("plan = %s cache on %s, %s, mmap %v; want %s on %s, %s", got.KVType, got.KVPlacement, got.Type, got.MMapRequired, tc.kv, tc.at, tc.kind)
+			}
+			if !tc.moved {
+				if !reflect.DeepEqual(got, before) {
+					t.Errorf("the plan changed:\n got %+v\nwant %+v", got, before)
+				}
+				return
+			}
+			if want := (&ContextFit{ContextSize: tc.context, KVType: before.KVType, Tier: "memory-resident"}); !reflect.DeepEqual(got.Fallback, want) {
+				t.Errorf("fallback = %+v, want the plan of before %+v", got.Fallback, want)
+			}
+			if before.KVPlacement == "gpu" && before.Type != DenseCPUOffload {
+				t.Errorf("the case needs a plan that used RAM for the cache before: %+v", before)
+			}
+		})
+	}
+}
+
+// For the same model and cards a smaller typed context never moves the cache
+// from the GPUs to RAM, neither from a longer typed one nor from the automatic
+// one, and a context that could be planned before still can be.
+func TestSmallerTypedContextNeverMovesTheCacheToRAM(t *testing.T) {
+	type machine struct {
+		name string
+		caps *detect.Capabilities
+		opts func(*Options)
+	}
+	var machines []machine
+	for _, cards := range [][]int{{8000}, {12000}, {16000}, {24000}, {12000, 24000, 12000}} {
+		for _, ram := range []int{14000, 30000, 120000} {
+			machines = append(machines, machine{fmt.Sprintf("cards %v, RAM %d", cards, ram), minimumTestCaps(ram, cards...), func(*Options) {}})
+		}
+	}
+	for _, widths := range [][]int{{16}, {16, 8}, {16, 8, 8}, {16, 8, 8, 4, 4, 4}} {
+		for _, planner := range []bool{true, false} {
+			machines = append(machines, machine{fmt.Sprintf("AMD cards %v, card planner %v", widths, planner), subsetTestCaps(widths...), func(o *Options) {
+				o.BackendTag, o.BackendHelp = "rocm", ""
+				if planner {
+					o.CardSubset = &CardSubsetOptions{}
+				}
+			}})
+		}
+	}
+	// RAM just above the lookup table: with the table in RAM only the cache in
+	// RAM still fits, with the table on storage the cache stays on the cards.
+	narrow := amdCards(2)
+	narrow.RAM = detect.RAMInfo{TotalMB: 63696, FreeMB: 59600}
+	machines = append(machines, machine{"two cards, RAM of the table", narrow, func(o *Options) { o.BackendTag, o.BackendHelp = "rocm", "" }})
+	tables := func() *ModelProfile { _, m := ngramTableProfiles(); return m }
+	models := map[string]func() *ModelProfile{
+		"dense 9 GB":        func() *ModelProfile { return minimumTestDense(9000, 262144) },
+		"dense 16 GB":       func() *ModelProfile { return minimumTestDense(16000, 262144) },
+		"moe 17 GB":         func() *ModelProfile { return minimumTestMoE(40, 400) },
+		"moe 90 GB":         func() *ModelProfile { return minimumTestMoE(40, 2200) },
+		"moe with a table":  tables,
+		"moe, 6 KiB tokens": func() *ModelProfile { return subsetTestModel(48, 1200) },
+	}
+	contexts := []int{4096, 20000, 32768, 65536, 100000, 131072, 204800, 262144}
+	onGPUs := func(s *Strategy) bool {
+		return s.KVPlacement == "gpu" && !s.MMapRequired && s.Type != DenseCPUOffload && s.Type != CPUOnly
+	}
+	moved := 0
+	for name, model := range models {
+		for _, m := range machines {
+			for _, quality := range []string{"auto", "mid"} {
+				opts := minimumTestOptions(t)
+				opts.KVQuality, opts.SparseLookupCapability = quality, SparseLookupFileBacked
+				m.opts(&opts)
+				at := fmt.Sprintf("%s, %s, cache %s", name, m.name, quality)
+				longest := 0 // the longest context with its cache on the GPUs
+				if s, err := Compute(m.caps, model(), opts); err == nil && onGPUs(s) {
+					longest = s.ContextSize
+				}
+				for i := len(contexts) - 1; i >= 0; i-- {
+					typed := opts
+					typed.ContextSize = contexts[i]
+					s, err := Compute(m.caps, model(), typed)
+					typed.PlanFallback = true
+					before, beforeErr := Compute(m.caps, model(), typed)
+					if err != nil {
+						if beforeErr == nil {
+							t.Errorf("%s: %d tokens could be planned before: %v", at, contexts[i], err)
+						}
+						continue
+					}
+					if beforeErr == nil && onGPUs(s) && !onGPUs(before) {
+						moved++
+					}
+					if beforeErr == nil && s.MMapRequired && !before.MMapRequired {
+						t.Errorf("%s: %d tokens need paging from disk now", at, contexts[i])
+					}
+					if onGPUs(s) {
+						longest = max(longest, contexts[i])
+					} else if contexts[i] <= longest {
+						t.Errorf("%s: %d tokens on %s (%s, mmap %v), but %d stay on the GPUs", at, contexts[i], s.KVPlacement, s.Type, s.MMapRequired, longest)
+					}
+				}
+			}
+		}
+	}
+	if moved < 30 {
+		t.Fatalf("only %d plans keep their cache on the GPUs now; the grid no longer covers the rule", moved)
+	}
+}

@@ -204,19 +204,18 @@ func currentReleaseReadings(gpus []detect.GPU) func() (int, int) {
 // (K2-Horizon-MoVA-36B on one 12 GiB card at a 28 GiB ceiling). Holding the
 // reserve back lets context fit trade context for GPU expert layers; the
 // containment ceiling itself is unchanged, and the gate re-validates the new
-// plan. A plan that passes the first check is returned unchanged. One that was
-// raised to the minimum context per agent first gives way to the plan it stands
-// for.
+// plan. A plan that passes the first check is returned unchanged. One with a
+// Strategy.Fallback first gives way to it.
 func containHostMemory(req *launchRequest, caps *detect.Capabilities, strategy *placement.Strategy,
 	recompute func(*launchRequest) (*placement.Strategy, error),
 	validate func(*launchRequest, *detect.Capabilities, *placement.Strategy) error) (*placement.Strategy, error) {
 	err := validate(req, caps, strategy)
 	if err != nil && req != nil && strategy != nil && strategy.Fallback != nil && recompute != nil && !req.contextFallback {
-		fmt.Fprintf(os.Stderr, "[placement] %v; re-planning without the minimum context per agent (%d tokens)\n", err, strategy.ContextSize)
+		fmt.Fprintf(os.Stderr, "[placement] %v; re-planning without %s\n", err, replacedPlanRule(strategy))
 		req.contextFallback = true
 		next, replanErr := recompute(req)
 		if replanErr != nil {
-			return strategy, fmt.Errorf("%w; re-plan without the minimum context failed: %v", err, replanErr)
+			return strategy, fmt.Errorf("%w; re-plan without it failed: %v", err, replanErr)
 		}
 		strategy, err = next, validate(req, caps, next)
 	}

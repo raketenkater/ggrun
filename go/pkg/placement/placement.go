@@ -116,8 +116,8 @@ type Strategy struct {
 	SplitMode          string    `json:"split_mode,omitempty"` // graph, layer, row
 	MainGPU            int       `json:"main_gpu,omitempty"`
 	// Fallback names the plan the search had settled for before this one took
-	// its place (raiseToAgentMinimum). The launcher starts that plan when this
-	// one is refused. Nil when nothing was replaced.
+	// its place (raiseToAgentMinimum, computeTypedContextStrategy). The launcher
+	// starts that plan when this one is refused. Nil when nothing was replaced.
 	Fallback *ContextFit `json:"fallback,omitempty"`
 	// Devices names the selected GPUs a card-subset plan uses, as indexes into
 	// the selection in the backend's device order. TensorSplit keeps one entry
@@ -731,8 +731,9 @@ type Options struct {
 	// placement-backed fit resolver as every other launch path.
 	AutoContextMax int
 	// PlanFallback asks for the plan a Strategy.Fallback names: an automatic
-	// context without the raise to the minimum per agent. The launcher sets it
-	// after the raised plan was refused.
+	// context without the raise to the minimum per agent, a typed one with the
+	// cache where resolveAutoKVPlacement puts it. The launcher sets it after the
+	// plan that took its place was refused.
 	PlanFallback bool
 	// raisedContext marks a candidate of that raise. What such a plan puts in
 	// host RAM must fit there beside the launcher's reserve.
@@ -1250,7 +1251,7 @@ func Compute(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Str
 		return computeCardSubset(caps, model, opts)
 	}
 	if opts.ContextSize > 0 {
-		return computeResolvedStrategy(caps, model, opts)
+		return computeTypedContextStrategy(caps, model, opts)
 	}
 	if caps == nil {
 		return nil, fmt.Errorf("automatic context fit requires hardware capabilities")
@@ -1374,30 +1375,76 @@ func fitAutomaticContext(
 	if err != nil || result == nil || result.strategy == nil {
 		return nil, err
 	}
-
-	// Re-enter the exact winning point with normal placement-cache
-	// policy. A cache hit is accepted only if it remains in the same
-	// residency tier; otherwise the fresh boundary candidate wins.
-	finalOpts := automaticContextCandidateOptions(
-		opts, result.strategy.ContextSize, quality, kvPlacement, shape.value,
-	)
-	finalOpts.SkipPlacementCache = opts.SkipPlacementCache
-	finalOpts.DenseCPUOffloadPrompt = nil
-	// The search pins the batch pair to keep admission monotonic;
-	// the chosen point takes the same batch rule as a typed
-	// context. If that plan does not fit, the pinned one stays.
-	if opts.RuntimePolicy == nil {
-		finalOpts.BatchSize, finalOpts.UBatchSize = opts.BatchSize, opts.UBatchSize
-	}
-	final, finalErr := computeResolvedStrategy(caps, model, finalOpts)
-	if finalErr != nil || final == nil || !tier.accepts(final) {
-		final = result.strategy
-	}
+	final := planChosenContext(caps, model, opts, result.strategy, quality, kvPlacement, shape.value, tier)
 	final.ContextAuto = true
 	final.ContextFitTier = tier.name
 	final.ContextFitRejected = result.rejectedContext
 	final.ContextFitEvidence = result.rejectionEvidence
 	return final, nil
+}
+
+// planChosenContext re-enters the exact point of an accepted candidate with
+// normal placement-cache policy. A cache hit is accepted only if it remains in
+// the same residency tier; otherwise the fresh candidate wins.
+func planChosenContext(
+	caps *detect.Capabilities,
+	model *ModelProfile,
+	opts Options,
+	candidate *Strategy,
+	quality string,
+	kvPlacement string,
+	parallel int,
+	tier autoContextTier,
+) *Strategy {
+	finalOpts := automaticContextCandidateOptions(opts, candidate.ContextSize, quality, kvPlacement, parallel)
+	finalOpts.SkipPlacementCache = opts.SkipPlacementCache
+	// Candidates pin the batch pair to keep admission monotonic; the chosen
+	// point takes the launch's own batch rule. If that plan does not fit, the
+	// pinned one stays.
+	if opts.RuntimePolicy == nil {
+		finalOpts.BatchSize, finalOpts.UBatchSize = opts.BatchSize, opts.UBatchSize
+	}
+	final, err := computeResolvedStrategy(caps, model, finalOpts)
+	if err != nil || final == nil || !tier.accepts(final) {
+		return candidate
+	}
+	return final
+}
+
+// computeTypedContextStrategy plans a typed context in the order of an
+// automatic one: the cache stays on the GPUs if any allowed cache type holds
+// the context there, with experts in RAM as needed. Only then may
+// resolveAutoKVPlacement put it in RAM, or a dense model leave layers there. A
+// typed cache place or type is kept.
+func computeTypedContextStrategy(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Strategy, error) {
+	found, foundErr := computeResolvedStrategy(caps, model, opts)
+	if _, placed := explicitKVPlacement(opts); placed || opts.PlanFallback || opts.CPUMode ||
+		model == nil || caps == nil || len(caps.GPUs) == 0 {
+		return found, foundErr
+	}
+	tiers := autoContextTiers(caps, opts)
+	if foundErr == nil && (found.VerifiedConfigReused || tiers[0].accepts(found)) {
+		return found, nil
+	}
+	qualities, err := autoContextQualityCandidates(model, opts)
+	if err != nil {
+		return found, foundErr
+	}
+	for _, quality := range qualities {
+		plan, err := computeResolvedStrategy(caps, model, automaticContextCandidateOptions(opts, opts.ContextSize, quality, "gpu", opts.Parallel))
+		if err != nil || !tiers[0].accepts(plan) {
+			continue
+		}
+		plan = planChosenContext(caps, model, opts, plan, quality, "gpu", opts.Parallel, tiers[0])
+		if foundErr == nil {
+			plan.Fallback = &ContextFit{ContextSize: found.ContextSize, KVType: found.KVType, Tier: "memory-resident"}
+			if found.MMapRequired {
+				plan.Fallback.Tier = "mmap-last-resort"
+			}
+		}
+		return plan, nil
+	}
+	return found, foundErr
 }
 
 // raiseToAgentMinimum gives a one-slot automatic plan the minimum context per

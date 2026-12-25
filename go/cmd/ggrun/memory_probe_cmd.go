@@ -111,19 +111,20 @@ func cmdMemoryProbe(args []string) {
 	// configuration the launch path plans successfully.
 	recovery := newLaunchMemoryRecovery()
 	progress := newProbeSearchProgress(strategy)
-	// A plan raised to the minimum context per agent gives way like a launch's
-	// (startWithContextFallback): the search starts over without the minimum.
+	// A plan with a Strategy.Fallback gives way like a launch's
+	// (startWithContextFallback): the search starts over with that one.
 	req.contextFallback = req.contextFallback || strategy.Fallback == nil
 	giveWay := func() bool {
 		if req.contextFallback {
 			return false
 		}
 		req.contextFallback = true
+		rule := replacedPlanRule(strategy)
 		next, err := placement.Compute(caps, model, placementOptionsFromRequest(req, model, be, cfg.CacheDir))
 		if err != nil {
 			return false
 		}
-		fmt.Fprintln(os.Stderr, "[memory-probe] the plan with the minimum context per agent does not fit; planning without it")
+		fmt.Fprintf(os.Stderr, "[memory-probe] the plan with %s does not fit; planning without it\n", rule)
 		claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
 		strategy, oomPenalty = next, map[int]int{}
 		recovery, progress = newLaunchMemoryRecovery(), newProbeSearchProgress(next)

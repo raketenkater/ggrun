@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,34 +23,75 @@ import (
 
 var oneLaunchNVIDIA12 = oneLaunchHost{inventory: "gpu12", devices: []string{"CUDA0"}}
 
-// A plan raised to the minimum context per agent that the memory check refuses
-// gives way to the plan of before: dry run and launch then show and start
-// exactly the argv they have without the minimum.
-func TestRefusedMinimumStartsThePlanOfBefore(t *testing.T) {
+// A plan with the minimum context per agent, or with the cache of a typed one
+// on the GPUs, that the memory check refuses gives way to the plan of before:
+// dry run and launch then show and start exactly the argv they have without
+// that rule.
+func TestRefusedPlanStartsThePlanOfBefore(t *testing.T) {
 	launchOrderTestEnv(t)
 	oneLaunchFakeSMI(t)
-	for _, launch := range []bool{false, true} {
-		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: fmt.Sprintf("launch=%v", launch)}}, func(t *testing.T) {
-			model := goldenPlanModels["moe"]
-			args := []string{model().Path, "--port", strconv.Itoa(oneLaunchFreePort(t))}
-			t.Setenv(contextFallbackEnv, "1")
-			before, _ := oneLaunchArgv(t, oneLaunchNVIDIA12, model(), 600, launch, args)
-			t.Setenv(contextFallbackEnv, "")
-			raised, _ := oneLaunchArgv(t, oneLaunchNVIDIA12, model(), 600, launch, args)
-			if got := argValue(raised, "--ctx-size"); got != strconv.Itoa(placement.AgentContextMinimum) {
-				t.Fatalf("--ctx-size %s, want the minimum per agent: %q", got, raised)
+	for _, tc := range []struct {
+		name, full string
+		typed      []string
+		cache      string // of the plan that is refused
+		says       []string
+	}{
+		{"minimum", "ctx >= 204800", nil, "--no-kv-offload", []string{"the plan with the minimum context per agent (204800 tokens) does not start", "below the minimum of 204800 per agent"}},
+		{"typed", "kv", []string{"--ctx-size", "32768"}, "--kv-offload", []string{"the plan with the whole cache on the GPUs does not start"}},
+	} {
+		for _, launch := range []bool{false, true} {
+			launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: fmt.Sprintf("%s/launch=%v", tc.name, launch)}}, func(t *testing.T) {
+				model := goldenPlanModels["moe"]
+				args := append([]string{model().Path, "--port", strconv.Itoa(oneLaunchFreePort(t))}, tc.typed...)
+				t.Setenv(contextFallbackEnv, "1")
+				before, _ := oneLaunchArgv(t, oneLaunchNVIDIA12, model(), 600, launch, args)
+				t.Setenv(contextFallbackEnv, "")
+				ruled, _ := oneLaunchArgv(t, oneLaunchNVIDIA12, model(), 600, launch, args)
+				if !slices.Contains(ruled, tc.cache) || slices.Contains(before, tc.cache) || tc.typed == nil && argValue(ruled, "--ctx-size") != strconv.Itoa(placement.AgentContextMinimum) {
+					t.Fatalf("the case needs another plan than before:\n%q\n%q", ruled, before)
+				}
+				full := oneLaunchNVIDIA12
+				full.full = tc.full
+				var refused []string
+				log := captureStderr(t, func() { refused, _ = oneLaunchArgv(t, full, model(), 600, launch, args) })
+				if !slices.Equal(refused, before) {
+					t.Errorf("argv after the refusal:\n%q\nwithout the rule:\n%q", refused, before)
+				}
+				for i, says := range tc.says {
+					// The stand-in backend of a launch exits, so only a dry run
+					// gets to say what the context is now.
+					if told := strings.Count(log, says); told != 1 && (i == 0 || !launch) {
+						t.Errorf("%q is said %d times:\n%s", says, told, log)
+					}
+				}
+			})
+		}
+	}
+}
+
+// The warning about a typed context comes only when the GPUs do not hold it.
+func TestTypedContextWarnsOnlyWhenTheCacheLeavesTheGPUs(t *testing.T) {
+	launchOrderTestEnv(t)
+	oneLaunchFakeSMI(t)
+	t.Cleanup(func() { ctxOffloadWarning = sync.Once{} })
+	for ctx, warns := range map[string]bool{"98304": false, "204800": true} {
+		t.Run(ctx, func(t *testing.T) {
+			ctxOffloadWarning = sync.Once{}
+			model := goldenPlanModels["moe"]()
+			req, in, _ := oneLaunchInputs(t, oneLaunchNVIDIA12, model, 600, []string{model.Path, "--ctx-size", ctx})
+			caps, err := in.Detect()
+			if err != nil {
+				t.Fatal(err)
 			}
-			full := oneLaunchNVIDIA12
-			full.fullFrom = placement.AgentContextMinimum
-			var refused []string
-			log := captureStderr(t, func() { refused, _ = oneLaunchArgv(t, full, model(), 600, launch, args) })
-			if !slices.Equal(refused, before) {
-				t.Errorf("argv after the refusal:\n%q\nwithout the minimum:\n%q", refused, before)
+			var plan *placement.Strategy
+			log := captureStderr(t, func() {
+				plan, err = placement.Compute(caps, model, placementOptionsFromRequestCaps(req, model, goldenPlanBackend(t, ""), t.TempDir(), caps))
+			})
+			if err != nil || (plan.KVPlacement == "cpu") != warns {
+				t.Fatalf("the case needs the cache in RAM = %v: %+v %v", warns, plan, err)
 			}
-			// The stand-in backend of a launch exits, so only a dry run gets to
-			// say what the context is now.
-			if told := strings.Count(log, "below the minimum of 204800 per agent"); !strings.Contains(log, "does not start") || told != 1 && !launch {
-				t.Errorf("the change of plan is not explained once (%d):\n%s", told, log)
+			if said := strings.Contains(log, "exceeds what fits in VRAM (69632)") && strings.Contains(log, "--ctx 69632 keeps it resident"); said != warns {
+				t.Errorf("warned = %v:\n%s", said, log)
 			}
 		})
 	}
@@ -121,6 +163,29 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 	})
 }
 
+// A typed context below the minimum keeps the re-plans of its own size: more
+// experts go to RAM, the context and the place of its cache stay.
+func TestRecoveryKeepsATypedContextOnTheGPUs(t *testing.T) {
+	launchOrderTestEnv(t)
+	model := goldenPlanModels["moe"]()
+	req, in, _ := oneLaunchInputs(t, oneLaunchHost{inventory: "gpu24", devices: []string{"CUDA0"}}, model, 600, []string{model.Path, "--ctx-size", "32768"})
+	caps, err := in.Detect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	be, cfg := goldenPlanBackend(t, ""), &config.Config{CacheDir: t.TempDir()}
+	typed, err := placement.Compute(caps, model, placementOptionsFromRequest(req, model, be, cfg.CacheDir))
+	if err != nil || typed.Fallback == nil || typed.KVPlacement != "gpu" {
+		t.Fatalf("the fixture needs a typed context whose cache was in RAM before: %+v %v", typed, err)
+	}
+	args, before := buildLaunchServerArgs(req, cfg, be, caps, model, typed), typed.NCPUMoE
+	outcome := preflightOutcome{Device: 0, DeficitMB: 6000, DoesNotFit: true, Evidence: memoryPlanEvidence{Level: memoryEvidenceOraclePlanned}}
+	next, _, method, err := recoverPreflightOOM(req, cfg, model, be, caps, caps, nil, typed, args, map[int]int{}, outcome, nil)
+	if err != nil || method != "replanned" || next.ContextSize != 32768 || next.KVPlacement != "gpu" || next.NCPUMoE <= before {
+		t.Errorf("%s from %d expert layers in RAM: %+v %v", method, before, next, err)
+	}
+}
+
 // Whatever a failed start says about the plan, it is tried without the minimum.
 // A canceled start and a file the backend cannot read say nothing about it.
 func TestOnlyPlanFailuresGiveUpTheMinimum(t *testing.T) {
@@ -141,15 +206,25 @@ func TestOnlyPlanFailuresGiveUpTheMinimum(t *testing.T) {
 	}
 }
 
-// Memory another program took while the raised plan was tried does not end the
-// launch. A launch without the raise would not have waited for it.
-func TestRaisedPlanGivesWayOnABusyHost(t *testing.T) {
-	never := &detect.Capabilities{RAM: detect.RAMInfo{FreeMB: 1 << 40}}
-	if stopFailedLaunchBeforeAdvisor(nil, never, time.Millisecond) == nil {
-		t.Skip("this host's free RAM cannot be read")
+// Memory that other programs take during a failed start does not end the
+// launch, and RAM is not even waited for.
+func TestReplacedPlanGivesWayOnABusyHost(t *testing.T) {
+	oneLaunchFakeSMI(t)
+	started := time.Now()
+	if err := releaseReplacedPlan(nil, &detect.Capabilities{RAM: detect.RAMInfo{FreeMB: 1 << 40}}, time.Minute); err != nil || time.Since(started) > 30*time.Second {
+		t.Errorf("less RAM than before: %v after %s", err, time.Since(started))
 	}
-	if err := releaseRaisedPlan(nil, never, time.Millisecond); err != nil {
-		t.Errorf("the launch ends: %v", err)
+	fuller := &detect.Capabilities{GPUs: []detect.GPU{{VRAMUsedMB: -1 << 30}}}
+	if stopFailedLaunchBeforeAdvisor(nil, fuller, time.Millisecond) == nil {
+		t.Fatal("the case needs a card that never gets back to the reading")
+	}
+	log := captureStderr(t, func() {
+		if err := releaseReplacedPlan(nil, fuller, time.Millisecond); err != nil {
+			t.Errorf("a fuller card ends the launch: %v", err)
+		}
+	})
+	if !strings.Contains(log, "less GPU memory is free") {
+		t.Errorf("the user is not told: %q", log)
 	}
 }
 
@@ -298,20 +373,26 @@ func TestRecoveryKeepsTheMinimumOfARaisedPlan(t *testing.T) {
 func TestFailedVerificationGivesUpTheMinimum(t *testing.T) {
 	saved := verificationOOMRelaunch
 	defer func() { verificationOOMRelaunch = saved }()
-	raised := &placement.Strategy{ContextSize: 204800, Fallback: &placement.ContextFit{ContextSize: 65536}}
+	raised := &placement.Strategy{ContextSize: 204800, ContextAuto: true, Fallback: &placement.ContextFit{ContextSize: 65536}}
+	typed := func(moe bool) *placement.Strategy {
+		return &placement.Strategy{ContextSize: 65536, IsMoE: moe, Fallback: &placement.ContextFit{ContextSize: 65536, KVType: "q8_0"}}
+	}
 	for _, c := range []struct {
 		name             string
 		strategy         *placement.Strategy
 		learned, retried bool
 		fallback         bool // this launch already plans without the minimum
 		want             string
+		by               string // what the user is told where no relaunch is possible
 	}{
-		{"learned something", raised, true, false, false, verifyOOMReplanEnv},
-		{"learned something twice", raised, true, true, false, contextFallbackEnv},
-		{"learned nothing", raised, false, false, false, contextFallbackEnv},
-		{"already without the minimum", raised, false, false, true, ""},
-		{"not raised", &placement.Strategy{ContextSize: 65536}, false, false, false, ""},
-		{"not raised, learned something", &placement.Strategy{ContextSize: 65536}, true, false, false, verifyOOMReplanEnv},
+		{"learned something", raised, true, false, false, verifyOOMReplanEnv, ""},
+		{"learned something twice", raised, true, true, false, contextFallbackEnv, "--ctx-size 65536"},
+		{"learned nothing", raised, false, false, false, contextFallbackEnv, "--ctx-size 65536"},
+		{"already without the minimum", raised, false, false, true, "", ""},
+		{"not raised", &placement.Strategy{ContextSize: 65536}, false, false, false, "", ""},
+		{"not raised, learned something", &placement.Strategy{ContextSize: 65536}, true, false, false, verifyOOMReplanEnv, ""},
+		{"typed, experts", typed(true), false, false, false, contextFallbackEnv, "--kv-placement cpu"},
+		{"typed, dense", typed(false), false, false, false, contextFallbackEnv, "--kv-quality q8_0"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv(verifyOOMReplanEnv, "")
@@ -335,8 +416,8 @@ func TestFailedVerificationGivesUpTheMinimum(t *testing.T) {
 			if marker != c.want || cleaned != (c.want != "") {
 				t.Errorf("relaunched with %q (cleanup %v), want %q", marker, cleaned, c.want)
 			}
-			if hint := strings.Contains(log, "--ctx-size 65536"); hint != (c.want == contextFallbackEnv) {
-				t.Errorf("without a way to relaunch the user is told: %q", log)
+			if by := "Launch again with " + c.by + "."; strings.Contains(log, by) != (c.by != "") {
+				t.Errorf("without a way to relaunch the user is told %q, want %q", log, by)
 			}
 		})
 	}

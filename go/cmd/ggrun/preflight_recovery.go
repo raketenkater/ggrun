@@ -672,7 +672,7 @@ func recoverPreflightOOMOnce(
 	// A plan raised to the minimum context per agent keeps it. When nothing else
 	// helps it gives way as a whole (startWithContextFallback): less context than
 	// that is for the plan search, which prefers the cache on the GPUs.
-	if candidate != nil && strategy.Fallback != nil && candidate.ContextSize < placement.MinimumContext(model) {
+	if candidate != nil && strategy.Fallback != nil && strategy.ContextAuto && candidate.ContextSize < placement.MinimumContext(model) {
 		candidate = nil
 	}
 
@@ -1344,9 +1344,9 @@ func automaticContextRecoveryTargetWithKV(req *launchRequest, current *placement
 	return target, true
 }
 
-// holdRaisedCache keeps the cache type and place of a plan raised to the
-// minimum context per agent. The raise chose both to hold that context; a
-// re-plan at a fixed context would start from the defaults again.
+// holdRaisedCache keeps the cache type and place of a plan with a Fallback.
+// Both were chosen to hold its context; a re-plan at a fixed context would
+// start from the defaults again.
 func holdRaisedCache(opts placement.Options, raised *placement.Strategy) placement.Options {
 	if raised.Fallback != nil {
 		opts.KVQuality, opts.KVPlacement = raised.KVType, raised.KVPlacement

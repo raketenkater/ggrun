@@ -83,6 +83,10 @@ fits. One line of the launch and of `ggrun dry-run` says when the context is bel
 minimum or needs RAM, and what changes that. If a plan with the minimum does not start,
 ggrun starts the plan it would have used without it.
 
+A typed `--ctx-size` is used as it is. Its cache follows the same order: on the GPUs if
+any allowed cache type fits there, with experts in RAM as needed, otherwise in RAM. A
+typed `--kv-placement` or `--kv-quality` is always kept.
+
 ## AMD cards (experimental)
 
 With `GGRUN_EXPERIMENTAL_AMD=1` on Linux, `--gpus amd:<n>` or `--gpus pci:<address>`

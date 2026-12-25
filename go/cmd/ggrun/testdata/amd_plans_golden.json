@@ -621,7 +621,7 @@
       "model_path": "synthetic/moe-lookup.gguf",
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
-      "launch_scope": "c976717cad79614c5badffa4",
+      "launch_scope": "72259aa751d6477dec56ed4e",
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
@@ -637,6 +637,8 @@
         "8081",
         "--ctx-size",
         "204800",
+        "--flash-attn",
+        "on",
         "-b",
         "2048",
         "-ub",
@@ -650,7 +652,7 @@
         "16",
         "--threads-batch",
         "16",
-        "--no-kv-offload",
+        "--kv-offload",
         "--no-context-shift",
         "--parallel",
         "1",
@@ -663,12 +665,12 @@
         "--split-mode",
         "layer",
         "-ot",
-        "blk\\.(0|1|2|3|4|5|6|7|8)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm4,blk\\.(9|10|11|12|13|14|15|16|17)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm0,blk\\.(18|19|20|21|22|23|24|25|26)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm1,blk\\.(27|28|29|30|31|32|33|34|35)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm2,blk\\.(36|37|38|39)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm3,exps=CPU",
+        "blk\\.(0|1|2|3|4|5|6|7)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm4,blk\\.(8|9|10|11|12|13|14|15)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm0,blk\\.(16|17|18|19|20|21|22|23)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm1,blk\\.(24|25|26|27|28|29|30|31|32)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm2,blk\\.(33|34|35|36|37|38|39)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm3,exps=CPU",
         "--no-mmap",
         "--lazy-mode",
         "off",
         "-cram",
-        "11264",
+        "10752",
         "--ctx-checkpoints",
         "16",
         "--checkpoint-min-step",
@@ -686,10 +688,11 @@
             "gpu": 0,
             "role": "layers",
             "free_mb": 32752,
-            "model_mb": 29507,
+            "model_mb": 26358,
+            "context_mb": 373,
             "graph_mb": 1024,
-            "required_mb": 30531,
-            "slack_mb": 2221,
+            "required_mb": 27755,
+            "slack_mb": 4997,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 7880
@@ -698,10 +701,11 @@
             "gpu": 1,
             "role": "layers",
             "free_mb": 32752,
-            "model_mb": 29507,
+            "model_mb": 26358,
+            "context_mb": 373,
             "graph_mb": 1024,
-            "required_mb": 30531,
-            "slack_mb": 2221,
+            "required_mb": 27755,
+            "slack_mb": 4997,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 7880
@@ -722,10 +726,10 @@
             "gpu": 3,
             "role": "experts",
             "free_mb": 32752,
-            "model_mb": 12596,
+            "model_mb": 22043,
             "graph_mb": 1024,
-            "required_mb": 13620,
-            "slack_mb": 19132,
+            "required_mb": 23067,
+            "slack_mb": 9685,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 3940
@@ -734,10 +738,11 @@
             "gpu": 4,
             "role": "main/layers",
             "free_mb": 32752,
-            "model_mb": 30673,
+            "model_mb": 27524,
+            "context_mb": 746,
             "graph_mb": 1024,
-            "required_mb": 31697,
-            "slack_mb": 1055,
+            "required_mb": 29294,
+            "slack_mb": 3458,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 15760
@@ -756,9 +761,9 @@
         ],
         "host": {
           "free_mb": 235520,
-          "runtime_mb": 109445,
-          "required_mb": 109445,
-          "slack_mb": 126075,
+          "runtime_mb": 111574,
+          "required_mb": 111574,
+          "slack_mb": 123946,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
@@ -776,7 +781,7 @@
       "optimization_boundary": {
         "candidate_count": 39,
         "feasible_count": 0,
-        "unmeasured_count": 37,
+        "unmeasured_count": 39,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
@@ -795,14 +800,14 @@
           "moe_offload:owner-5:gpu-5"
         ],
         "device_slack_mb": {
-          "0": 2221,
-          "1": 2221,
+          "0": 4997,
+          "1": 4997,
           "2": 3387,
-          "3": 19132,
-          "4": 1055,
+          "3": 9685,
+          "4": 3458,
           "5": 31728
         },
-        "host_slack_mb": 126075,
+        "host_slack_mb": 123946,
         "evidence": "incomplete-compute-evidence"
       }
     },
@@ -1741,7 +1746,7 @@
       "model_path": "synthetic/moe-ngram.gguf",
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
-      "launch_scope": "dabf78ab8d5140dcdd54222d",
+      "launch_scope": "16ba91db7e2bcb2b92d1ac84",
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
@@ -1757,6 +1762,8 @@
         "8081",
         "--ctx-size",
         "204800",
+        "--flash-attn",
+        "on",
         "-b",
         "2048",
         "-ub",
@@ -1770,7 +1777,7 @@
         "16",
         "--threads-batch",
         "16",
-        "--no-kv-offload",
+        "--kv-offload",
         "--no-context-shift",
         "--parallel",
         "1",
@@ -1781,12 +1788,12 @@
         "-mg",
         "0",
         "-ot",
-        "blk\\.(0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm0,exps=CPU",
+        "blk\\.(0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm0,exps=CPU",
         "--n-cpu-moe",
-        "25",
+        "28",
         "--no-mmap",
         "-cram",
-        "13312",
+        "12800",
         "--ctx-checkpoints",
         "16",
         "--checkpoint-min-step",
@@ -1806,10 +1813,11 @@
             "gpu": 0,
             "role": "main/layers",
             "free_mb": 32752,
-            "model_mb": 31343,
+            "model_mb": 27743,
+            "context_mb": 2550,
             "graph_mb": 1024,
-            "required_mb": 32367,
-            "slack_mb": 385,
+            "required_mb": 31317,
+            "slack_mb": 1435,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 7880
@@ -1817,10 +1825,10 @@
         ],
         "host": {
           "free_mb": 235520,
-          "runtime_mb": 87683,
-          "required_mb": 87683,
-          "slack_mb": 147837,
-          "reclaimable_mb": 30882,
+          "runtime_mb": 91885,
+          "required_mb": 91885,
+          "slack_mb": 143635,
+          "reclaimable_mb": 34271,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
@@ -1832,9 +1840,9 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 30,
+        "candidate_count": 31,
         "feasible_count": 0,
-        "unmeasured_count": 30,
+        "unmeasured_count": 31,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
@@ -1845,9 +1853,9 @@
           "moe_offload:link"
         ],
         "device_slack_mb": {
-          "0": 385
+          "0": 1435
         },
-        "host_slack_mb": 147837,
+        "host_slack_mb": 143635,
         "evidence": "incomplete-compute-evidence"
       }
     },
@@ -2019,7 +2027,7 @@
       "model_path": "synthetic/moe-ngram.gguf",
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
-      "launch_scope": "9e2562ce184b9aeca2953145",
+      "launch_scope": "400b26fc93f44e396a7431c4",
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
@@ -2035,6 +2043,8 @@
         "8081",
         "--ctx-size",
         "204800",
+        "--flash-attn",
+        "on",
         "-b",
         "2048",
         "-ub",
@@ -2048,7 +2058,7 @@
         "16",
         "--threads-batch",
         "16",
-        "--no-kv-offload",
+        "--kv-offload",
         "--no-context-shift",
         "--parallel",
         "1",
@@ -2061,10 +2071,12 @@
         "--split-mode",
         "layer",
         "-ot",
-        "blk\\.(0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm0,blk\\.(25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm1,exps=CPU",
+        "blk\\.(0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm0,blk\\.(22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm1,exps=CPU",
+        "--n-cpu-moe",
+        "6",
         "--no-mmap",
         "-cram",
-        "16384",
+        "15360",
         "--ctx-checkpoints",
         "16",
         "--checkpoint-min-step",
@@ -2077,17 +2089,18 @@
         "4"
       ],
       "residency": "tight-resident",
-      "optimization_bottleneck": "memory admission",
+      "optimization_bottleneck": "GPU 0 backbone service",
       "resource_ledger": {
         "devices": [
           {
             "gpu": 0,
             "role": "main/layers",
             "free_mb": 32752,
-            "model_mb": 31872,
+            "model_mb": 28272,
+            "context_mb": 1275,
             "graph_mb": 1024,
-            "required_mb": 32896,
-            "slack_mb": -144,
+            "required_mb": 30571,
+            "slack_mb": 2181,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 7880
@@ -2096,10 +2109,11 @@
             "gpu": 1,
             "role": "layers",
             "free_mb": 32752,
-            "model_mb": 29472,
+            "model_mb": 25872,
+            "context_mb": 1275,
             "graph_mb": 1024,
-            "required_mb": 30496,
-            "slack_mb": 2256,
+            "required_mb": 28171,
+            "slack_mb": 4581,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 7880
@@ -2107,23 +2121,25 @@
         ],
         "host": {
           "free_mb": 235520,
-          "runtime_mb": 56801,
-          "required_mb": 56801,
-          "slack_mb": 178719,
+          "runtime_mb": 64529,
+          "required_mb": 64529,
+          "slack_mb": 170991,
+          "reclaimable_mb": 6915,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
         "evidence": "incomplete-compute-evidence",
         "fits": false,
+        "needs_admission": true,
         "missing_compute_gpus": [
           0,
           1
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 35,
+        "candidate_count": 36,
         "feasible_count": 0,
-        "unmeasured_count": 1,
+        "unmeasured_count": 34,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
@@ -2138,10 +2154,10 @@
           "moe_offload:owner-1:gpu-1"
         ],
         "device_slack_mb": {
-          "0": -144,
-          "1": 2256
+          "0": 2181,
+          "1": 4581
         },
-        "host_slack_mb": 178719,
+        "host_slack_mb": 170991,
         "evidence": "incomplete-compute-evidence"
       }
     },
@@ -2325,7 +2341,7 @@
       "model_path": "synthetic/moe-ngram.gguf",
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
-      "launch_scope": "9e2562ce184b9aeca2953145",
+      "launch_scope": "400b26fc93f44e396a7431c4",
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
@@ -2341,6 +2357,8 @@
         "8081",
         "--ctx-size",
         "204800",
+        "--flash-attn",
+        "on",
         "-b",
         "2048",
         "-ub",
@@ -2354,7 +2372,7 @@
         "16",
         "--threads-batch",
         "16",
-        "--no-kv-offload",
+        "--kv-offload",
         "--no-context-shift",
         "--parallel",
         "1",
@@ -2367,7 +2385,7 @@
         "--split-mode",
         "layer",
         "-ot",
-        "blk\\.(0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm0,blk\\.(26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm1,exps=CPU",
+        "blk\\.(0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm0,blk\\.(22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm1,blk\\.(43|44|45|46|47)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm2,exps=CPU",
         "--no-mmap",
         "-cram",
         "16384",
@@ -2383,17 +2401,18 @@
         "4"
       ],
       "residency": "tight-resident",
-      "optimization_bottleneck": "memory admission",
+      "optimization_bottleneck": "GPU 0 backbone service",
       "resource_ledger": {
         "devices": [
           {
             "gpu": 0,
             "role": "main/layers",
             "free_mb": 32752,
-            "model_mb": 32698,
+            "model_mb": 27898,
+            "context_mb": 1020,
             "graph_mb": 1024,
-            "required_mb": 33722,
-            "slack_mb": -970,
+            "required_mb": 29942,
+            "slack_mb": 2810,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 7880
@@ -2402,10 +2421,11 @@
             "gpu": 1,
             "role": "layers",
             "free_mb": 32752,
-            "model_mb": 27898,
+            "model_mb": 26698,
+            "context_mb": 1020,
             "graph_mb": 1024,
-            "required_mb": 28922,
-            "slack_mb": 3830,
+            "required_mb": 28742,
+            "slack_mb": 4010,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 7880
@@ -2414,10 +2434,11 @@
             "gpu": 2,
             "role": "layers",
             "free_mb": 32752,
-            "model_mb": 749,
+            "model_mb": 6749,
+            "context_mb": 510,
             "graph_mb": 1024,
-            "required_mb": 1773,
-            "slack_mb": 30979,
+            "required_mb": 8283,
+            "slack_mb": 24469,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 3940
@@ -2425,14 +2446,15 @@
         ],
         "host": {
           "free_mb": 235520,
-          "runtime_mb": 56801,
-          "required_mb": 56801,
-          "slack_mb": 178719,
+          "runtime_mb": 57614,
+          "required_mb": 57614,
+          "slack_mb": 177906,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
         "evidence": "incomplete-compute-evidence",
         "fits": false,
+        "needs_admission": true,
         "missing_compute_gpus": [
           0,
           1,
@@ -2442,7 +2464,7 @@
       "optimization_boundary": {
         "candidate_count": 36,
         "feasible_count": 0,
-        "unmeasured_count": 1,
+        "unmeasured_count": 35,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
@@ -2458,11 +2480,11 @@
           "moe_offload:owner-2:gpu-2"
         ],
         "device_slack_mb": {
-          "0": -970,
-          "1": 3830,
-          "2": 30979
+          "0": 2810,
+          "1": 4010,
+          "2": 24469
         },
-        "host_slack_mb": 178719,
+        "host_slack_mb": 177906,
         "evidence": "incomplete-compute-evidence"
       }
     },

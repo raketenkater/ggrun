@@ -1124,6 +1124,9 @@ func calibrationBaseOptions(opts Options, base *Strategy) Options {
 	alt.SkipPlacementCache = true
 	alt.CacheFile = ""
 	alt.VerifiedConfigScopeKey = ""
+	// Every candidate names its context. Only a launch that typed one follows
+	// the order of computeTypedContextStrategy.
+	alt.PlanFallback = opts.PlanFallback || opts.ContextSize <= 0
 	if base == nil {
 		return alt
 	}

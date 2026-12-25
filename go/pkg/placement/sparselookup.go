@@ -301,8 +301,9 @@ func computeSparseLookup(caps *detect.Capabilities, model *ModelProfile, opts Op
 
 // sparseLookupPlanBetter ranks candidate a against the current best b:
 // resident execution weights first, then a card-subset plan before one of the
-// general planner, as without tables, then useful context, then what the raise
-// to the minimum per agent cost. Ties keep b, the earlier (preferred) candidate.
+// general planner, as without tables, then useful context, then what it cost to
+// hold that context (raiseToAgentMinimum, computeTypedContextStrategy). Ties
+// keep b, the earlier (preferred) candidate.
 func sparseLookupPlanBetter(a, b *Strategy) bool {
 	if a.MMapRequired != b.MMapRequired {
 		return !a.MMapRequired
@@ -313,16 +314,20 @@ func sparseLookupPlanBetter(a, b *Strategy) bool {
 	if a.ContextSize != b.ContextSize {
 		return a.ContextSize > b.ContextSize
 	}
-	raiseCost := func(s *Strategy) int {
+	contextCost := func(s *Strategy) int {
+		onGPUs := s.ContextFitTier == "gpu-resident"
+		if !s.ContextAuto {
+			onGPUs = s.KVPlacement != "cpu"
+		}
 		switch {
-		case s.Fallback == nil:
+		case s.Fallback == nil && (s.ContextAuto || onGPUs):
 			return 0
-		case s.ContextFitTier == "gpu-resident":
+		case onGPUs:
 			return 1
 		}
 		return 2
 	}
-	return raiseCost(a) < raiseCost(b)
+	return contextCost(a) < contextCost(b)
 }
 
 // sparseLookupResidentCaps charges a resident lazy tier to host RAM before

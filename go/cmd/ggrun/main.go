@@ -870,8 +870,8 @@ type launchRequest struct {
 	// cardSubset is the card-subset planner's state for this
 	// launch (card_subset.go); nil when it is off.
 	cardSubset *cardSubsetState
-	// contextFallback plans without the raise to the minimum context per agent
-	// (context_minimum.go); contextNote is the last line given about it.
+	// contextFallback plans what Strategy.Fallback names, without the rules for
+	// the context (context_minimum.go); contextNote is the last line about it.
 	contextFallback bool
 	contextNote     string
 	// verifiedScopeKey is this launch's verified-config key, fixed at the
@@ -3150,7 +3150,7 @@ func placementOptionsFromRequest(req *launchRequest, model *placement.ModelProfi
 // optional caps argument used to derive the verified-config scope key. When
 // caps is nil the scope key is left unset (callers that do not want verified
 // config reuse, or cannot derive hardware, get today's behavior).
-// warnIfContextForcesOffload tells the user when the context they named will push
+// warnIfContextForcesOffload tells the user when the context they named pushes
 // the KV cache onto the host. An explicit context is never lowered -- it is their
 // call -- but a silent collapse in generation speed is not a good way to find out.
 //
@@ -3182,6 +3182,12 @@ func warnIfContextForcesOffload(caps *detect.Capabilities, model *placement.Mode
 		return
 	}
 	if opts.ContextSize <= fitPlan.ContextSize {
+		return
+	}
+	// The cards may still hold it, with a smaller cache type or more experts in RAM.
+	typed := opts
+	typed.VerifiedConfigScopeKey = ""
+	if plan, err := placement.Compute(caps, model, typed); err == nil && plan.KVPlacement == "gpu" && plan.Type != placement.DenseCPUOffload {
 		return
 	}
 	ctxOffloadWarning.Do(func() {
@@ -7274,7 +7280,8 @@ func saveVerifiedConfigForLaunch(cfg *config.Config, req *launchRequest, model *
 // maximisation all changed what a good plan looks like, and records written
 // before them would otherwise replay the old answer indefinitely.
 // Version 6 resolves native context per sequence for every candidate slot count.
-// Version 7 raises an automatic context to the minimum per agent.
+// Version 7 raises an automatic context to the minimum per agent and keeps the
+// cache of a typed one on the GPUs if they hold it.
 const planLogicVersion = "7"
 
 func verifiedConfigScopeKey(req *launchRequest, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) string {

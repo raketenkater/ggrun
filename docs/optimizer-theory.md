@@ -115,6 +115,13 @@ the one it replaced (`Strategy.Fallback`). When it is refused by the memory
 check, does not load or fails its first requests, the launch starts the
 replaced plan, so the minimum can cost a try but never a launch.
 
+A typed context is planned in the same order: with the cache on the GPUs in
+every allowed cache type first, then as before, where an MoE model larger than
+the GPUs keeps its cache in RAM. A shorter typed context therefore never moves
+the cache off the GPUs that a longer one keeps there. Tuning candidates of an
+automatic launch name their context too, but are not typed ones and keep the
+earlier rule.
+
 Recovery history and residency are separate. A launch can recover from one bad
 argv and still be roomy after the safe argv is measured. Conversely, idle VRAM
 on one card does not make a globally constrained launch roomy.

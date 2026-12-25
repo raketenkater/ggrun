@@ -153,6 +153,7 @@ truncate -s 64G "$TMP/models/KV-Heavy-MoE.gguf"
 # The budgets below are larger than the RAM of a small test host:
 # --cgroup-headroom 0 turns off the refusal a launch would give there.
 
+# The three cards hold this KV cache when expert layers move to RAM.
 if ! out=$(PATH="$TMP/bin:$PATH" LLAMA_SERVER="$TMP/ik-llama-server" \
     LLM_CONFIG="$TMP/empty.conf" \
     LLM_ASSUME_YES=1 LLM_SERVER_UPDATE_CHECKED=1 \
@@ -165,9 +166,28 @@ if ! out=$(PATH="$TMP/bin:$PATH" LLAMA_SERVER="$TMP/ik-llama-server" \
     exit 1
 fi
 
-if [[ "$out" != *"--no-kv-offload"* ]]; then
+if [[ "$out" == *"--no-kv-offload"* || "$out" != *"--n-cpu-moe"* ]]; then
+    echo "a requested context should keep its KV cache on the GPUs that hold it"
+    echo "$out"
+    exit 1
+fi
+
+# Two of them do not.
+if ! out_two=$(PATH="$TMP/bin:$PATH" LLAMA_SERVER="$TMP/ik-llama-server" \
+    LLM_CONFIG="$TMP/empty.conf" \
+    LLM_ASSUME_YES=1 LLM_SERVER_UPDATE_CHECKED=1 \
+    LLM_CACHE_DIR="$TMP/cache-kv-two" LLM_MODEL_DIR="$TMP/models" \
+    "$GO_BIN" --dry-run --server-bin "$TMP/ik-llama-server" --gpus 0,1 \
+    --ram-budget 128000 --cgroup-headroom 0 \
+    --ctx-size 196608 --kv-quality mid "$TMP/models/KV-Heavy-MoE.gguf" 2>&1); then
+    echo "KV-heavy MoE dry-run on two GPUs failed"
+    echo "$out_two"
+    exit 1
+fi
+
+if [[ "$out_two" != *"--no-kv-offload"* ]]; then
 	echo "generic oversized MoE should move an enormous KV cache to CPU"
-	echo "$out"
+	echo "$out_two"
 	exit 1
 fi
 

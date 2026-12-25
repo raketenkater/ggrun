@@ -52,8 +52,9 @@ func oneLaunchBackend(t *testing.T, arch string, devices []string, computeMB, ho
 	cuda := "echo \"$CUDA_DEVICE_ORDER $CUDA_SCALE_LAUNCH_QUEUES\" >> '" + filepath.Join(dir, "cuda") + "'\n"
 	script := "#!/bin/sh\n" + cuda + "for a in \"$@\"; do [ \"$a\" = --version ] && exit 0; done\n" +
 		"[ -e '" + started + "' ] || printf '%s\\n' \"$@\" > '" + started + "'\nexit 1\n\x00" + arch + "\x00\n"
-	oracle := "#!/bin/sh\n" + cuda + `ub=512; ctx=0; dev=` + strings.Join(devices, ",") + `; prev=; set=; more=0
+	oracle := "#!/bin/sh\n" + cuda + `ub=512; ctx=0; kv=1; dev=` + strings.Join(devices, ",") + `; prev=; set=; more=0
 for a in "$@"; do
+  [ "$a" = --no-kv-offload ] && kv=0
   case $prev in
     -ub|--ubatch-size) ub=$a ;;
     -c|--ctx-size) ctx=$a ;;
@@ -85,11 +86,11 @@ exit 0
 type oneLaunchHost struct {
 	inventory string // goldenPlanInventories; "" is the AMD host
 	devices   []string
-	contract  bool  // a local loader contract covers the backend and prefers paged tables
-	reserved  bool  // beside a reserved NVIDIA card: RESERVED_GPUS, not --gpus, selects the AMD cards
-	cardsOnly bool  // the oracle refuses card plans with experts in RAM
-	usedMB    []int // memory in use on the AMD cards, by card
-	fullFrom  int   // the oracle answers that the cache of this context and longer ones fits no card
+	contract  bool   // a local loader contract covers the backend and prefers paged tables
+	reserved  bool   // beside a reserved NVIDIA card: RESERVED_GPUS, not --gpus, selects the AMD cards
+	cardsOnly bool   // the oracle refuses card plans with experts in RAM
+	usedMB    []int  // memory in use on the AMD cards, by card
+	full      string // when the oracle's cache fits no card: a shell condition on ctx, ub and kv (1: on the card)
 }
 
 var (
@@ -127,13 +128,13 @@ func oneLaunchInputs(t *testing.T, host oneLaunchHost, model *placement.ModelPro
 			t.Fatal(err)
 		}
 	}
-	if host.fullFrom > 0 {
+	if host.full != "" {
 		tool := filepath.Join(filepath.Dir(started), backends.FitParamsTool)
 		script, err := os.ReadFile(tool)
 		if err != nil {
 			t.Fatal(err)
 		}
-		full := strings.Replace(string(script), "$((ctx / 200))", fmt.Sprintf("$((ctx / 200 + (ctx >= %d) * 90000))", host.fullFrom), 1)
+		full := strings.Replace(string(script), "$((ctx / 200))", "$((ctx / 200 + ("+host.full+") * 90000))", 1)
 		if err := os.WriteFile(tool, []byte(full), 0o755); err != nil || full == string(script) {
 			t.Fatalf("the oracle of the fixture changed: %v", err)
 		}
