@@ -94,9 +94,10 @@ func resumeContextPlan(req *launchRequest, cacheDir string, model *placement.Mod
 	candidate := *req
 	candidate.CtxFlag = strconv.Itoa(need * slots)
 	planned, err := compute(&candidate)
-	if err != nil && slots > 1 && !req.ParallelSet {
+	if !req.ParallelSet && (err != nil || planned != nil && planned.ContextSize/max(planned.Parallel, 1) < need) {
 		// One conversation is being resumed; one slot of the needed size is the
-		// smallest plan that holds it.
+		// smallest plan that holds it. The first plan may have chosen more slots
+		// than the one before it, since it has more context.
 		candidate.CtxFlag = strconv.Itoa(need)
 		candidate.Parallel, candidate.ParallelSet = 1, true
 		planned, err = compute(&candidate)
