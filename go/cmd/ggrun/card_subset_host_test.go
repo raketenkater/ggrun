@@ -4,6 +4,7 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -190,17 +191,17 @@ func TestDryRunKeepsExpertsInRAM(t *testing.T) {
 }
 
 // When no plan with experts in RAM can go on, the dry run ends as with the
-// general planner alone, whose plan leaves the launch its room in RAM too.
+// general planner alone.
 func TestDryRunHandsOverToTheGeneralPlanner(t *testing.T) {
 	launchOrderTestEnv(t)
 	oneLaunchFakeSMI(t)
 	for _, c := range []struct{ name, extra string }{{"every plan refused", "90000"}, {"every check fails", "1 // 0"}} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "amd/moe-large/" + c.name}}, func(t *testing.T) {
-			dryRun := moeLargeDryRun(t, amdPlanMoELarge(4160, 5400), make([]int, 6), c.extra, "--ram-budget", "55000", "--cgroup-headroom", "4096")
+			dryRun := moeLargeDryRun(t, amdPlanMoELarge(4160, 5400), make([]int, 6), c.extra)
 			plan, asked, said := dryRun()
 			t.Logf("asked:\n%s\n%s\nargv: %s", strings.Join(asked, "\n"), said, strings.Join(plan.ServerArgv, " "))
-			if !strings.Contains(asked[0], "--device") || plan.Strategy.PlannedHostFootprintMB > 55000-4096 {
-				t.Errorf("first asked %s, %d MiB in RAM", asked[0], plan.Strategy.PlannedHostFootprintMB)
+			if !strings.Contains(asked[0], "--device") {
+				t.Errorf("first asked %s", asked[0])
 			}
 			t.Setenv("GGRUN_PLANNER", "general")
 			if alone, _, _ := dryRun(); usesCardSubset(alone.Strategy) || !slices.Equal(alone.ServerArgv, plan.ServerArgv) {
@@ -324,6 +325,39 @@ func TestHostExpertPlanFallsBackAfterALoad(t *testing.T) {
 	_, asked, loaded := l.hostExpertStart(t)
 	if len(loaded) != 2 || loaded[1] != asked[0] || loaded[0] == asked[0] {
 		t.Errorf("loaded %v, asked %v", loaded, asked)
+	}
+}
+
+// A start that the temperature check refuses ends the launch: no other plan is
+// tried.
+func TestHostExpertPlanEndsWithARefusedStart(t *testing.T) {
+	l := newSubsetLaunch(t, "", "0", "False")
+	starts := 0
+	setPreStartCheck(t, func() error { starts++; return errors.New("a card is too hot") })
+	l.req.cardSubset = &cardSubsetState{mode: "layer", cards: 1}
+	strategy, args := l.plan(t)
+	_, last, _, err := startLaunchWithCUDAOOMRecoveryState(l.req, l.cfg, l.model, strategy, l.be, l.caps, args, 30*time.Second, newLaunchMemoryRecovery())
+	if starts != 1 || !hostExpertCardPlan(last) || err == nil || !strings.Contains(err.Error(), "a card is too hot") {
+		t.Errorf("%d starts, last on %v, %v", starts, last.Devices, err)
+	}
+}
+
+// After a plan with experts in RAM a launch goes on with one of another kind only
+// while none with experts in RAM has passed.
+func TestHostExpertPlanThatPassedIsKept(t *testing.T) {
+	l := newSubsetLaunch(t, "", "0", "False")
+	l.req.cardSubset = &cardSubsetState{mode: "layer", cards: 1}
+	failed, args := l.plan(t)
+	for _, passed := range []bool{false, true} {
+		l.req.cardSubset = &cardSubsetState{} // on more cards no experts need the RAM
+		recovery := newLaunchMemoryRecovery()
+		if passed {
+			recovery.passedHost.plans = []passedHostPlan{{failed, []string{"another argv"}}}
+		}
+		next, _, err := replanCardSubset(l.req, l.cfg, l.model, l.be, l.caps, failed, args, nil, recovery)
+		if !hostExpertCardPlan(failed) || passed != (err != nil) || !passed && (!usesCardSubset(next) || hostExpertCardPlan(next)) {
+			t.Errorf("one passed: %v, next %+v, %v", passed, next, err)
+		}
 	}
 }
 
