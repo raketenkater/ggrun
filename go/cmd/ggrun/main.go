@@ -476,6 +476,24 @@ func effectiveOpOffloadFlag(args []string) string {
 	return value
 }
 
+// effectiveKVPlacement is the typed place of the KV cache: --kv-placement, or the
+// last --kv-offload/--no-kv-offload in the passthrough arguments, which the
+// backend follows whatever the plan says.
+func effectiveKVPlacement(typed string, args []string) string {
+	if typed != "" && typed != "auto" {
+		return typed
+	}
+	for _, arg := range args {
+		switch arg {
+		case "-kvo", "--kv-offload":
+			typed = "gpu"
+		case "-nkvo", "--no-kv-offload":
+			typed = "cpu"
+		}
+	}
+	return typed
+}
+
 // userExplicitBackendFlag distinguishes command-line intent from a generated
 // or config-default optimization already materialized in ExtraArgs. Recovery
 // may remove the latter after measured rejection, but must fail closed rather
@@ -3228,7 +3246,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 	opts := placement.Options{
 		ContextSize:             ctxSize,
 		AutoContextMax:          autoContextMax,
-		KVPlacement:             req.KVPlacement,
+		KVPlacement:             effectiveKVPlacement(req.KVPlacement, req.ExtraArgs),
 		KVQuality:               req.KVQuality,
 		KVQualityV:              req.KVQualityV,
 		CPUMode:                 req.CPUMode,

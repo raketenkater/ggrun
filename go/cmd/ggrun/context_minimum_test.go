@@ -124,6 +124,36 @@ func TestTypedContextWarnsOnlyWhenTheCacheLeavesTheGPUs(t *testing.T) {
 	}
 }
 
+// The backend follows its own switch for the cache's place whatever the plan
+// says, so the plan has to follow it too.
+func TestPlanFollowsTheBackendsOwnCacheSwitch(t *testing.T) {
+	launchOrderTestEnv(t)
+	oneLaunchFakeSMI(t)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{nil, "gpu"},
+		{[]string{"-nkvo"}, "cpu"},
+		{[]string{"--no-kv-offload"}, "cpu"},
+		{[]string{"--no-kv-offload", "-kvo"}, "gpu"},
+		{[]string{"--kv-placement", "cpu", "--kv-offload"}, "cpu"},
+	} {
+		t.Run(fmt.Sprint(tc.args), func(t *testing.T) {
+			model := goldenPlanModels["moe"]()
+			req, in, _ := oneLaunchInputs(t, oneLaunchNVIDIA24, model, 600, append([]string{model.Path, "--ctx-size", "32768"}, tc.args...))
+			caps, err := in.Detect()
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := placement.Compute(caps, model, placementOptionsFromRequest(req, model, goldenPlanBackend(t, ""), t.TempDir()))
+			if err != nil || plan.KVPlacement != tc.want {
+				t.Errorf("the cache is planned on %+v, want %s: %v", plan, tc.want, err)
+			}
+		})
+	}
+}
+
 // The same when the backend itself dies on the raised plan: that one is loaded,
 // then the plan of before is, and serves.
 func TestFailedLoadOfTheMinimumServesThePlanOfBefore(t *testing.T) {
