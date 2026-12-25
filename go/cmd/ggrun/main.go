@@ -870,6 +870,10 @@ type launchRequest struct {
 	// cardSubset is the card-subset planner's state for this
 	// launch (card_subset.go); nil when it is off.
 	cardSubset *cardSubsetState
+	// contextFallback plans without the raise to the minimum context per agent
+	// (context_minimum.go); contextNote is the last line given about it.
+	contextFallback bool
+	contextNote     string
 	// verifiedScopeKey is this launch's verified-config key, fixed at the
 	// first computation so lookup and save agree.
 	verifiedScopeKey   string
@@ -1018,6 +1022,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 		SupportExpert:        cfg.SupportExpert,
 		SupportOnline:        cfg.SupportOnline,
 		ClaudePenalties:      cfg.ClaudePenalties,
+		contextFallback:      os.Getenv(contextFallbackEnv) != "",
 	}
 	if cfg.SWAFull {
 		req.ExtraArgs = append(req.ExtraArgs, "--swa-full")
@@ -3168,6 +3173,7 @@ func warnIfContextForcesOffload(caps *detect.Capabilities, model *placement.Mode
 		}
 	}
 	fitOpts.ContextSize = 0
+	fitOpts.PlanFallback = true // the raise may use RAM; this asks about VRAM
 	// A prompt hook would block on a background comparison, and this must never
 	// ask the user anything.
 	fitOpts.DenseCPUOffloadPrompt = nil
@@ -3180,7 +3186,7 @@ func warnIfContextForcesOffload(caps *detect.Capabilities, model *placement.Mode
 	}
 	ctxOffloadWarning.Do(func() {
 		fmt.Fprintf(os.Stderr,
-			"[launch] warning: --ctx %d exceeds what fits in VRAM (%d); the KV cache will be offloaded to host RAM and generation will be markedly slower. Use --ctx fit, or --ctx %d, to keep it resident.\n",
+			"[launch] warning: --ctx %d exceeds what fits in VRAM (%d); the KV cache will be offloaded to host RAM and generation will be markedly slower. --ctx %d keeps it resident.\n",
 			opts.ContextSize, fitPlan.ContextSize, fitPlan.ContextSize)
 	})
 }
@@ -3221,6 +3227,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		RAMHeadroomMB:           req.RAMHeadroomMB + req.PlacementHostReserveMB,
 		HostGrowthReserveMB:     hostGrowthReserveMB(req),
 		SkipVerifiedConfig:      req.PlacementHostReserveMB > 0,
+		PlanFallback:            req.contextFallback,
 		RequireMeasuredBuffers:  true,
 		NoMMap:                  req.NoMMap,
 		ForceMMap:               req.ForceMMap,
@@ -5098,7 +5105,7 @@ func startLaunchWithCUDAOOMRecoveryState(req *launchRequest, cfg *config.Config,
 		memoryRecovery = newLaunchMemoryRecovery()
 	}
 	for {
-		p, last, lastArgs, err := startLaunchWithCUDAOOMRecoveryStateMode(req, cfg, model, strategy, be, caps, serverArgs, timeout, memoryRecovery, false, false)
+		p, last, lastArgs, err := startWithContextFallback(req, cfg, model, strategy, be, caps, serverArgs, timeout, memoryRecovery)
 		if err == nil || !hostExpertCardPlan(last) || noOtherPlanHelps(err) {
 			return p, last, lastArgs, err
 		}
@@ -7267,7 +7274,8 @@ func saveVerifiedConfigForLaunch(cfg *config.Config, req *launchRequest, model *
 // maximisation all changed what a good plan looks like, and records written
 // before them would otherwise replay the old answer indefinitely.
 // Version 6 resolves native context per sequence for every candidate slot count.
-const planLogicVersion = "6"
+// Version 7 raises an automatic context to the minimum per agent.
+const planLogicVersion = "7"
 
 func verifiedConfigScopeKey(req *launchRequest, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) string {
 	if req == nil || model == nil || be == nil {
@@ -7768,7 +7776,7 @@ func cmdLaunch(args []string) {
 				learned = recorded
 			}
 		}
-		relaunchAfterVerificationOOM(req, learned, p, resourceBaseline, func() {
+		relaunchAfterFailedVerification(req, learned, strategy, p, resourceBaseline, func() {
 			if ok {
 				libhub.Cleanup(hubDir)
 			}
@@ -8089,7 +8097,7 @@ func cmdLaunch(args []string) {
 					}
 					if !besideClaude { // a relaunch replaces this process, and Claude Code with it
 						claudeAuto.stop()
-						relaunchAfterVerificationOOM(req, learned, newP, resourceBaseline, func() {
+						relaunchAfterFailedVerification(req, learned, newStrategy, newP, resourceBaseline, func() {
 							if ok {
 								libhub.Cleanup(hubDir)
 							}
@@ -8709,6 +8717,7 @@ func cmdKVProbe(args []string) {
 		os.Exit(1)
 	}
 	placementOpts := placementOptionsFromRequest(req, model, be, cfg.CacheDir)
+	placementOpts.PlanFallback = true // the raise may put the cache in RAM; this measures it in VRAM
 	strategy, err := placement.Compute(caps, model, placementOpts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error computing placement: %s\n", placementErrorMessage(err))
@@ -9858,6 +9867,9 @@ func computeServerArgs(modelPath string, port int) ([]string, error) {
 		return nil, err
 	}
 	opts := placement.Options{
+		// The daemon checks no plan against the backend and has no second try, so
+		// it keeps the plan a raise to the minimum context would fall back to.
+		PlanFallback:            true,
 		ContextSize:             resolveCtxFlag(cfg.CtxValue(), model.CTXTrain),
 		KVPlacement:             cfg.KVPlacement,
 		KVQuality:               cfg.KVQuality,

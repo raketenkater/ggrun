@@ -89,6 +89,7 @@ type oneLaunchHost struct {
 	reserved  bool  // beside a reserved NVIDIA card: RESERVED_GPUS, not --gpus, selects the AMD cards
 	cardsOnly bool  // the oracle refuses card plans with experts in RAM
 	usedMB    []int // memory in use on the AMD cards, by card
+	fullFrom  int   // the oracle answers that the cache of this context and longer ones fits no card
 }
 
 var (
@@ -124,6 +125,17 @@ func oneLaunchInputs(t *testing.T, host oneLaunchHost, model *placement.ModelPro
 	if host.cardsOnly {
 		if err := os.WriteFile(filepath.Join(filepath.Dir(started), "cards-only"), nil, 0o600); err != nil {
 			t.Fatal(err)
+		}
+	}
+	if host.fullFrom > 0 {
+		tool := filepath.Join(filepath.Dir(started), backends.FitParamsTool)
+		script, err := os.ReadFile(tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		full := strings.Replace(string(script), "$((ctx / 200))", fmt.Sprintf("$((ctx / 200 + (ctx >= %d) * 90000))", host.fullFrom), 1)
+		if err := os.WriteFile(tool, []byte(full), 0o755); err != nil || full == string(script) {
+			t.Fatalf("the oracle of the fixture changed: %v", err)
 		}
 	}
 	var reserved *reservedHost

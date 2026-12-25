@@ -2063,7 +2063,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "ac5775de0344b2f59ee5d8d3",
+      "launch_scope": "5c1e77883d7a5cc755e43908",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -2078,7 +2078,7 @@
         "--port",
         "8081",
         "--ctx-size",
-        "77824",
+        "131072",
         "--flash-attn",
         "on",
         "-b",
@@ -2086,9 +2086,9 @@
         "-ub",
         "512",
         "--cache-type-k",
-        "q8_0",
+        "q4_0",
         "--cache-type-v",
-        "q8_0",
+        "q4_0",
         "--jinja",
         "--threads",
         "16",
@@ -2137,10 +2137,10 @@
             "role": "model",
             "free_mb": 11988,
             "model_mb": 4723,
-            "context_mb": 5168,
+            "context_mb": 4608,
             "graph_mb": 1024,
-            "required_mb": 10915,
-            "slack_mb": 1073,
+            "required_mb": 10355,
+            "slack_mb": 1633,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 504000
@@ -2175,7 +2175,7 @@
           "single_gpu:link:gpu-0"
         ],
         "device_slack_mb": {
-          "0": 1073
+          "0": 1633
         },
         "host_slack_mb": 119445,
         "evidence": "incomplete-compute-evidence"
@@ -2183,7 +2183,7 @@
     },
     "strategy": {
       "type": "single_gpu",
-      "context_size": 77824,
+      "context_size": 131072,
       "parallel": 1
     }
   },
@@ -2201,7 +2201,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "ac5775de0344b2f59ee5d8d3",
+      "launch_scope": "5c1e77883d7a5cc755e43908",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -2216,7 +2216,7 @@
         "--port",
         "8081",
         "--ctx-size",
-        "77824",
+        "131072",
         "--flash-attn",
         "on",
         "-b",
@@ -2224,9 +2224,9 @@
         "-ub",
         "512",
         "--cache-type-k",
-        "q8_0",
+        "q4_0",
         "--cache-type-v",
-        "q8_0",
+        "q4_0",
         "--jinja",
         "--threads",
         "16",
@@ -2269,7 +2269,7 @@
     },
     "strategy": {
       "type": "single_gpu",
-      "context_size": 77824,
+      "context_size": 131072,
       "parallel": 1
     }
   },

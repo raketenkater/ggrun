@@ -450,7 +450,7 @@ func TestVerifiedScopeKeyGoldenWithoutProfile(t *testing.T) {
 	model := &placement.ModelProfile{Path: "/m.gguf", SizeBytes: 1 << 30, ModelArch: "llama", NumLayers: 32}
 	be := &backendInfo{Dialect: "vulkan", Path: "/llama-server", Identity: "id"}
 	opts := placement.Options{ContextSize: 4096, Parallel: 1}
-	const golden = "e334ac896c7623e61fb282a0f353cb66aa98158a6884b92198d79c3d28a6ce58-plan6"
+	const golden = "e334ac896c7623e61fb282a0f353cb66aa98158a6884b92198d79c3d28a6ce58-plan7"
 	if got := verifiedScopeKeyString(model, be, &detect.Capabilities{}, opts, ""); got != golden {
 		t.Fatalf("key without a profile changed: %s", got)
 	}

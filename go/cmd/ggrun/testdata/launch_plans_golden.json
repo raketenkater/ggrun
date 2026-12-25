@@ -254,7 +254,7 @@
       "model_path": "synthetic/dense-small.gguf",
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
-      "launch_scope": "4b8c0ef0cc4dc1760d4284db",
+      "launch_scope": "f6bc121563fed85d102e9629",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -269,7 +269,7 @@
         "--port",
         "8081",
         "--ctx-size",
-        "77824",
+        "131072",
         "--flash-attn",
         "on",
         "-b",
@@ -277,9 +277,9 @@
         "-ub",
         "512",
         "--cache-type-k",
-        "q8_0",
+        "q4_0",
         "--cache-type-v",
-        "q8_0",
+        "q4_0",
         "--jinja",
         "--threads",
         "16",
@@ -313,10 +313,10 @@
             "role": "model",
             "free_mb": 11988,
             "model_mb": 4723,
-            "context_mb": 5168,
+            "context_mb": 4608,
             "graph_mb": 1024,
-            "required_mb": 10915,
-            "slack_mb": 1073,
+            "required_mb": 10355,
+            "slack_mb": 1633,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 504000
@@ -338,20 +338,20 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 26,
+        "candidate_count": 28,
         "feasible_count": 0,
-        "unmeasured_count": 26,
+        "unmeasured_count": 28,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 2,
+        "max_parallel": 4,
         "topologies": [
           "single_gpu:link:gpu-0"
         ],
         "device_slack_mb": {
-          "0": 1073
+          "0": 1633
         },
         "host_slack_mb": 119445,
         "evidence": "incomplete-compute-evidence"
@@ -471,7 +471,7 @@
       "model_path": "synthetic/moe.gguf",
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
-      "launch_scope": "e2de5a55ebc78a0f0794c998",
+      "launch_scope": "f7f273133805d5475f9799c7",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -486,13 +486,11 @@
         "--port",
         "8081",
         "--ctx-size",
-        "69632",
-        "--flash-attn",
-        "on",
+        "204800",
         "-b",
         "2048",
         "-ub",
-        "128",
+        "512",
         "--cache-type-k",
         "q8_0",
         "--cache-type-v",
@@ -502,7 +500,7 @@
         "16",
         "--threads-batch",
         "16",
-        "--kv-offload",
+        "--no-kv-offload",
         "--no-context-shift",
         "--parallel",
         "1",
@@ -518,7 +516,7 @@
         "37",
         "--no-mmap",
         "-cram",
-        "3584",
+        "8192",
         "--timeout",
         "2147483647",
         "-lv",
@@ -533,10 +531,9 @@
             "role": "main/layers",
             "free_mb": 11988,
             "model_mb": 5938,
-            "context_mb": 2890,
             "graph_mb": 1024,
-            "required_mb": 9852,
-            "slack_mb": 2136,
+            "required_mb": 6962,
+            "slack_mb": 5026,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 504000
@@ -544,9 +541,9 @@
         ],
         "host": {
           "free_mb": 122880,
-          "runtime_mb": 79672,
-          "required_mb": 79672,
-          "slack_mb": 43208,
+          "runtime_mb": 88178,
+          "required_mb": 88178,
+          "slack_mb": 34702,
           "reclaimable_mb": 75776,
           "evidence": "gguf-and-probe-estimate"
         },
@@ -559,22 +556,22 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 4,
+        "candidate_count": 31,
         "feasible_count": 0,
-        "unmeasured_count": 4,
-        "min_batch": 2048,
-        "max_batch": 2048,
-        "min_ubatch": 128,
+        "unmeasured_count": 31,
+        "min_batch": 32,
+        "max_batch": 8192,
+        "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 1,
+        "max_parallel": 6,
         "topologies": [
           "moe_offload:link"
         ],
         "device_slack_mb": {
-          "0": 2136
+          "0": 5026
         },
-        "host_slack_mb": 43208,
+        "host_slack_mb": 34702,
         "evidence": "incomplete-compute-evidence"
       }
     }
@@ -701,7 +698,7 @@
       "model_path": "synthetic/dense-large.gguf",
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
-      "launch_scope": "695466aafb11b463f48a0597",
+      "launch_scope": "0f70e41dec0f891be12510a8",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -716,7 +713,7 @@
         "--port",
         "8081",
         "--ctx-size",
-        "90112",
+        "131072",
         "--flash-attn",
         "on",
         "-b",
@@ -724,9 +721,9 @@
         "-ub",
         "512",
         "--cache-type-k",
-        "q8_0",
+        "q4_0",
         "--cache-type-v",
-        "q8_0",
+        "q4_0",
         "--jinja",
         "--threads",
         "16",
@@ -740,7 +737,7 @@
         "on",
         "--no-mmap",
         "-cram",
-        "11776",
+        "9216",
         "--timeout",
         "2147483647",
         "-lv",
@@ -754,10 +751,10 @@
             "gpu": 0,
             "role": "main/layers",
             "free_mb": 24276,
-            "context_mb": 11968,
+            "context_mb": 9216,
             "graph_mb": 1024,
-            "required_mb": 12992,
-            "slack_mb": 11284,
+            "required_mb": 10240,
+            "slack_mb": 14036,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 1008000
@@ -765,9 +762,9 @@
         ],
         "host": {
           "free_mb": 122880,
-          "runtime_mb": 29287,
-          "required_mb": 29287,
-          "slack_mb": 93593,
+          "runtime_mb": 21137,
+          "required_mb": 21137,
+          "slack_mb": 101743,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
@@ -779,22 +776,22 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 26,
+        "candidate_count": 28,
         "feasible_count": 0,
-        "unmeasured_count": 26,
+        "unmeasured_count": 28,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 2,
+        "max_parallel": 4,
         "topologies": [
           "dense_cpu_offload"
         ],
         "device_slack_mb": {
-          "0": 11284
+          "0": 14036
         },
-        "host_slack_mb": 93593,
+        "host_slack_mb": 101743,
         "evidence": "incomplete-compute-evidence"
       }
     }
@@ -1064,7 +1061,7 @@
       "model_path": "synthetic/dense-large.gguf",
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
-      "launch_scope": "6e72a74976c0a0d80302de5d",
+      "launch_scope": "c5566d55dfe7729c24279338",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -1080,7 +1077,7 @@
         "--port",
         "8081",
         "--ctx-size",
-        "96256",
+        "131072",
         "--flash-attn",
         "on",
         "-b",
@@ -1088,9 +1085,9 @@
         "-ub",
         "512",
         "--cache-type-k",
-        "q8_0",
+        "q4_0",
         "--cache-type-v",
-        "q8_0",
+        "q4_0",
         "--jinja",
         "--threads",
         "16",
@@ -1105,11 +1102,11 @@
         "--fit",
         "off",
         "--tensor-split",
-        "0.24,0.53,0.24",
+        "0.26,0.58,0.16",
         "--split-mode",
         "layer",
         "-cram",
-        "12288",
+        "10752",
         "--ctx-checkpoints",
         "16",
         "--timeout",
@@ -1118,18 +1115,18 @@
         "4"
       ],
       "residency": "tight-resident",
-      "optimization_bottleneck": "GPU 2 layer service",
+      "optimization_bottleneck": "GPU 1 layer service",
       "resource_ledger": {
         "devices": [
           {
             "gpu": 0,
             "role": "main/layers",
             "free_mb": 11988,
-            "model_mb": 6960,
-            "context_mb": 3038,
+            "model_mb": 7615,
+            "context_mb": 2397,
             "graph_mb": 1024,
-            "required_mb": 11022,
-            "slack_mb": 966,
+            "required_mb": 11036,
+            "slack_mb": 952,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 504000
@@ -1138,11 +1135,11 @@
             "gpu": 1,
             "role": "layers",
             "free_mb": 24276,
-            "model_mb": 15369,
-            "context_mb": 6709,
+            "model_mb": 16987,
+            "context_mb": 5346,
             "graph_mb": 1024,
-            "required_mb": 23102,
-            "slack_mb": 1174,
+            "required_mb": 23357,
+            "slack_mb": 919,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 1008000
@@ -1151,11 +1148,11 @@
             "gpu": 2,
             "role": "layers",
             "free_mb": 11988,
-            "model_mb": 6960,
-            "context_mb": 3038,
+            "model_mb": 4686,
+            "context_mb": 1475,
             "graph_mb": 1024,
-            "required_mb": 11022,
-            "slack_mb": 966,
+            "required_mb": 7185,
+            "slack_mb": 4803,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 360000
@@ -1179,22 +1176,22 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 26,
+        "candidate_count": 29,
         "feasible_count": 0,
-        "unmeasured_count": 26,
+        "unmeasured_count": 2,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 2,
+        "max_parallel": 4,
         "topologies": [
           "multi_gpu_dense:gpu-0-1-2"
         ],
         "device_slack_mb": {
-          "0": 966,
-          "1": 1174,
-          "2": 966
+          "0": 952,
+          "1": 919,
+          "2": 4803
         },
         "host_slack_mb": 119042,
         "evidence": "incomplete-compute-evidence"
@@ -2656,7 +2653,7 @@
       "model_path": "synthetic/dense-large.gguf",
       "backend_tag": "ik_llama",
       "backend_identity": "golden-ik-build",
-      "launch_scope": "88cef55031685057a07fdd22",
+      "launch_scope": "9b2616d21c0918fecb8ba724",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -2671,7 +2668,7 @@
         "--port",
         "8081",
         "--ctx-size",
-        "90112",
+        "131072",
         "--flash-attn",
         "on",
         "-b",
@@ -2679,9 +2676,9 @@
         "-ub",
         "512",
         "--cache-type-k",
-        "q8_0",
+        "q4_0",
         "--cache-type-v",
-        "q8_0",
+        "q4_0",
         "--jinja",
         "--threads",
         "16",
@@ -2693,7 +2690,7 @@
         "--fit",
         "--no-mmap",
         "-cram",
-        "11776",
+        "9216",
         "--run-time-repack",
         "-khad",
         "--defrag-thold",
@@ -2710,10 +2707,10 @@
             "gpu": 0,
             "role": "main/layers",
             "free_mb": 24276,
-            "context_mb": 11968,
+            "context_mb": 9216,
             "graph_mb": 1024,
-            "required_mb": 12992,
-            "slack_mb": 11284,
+            "required_mb": 10240,
+            "slack_mb": 14036,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 1008000
@@ -2721,9 +2718,9 @@
         ],
         "host": {
           "free_mb": 122880,
-          "runtime_mb": 29287,
-          "required_mb": 29287,
-          "slack_mb": 93593,
+          "runtime_mb": 21137,
+          "required_mb": 21137,
+          "slack_mb": 101743,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
@@ -2735,22 +2732,22 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 26,
+        "candidate_count": 28,
         "feasible_count": 0,
-        "unmeasured_count": 26,
+        "unmeasured_count": 28,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 2,
+        "max_parallel": 4,
         "topologies": [
           "dense_cpu_offload"
         ],
         "device_slack_mb": {
-          "0": 11284
+          "0": 14036
         },
-        "host_slack_mb": 93593,
+        "host_slack_mb": 101743,
         "evidence": "incomplete-compute-evidence"
       }
     }

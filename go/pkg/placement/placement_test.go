@@ -5357,7 +5357,8 @@ func denseReduceModel() *ModelProfile {
 func TestComputeDenseAutoReduceFitsGPU(t *testing.T) {
 	caps := denseReduceCaps()
 	model := denseReduceModel()
-	strat, err := Compute(caps, model, Options{KVPlacement: "auto", KVQuality: "mid", SWAFull: true, CacheDir: t.TempDir()})
+	// The plan below the minimum per agent, which this machine holds with RAM.
+	strat, err := Compute(caps, model, Options{KVPlacement: "auto", KVQuality: "mid", SWAFull: true, CacheDir: t.TempDir(), PlanFallback: true})
 	if err != nil {
 		t.Fatalf("compute failed: %v", err)
 	}
@@ -5377,7 +5378,7 @@ func TestComputeDenseAutoReduceFitsGPU(t *testing.T) {
 func TestComputeDenseAutoReducePicksLargestFit(t *testing.T) {
 	caps := denseReduceCaps()
 	model := denseReduceModel()
-	strat, err := Compute(caps, model, Options{KVPlacement: "auto", KVQuality: "mid", SWAFull: true, CacheDir: t.TempDir()})
+	strat, err := Compute(caps, model, Options{KVPlacement: "auto", KVQuality: "mid", SWAFull: true, CacheDir: t.TempDir(), PlanFallback: true})
 	if err != nil {
 		t.Fatalf("compute failed: %v", err)
 	}

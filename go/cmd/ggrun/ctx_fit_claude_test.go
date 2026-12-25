@@ -35,29 +35,32 @@ func fitTestCaps(vramMB int) *detect.Capabilities {
 
 // Claude Code's default context used to be the model's native window outright,
 // so "fit" meant "max" and a KV cache far too large for VRAM was planned and
-// then offloaded to the host. The default must be bounded by what fits.
+// then offloaded to the host. The default is bounded: host RAM helps up to the
+// minimum per agent and no further, and a plan without that minimum takes what
+// VRAM holds.
 func TestClaudeCodeDefaultContextIsBoundedByVRAM(t *testing.T) {
-	model := fitTestModel(262144, 7000)
 	caps := fitTestCaps(12282) // no room for a 262144 KV alongside 7 GB of weights
-	req := &launchRequest{ClaudeCode: true, CtxFlag: "fit"}
+	for _, fallback := range []bool{false, true} {
+		model := fitTestModel(262144, 7000)
+		req := &launchRequest{ClaudeCode: true, CtxFlag: "fit", contextFallback: fallback}
 
-	opts := placementOptionsFromRequestCaps(req, model, fitTestBackend(), t.TempDir(), caps)
-	if opts.ContextSize != 0 {
-		t.Fatalf("fit was pre-resolved to %d before placement; want the shared automatic resolver", opts.ContextSize)
-	}
-	strategy, err := placement.Compute(caps, model, opts)
-	if err != nil {
-		t.Fatalf("compute fit: %v", err)
-	}
-	if strategy.ContextSize >= model.CTXTrain {
-		t.Errorf("Claude Code fit chose %d (native %d); it ignored the VRAM budget",
-			strategy.ContextSize, model.CTXTrain)
-	}
-	if strategy.ContextSize <= 0 {
-		t.Fatalf("no context chosen: %d", strategy.ContextSize)
-	}
-	if !strategy.ContextAuto || strategy.ContextFitTier != "gpu-resident" {
-		t.Fatalf("fit did not return a GPU-resident automatic boundary: %+v", strategy)
+		opts := placementOptionsFromRequestCaps(req, model, fitTestBackend(), t.TempDir(), caps)
+		if opts.ContextSize != 0 {
+			t.Fatalf("fit was pre-resolved to %d before placement; want the shared automatic resolver", opts.ContextSize)
+		}
+		strategy, err := placement.Compute(caps, model, opts)
+		if err != nil {
+			t.Fatalf("compute fit: %v", err)
+		}
+		if !strategy.ContextAuto || strategy.ContextSize <= 0 {
+			t.Fatalf("no context chosen: %+v", strategy)
+		}
+		if fallback && (strategy.ContextFitTier != "gpu-resident" || strategy.ContextSize >= placement.AgentContextMinimum) {
+			t.Errorf("without the minimum the fit is not a GPU-resident boundary: %d tokens, %s", strategy.ContextSize, strategy.ContextFitTier)
+		}
+		if !fallback && strategy.ContextSize != placement.AgentContextMinimum {
+			t.Errorf("Claude Code fit chose %d (native %d), want the minimum per agent", strategy.ContextSize, model.CTXTrain)
+		}
 	}
 }
 

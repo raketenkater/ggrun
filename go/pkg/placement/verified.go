@@ -58,6 +58,9 @@ type VerifiedConfig struct {
 	UBatchSize         int    `json:"ubatch_size"`
 	BatchTuned         bool   `json:"batch_tuned,omitempty"`
 	PerformanceTuned   bool   `json:"performance_tuned,omitempty"`
+	// Fallback is Strategy.Fallback: a saved plan that stops working is
+	// replaced like the plan it was saved from.
+	Fallback *ContextFit `json:"fallback,omitempty"`
 	// PerformanceEvidenceSchema binds PerformanceTuned to the calibration
 	// semantics that produced it. Older verified placements remain reusable for
 	// fit, but cannot suppress a newer optimizer after its evidence rules change.
@@ -204,6 +207,7 @@ func VerifiedToStrategy(vc *VerifiedConfig, opts Options, caps *detect.Capabilit
 		ContextFitTier:           vc.ContextFitTier,
 		ContextFitRejected:       vc.ContextFitRejected,
 		ContextFitEvidence:       vc.ContextFitEvidence,
+		Fallback:                 vc.Fallback,
 		KVPlacement:              vc.KVPlacement,
 		KVQuality:                verifiedKVQuality(vc),
 		KVType:                   vc.KVType,
@@ -354,6 +358,7 @@ func VerifiedConfigToRecord(scopeKey, modelBasename string, s *Strategy, backend
 		ContextFitTier:     s.ContextFitTier,
 		ContextFitRejected: s.ContextFitRejected,
 		ContextFitEvidence: s.ContextFitEvidence,
+		Fallback:           s.Fallback,
 		KVPlacement:        s.KVPlacement,
 		KVType:             s.KVType,
 		KVTypeV:            s.KVTypeV,

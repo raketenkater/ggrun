@@ -104,6 +104,17 @@ a GPU short prints "plan does not fit as estimated" and exits non-zero. The
 chosen automatic context takes the same batch rule as a typed context, and an
 automatic logical batch never exceeds the context.
 
+The search prefers the largest context that stays on the GPUs over a longer one
+that does not. That alone can leave one agent with less than a long session
+needs, so a one-slot plan below `AgentContextMinimum` (204,800 tokens, or the
+model's own limit) is planned once more at the minimum: with the cache on the
+GPUs in every allowed cache type and experts in RAM as needed, then with a
+dense model's spare layers or the cache in RAM. RAM must hold it beside the
+launcher's reserve, and mmap is never used for it. The raised plan remembers
+the one it replaced (`Strategy.Fallback`). When it is refused by the memory
+check, does not load or fails its first requests, the launch starts the
+replaced plan, so the minimum can cost a try but never a launch.
+
 Recovery history and residency are separate. A launch can recover from one bad
 argv and still be roomy after the safe argv is measured. Conversely, idle VRAM
 on one card does not make a globally constrained launch roomy.

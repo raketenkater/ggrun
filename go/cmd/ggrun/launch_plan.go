@@ -300,6 +300,11 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		if err := settleLaunchArgv(plan, cfg, in.RepairArgv); err != nil {
 			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
 		}
+	}
+	if line := newContextMinimumNote(req, model, plan.Strategy); line != "" {
+		note(planNote{Stream: planStderr, Text: tag + line + "\n"})
+	}
+	if in.Policy.Launch {
 		return plan, nil
 	}
 	// The launch's gated admission refuses some argvs before its memory

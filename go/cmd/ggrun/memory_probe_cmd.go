@@ -111,9 +111,33 @@ func cmdMemoryProbe(args []string) {
 	// configuration the launch path plans successfully.
 	recovery := newLaunchMemoryRecovery()
 	progress := newProbeSearchProgress(strategy)
+	// A plan raised to the minimum context per agent gives way like a launch's
+	// (startWithContextFallback): the search starts over without the minimum.
+	req.contextFallback = req.contextFallback || strategy.Fallback == nil
+	giveWay := func() bool {
+		if req.contextFallback {
+			return false
+		}
+		req.contextFallback = true
+		next, err := placement.Compute(caps, model, placementOptionsFromRequest(req, model, be, cfg.CacheDir))
+		if err != nil {
+			return false
+		}
+		fmt.Fprintln(os.Stderr, "[memory-probe] the plan with the minimum context per agent does not fit; planning without it")
+		claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
+		strategy, oomPenalty = next, map[int]int{}
+		recovery, progress = newLaunchMemoryRecovery(), newProbeSearchProgress(next)
+		return true
+	}
 
 	maxAttempts := memoryProbeMaxAttempts
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
+	for attempt := 1; ; attempt++ {
+		if attempt > maxAttempts {
+			if !giveWay() {
+				break
+			}
+			maxAttempts += memoryProbeMaxAttempts
+		}
 		if err := confirmRequiredMMap(req, strategy, os.Stdin, os.Stderr, stdinIsTerminal()); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
@@ -166,6 +190,10 @@ func cmdMemoryProbe(args []string) {
 				maxAttempts = attempt + memoryProbeMaxAttempts
 			}
 			if replanErr != nil {
+				if giveWay() {
+					maxAttempts = attempt + memoryProbeMaxAttempts
+					continue
+				}
 				fmt.Fprintf(os.Stderr, "Error: measured placement does not fit and recovery failed closed: %v\n", replanErr)
 				os.Exit(1)
 			}

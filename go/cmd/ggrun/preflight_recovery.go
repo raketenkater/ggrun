@@ -669,6 +669,13 @@ func recoverPreflightOOMOnce(
 		candidate = holdExpertResidency(caps, model, replanOpts, candidate, recovery.expertResidencyFloor(), outcome.Device)
 	}
 
+	// A plan raised to the minimum context per agent keeps it. When nothing else
+	// helps it gives way as a whole (startWithContextFallback): less context than
+	// that is for the plan search, which prefers the cache on the GPUs.
+	if candidate != nil && strategy.Fallback != nil && candidate.ContextSize < placement.MinimumContext(model) {
+		candidate = nil
+	}
+
 	var candidateArgs []string
 	if candidate != nil {
 		candidateArgs = buildLaunchServerArgs(req, cfg, be, caps, model, candidate)
@@ -821,6 +828,7 @@ func computeBoundDeviceReplan(
 	opts.AutoContextMax = 0
 	opts.Parallel = maxPreflightInt(strategy.Parallel, 1)
 	opts.AutoParallel = false
+	opts = holdRaisedCache(opts, strategy)
 	opts.BatchSize = strategy.BatchSize
 	opts.UBatchSize = strategy.UBatchSize
 	opts.UBatchSizeExplicit = true
@@ -853,6 +861,7 @@ func computeBoundDeviceReplan(
 		next.ContextFitTier = strategy.ContextFitTier
 		next.ContextFitRejected = strategy.ContextFitRejected
 		next.ContextFitEvidence = strategy.ContextFitEvidence
+		next.Fallback = strategy.Fallback
 		next.PerformanceTuned = false
 		nextArgs = buildLaunchServerArgs(req, cfg, be, caps, model, next)
 		switch {
@@ -1290,6 +1299,9 @@ func automaticContextRecoveryTargetWithKV(req *launchRequest, current *placement
 		currentCtx = current.ContextSize
 	}
 	minimum := placement.LastResortContext
+	if current.Fallback != nil {
+		minimum = min(current.ContextSize, placement.AgentContextMinimum)
+	}
 	if req.ClaudeCode {
 		slots := maxPreflightInt(current.Parallel, 1)
 		minimum = maxPreflightInt(minimum, slots*claudeSlotMin)
@@ -1332,6 +1344,16 @@ func automaticContextRecoveryTargetWithKV(req *launchRequest, current *placement
 	return target, true
 }
 
+// holdRaisedCache keeps the cache type and place of a plan raised to the
+// minimum context per agent. The raise chose both to hold that context; a
+// re-plan at a fixed context would start from the defaults again.
+func holdRaisedCache(opts placement.Options, raised *placement.Strategy) placement.Options {
+	if raised.Fallback != nil {
+		opts.KVQuality, opts.KVPlacement = raised.KVType, raised.KVPlacement
+	}
+	return opts
+}
+
 // recomputeAutomaticContextRecovery turns the measured target into one complete
 // placement. A context change is never applied to the current Strategy in
 // place: all context-derived memory and cache state must come from Compute.
@@ -1345,6 +1367,7 @@ func recomputeAutomaticContextRecovery(req *launchRequest, cfg *config.Config, m
 	opts.AutoContextMax = 0
 	opts.Parallel = maxPreflightInt(current.Parallel, 1)
 	opts.AutoParallel = false
+	opts = holdRaisedCache(opts, current)
 	opts.BatchSize = current.BatchSize
 	opts.UBatchSize = current.UBatchSize
 	opts.SkipPlacementCache = true
@@ -1378,6 +1401,7 @@ func recomputeAutomaticContextRecovery(req *launchRequest, cfg *config.Config, m
 		next.ContextFitTier = "recovered"
 	}
 	next.ContextFitEvidence = fmt.Sprintf("exact CUDA%d compute allocation missed guard by %d MiB", outcome.Device, outcome.DeficitMB)
+	next.Fallback = current.Fallback
 	next.PerformanceTuned = false
 	nextArgs := buildLaunchServerArgs(req, cfg, be, caps, model, next)
 	if effectiveMemoryArgsFingerprint(nextArgs) == effectiveMemoryArgsFingerprint(currentArgs) {

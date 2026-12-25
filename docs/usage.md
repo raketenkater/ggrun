@@ -73,6 +73,16 @@ ggrun models rm model.gguf --yes
 Unknown flags are passed through to `llama-server`, so upstream options remain available
 without wrapper changes.
 
+## Context size
+
+Without `--ctx-size`, a launch with one slot gives the model at least 204,800 tokens, or
+the model's own limit if that is lower. ggrun first looks for a plan with the cache on the
+GPUs, with a smaller cache type or more experts in RAM if needed, then for one with the
+cache in RAM, which is slower. A machine that holds neither gets the largest context that
+fits. One line of the launch and of `ggrun dry-run` says when the context is below the
+minimum or needs RAM, and what changes that. If a plan with the minimum does not start,
+ggrun starts the plan it would have used without it.
+
 ## AMD cards (experimental)
 
 With `GGRUN_EXPERIMENTAL_AMD=1` on Linux, `--gpus amd:<n>` or `--gpus pci:<address>`

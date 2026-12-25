@@ -34,6 +34,7 @@
 
 ### Changed
 
+- An automatic context with one slot has at least 204,800 tokens, or the model's own limit: with a smaller cache type or more experts in RAM, then with the cache in RAM. If that does not fit or does not start, the launch keeps the plan it had before and says which context it has.
 - Automatic tuning no longer tries contexts below 204,800 tokens per agent, and a larger microbatch no longer shrinks an automatic context below that.
 - A launch whose configured or default port is taken by another server uses the next free one (up to 20 further) and says so; a port given with `--port` is still refused, and `LLM_PORT_AUTO=false` keeps the configured one too.
 - A numeric `--gpus` is refused while `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` driver, or is installed at all when `RESERVED_GPUS` is set: the number could name an AMD card.
