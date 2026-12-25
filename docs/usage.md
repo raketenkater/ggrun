@@ -127,20 +127,22 @@ numbers are `nvidia-smi`'s, and could name an AMD card then.
 
 **Which of the cards a model uses.** An MoE model that fits in the memory of the selected
 AMD cards goes on the fewest of them that hold it with 204,800 tokens of context (or the
-model's own limit, if that is lower), the cards with the fastest links first, and gets
-the largest context those cards hold. The others stay free. With `--ctx-size` the cards
-are chosen for that context instead. A layout measured earlier and saved with
-`ggrun layout-result add` goes before this rule: the fastest that fits, or one on fewer
-cards that is at most 3% slower. One line of the launch and of `ggrun dry-run` names the
-cards and the reason.
+model's own limit, if that is lower) for each slot of a typed `--parallel`, the cards
+with the fastest links first, and gets the largest context those cards hold. The others
+stay free. With `--ctx-size` the cards are chosen for that context instead. A layout
+measured earlier and saved with `ggrun layout-result add` goes before this rule: the
+fastest that fits, or one on fewer cards that is at most 3% slower. One line of the
+launch and of `ggrun dry-run` names the cards and the reason.
 
 An MoE model that does not fit there with this context goes on all selected cards, the
 one with the fastest link first. Every layer and its context stay on the cards; only the
-experts of the first layers stay in RAM, of as few layers as possible. The context is
-then exactly the size named above. The batch size (`-ub`) is the largest of 2048, 1024
-and 512 that does not push many more experts into RAM, judged by the memory the backend
-reports for each. The line says how many layers have their experts in RAM, and which
-context would fit without that.
+experts of the first layers stay in RAM, of as few layers as possible. If only ggrun's
+estimate of the work memory speaks against keeping all of them on the cards, the memory
+check before the load decides. The context is then exactly the size named above. The
+batch size (`-ub`) is the largest of 2048, 1024 and 512 that does not push many more
+experts into RAM, judged by the memory the backend reports for each; when no better plan
+passes the check, the launch uses the best one that did. The line says how many layers
+have their experts in RAM, and which context would fit without that.
 
 All other launches are planned as on other vendors' cards: dense models, models that
 need more RAM than is free, an automatic context capped below that size, and launches
