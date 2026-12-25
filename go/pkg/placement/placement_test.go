@@ -3396,6 +3396,14 @@ func TestComputeDraftAutoUsesDFlashForDeepSeekV4MoE(t *testing.T) {
 	if draft.KVTypeDraft != "q4_0" {
 		t.Fatalf("DFlash draft KV type = %q, want q4_0 default", draft.KVTypeDraft)
 	}
+	withoutFlash := opts
+	withoutFlash.KVPlacement, withoutFlash.FlashAttentionOff = "gpu", true
+	if got := ComputeDraft(target, caps, withoutFlash); got.Type != DraftDFlash || got.KVTypeDraft != "f16" {
+		t.Fatalf("without flash attention the draft's cache must be uncompressed: %#v", got)
+	}
+	if defaultFlashAttention(target, withoutFlash, "gpu") {
+		t.Fatal("the plan turns flash attention on against the user's choice")
+	}
 	args := DraftFlags(draft)
 	if !contains(args, "draft-dflash") || !contains(args, "--model-draft") || !contains(args, "q4_0") {
 		t.Fatalf("DFlash flags missing: %v", args)

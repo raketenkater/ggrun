@@ -1722,6 +1722,9 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 	var draftArgs []string
 	if !allocationProbe {
 		if args := draftPreflightServerArgs(strategy); len(args) > 0 {
+			if flashAttentionOff(req) {
+				args = append(args, "--flash-attn", "off")
+			}
 			var draftErr error
 			draftDevs, _, draftErr = runFitPreflight(fitBin, args)
 			if draftErr != nil {

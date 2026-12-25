@@ -123,7 +123,7 @@ var Options = []Option{
 	{Name: "parallel", Group: "Context and cache", Label: "Parallel", Kind: Number, Min: 1, Automatic: "1, more for Claude Code",
 		Help: "requests served at the same time", Flags: []string{"--parallel"}, Key: "PARALLEL", Screen: SettingsScreen},
 	{Name: "flash-attn", Group: "Context and cache", Label: "Flash attention", Kind: Choice, Values: []string{Auto, "on", "off"}, Automatic: "on, unless the cache is in RAM",
-		Help: "faster attention with less memory", Flags: []string{"--flash-attn", "-fa"}, Key: "FLASH_ATTN", Screen: AdvancedScreen, Route: PassedOn, Unplanned: true},
+		Help: "faster attention with less memory; off needs an uncompressed cache", Flags: []string{"--flash-attn", "-fa"}, Key: "FLASH_ATTN", Screen: AdvancedScreen, Route: PassedOn},
 	{Name: "context-shift", Group: "Context and cache", Label: "Context shift", Kind: Switch, Automatic: "off where the backend allows it",
 		Help: "drop the oldest part of a full context instead of an error", Flags: []string{"--context-shift"}, NoValue: []string{"--no-context-shift"}, Route: PassedOn, Unplanned: true},
 	{Name: "kv-offload", Group: "Context and cache", Label: "Cache offload", Kind: Switch, Automatic: "follows KV placement",
@@ -457,8 +457,18 @@ var clashes = []struct {
 		return err == nil && b < u
 	}},
 	{first: "kv-placement", second: "kv-offload", when: func(place, offload string) bool { return (place == "gpu") != (offload == "on") }},
+	// The server refuses both pairs.
+	{first: "kv-quality", second: "flash-attn", when: func(quality, flash string) bool {
+		return SaysOff(flash) && !slices.Contains([]string{Auto, "high", "f16", "fp16", "bf16", "f32", "fp32"}, strings.ToLower(quality))
+	}},
+	{first: "flash-attn", second: "split-mode", when: func(flash, split string) bool { return SaysOff(flash) && split == "tensor" }},
 	{first: "parallel", second: "claude-profile", when: func(_, profile string) bool { return profile == "agent-interactive" }, firstOnly: true},
 	{first: "backend", second: "server-bin", when: func(_, _ string) bool { return true }, typedOnly: true, firstOnly: true},
+}
+
+// SaysOff reports a value that switches a server flag off, in the server's words.
+func SaysOff(value string) bool {
+	return slices.Contains([]string{"off", "0", "false", "disabled"}, value)
 }
 
 // setting is what the user set an option to, on the command line or here.

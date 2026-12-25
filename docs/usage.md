@@ -28,10 +28,10 @@ ggrun config edit                       # for every launch: LLM_UBATCH_SIZE=1024
 ggrun                                   # the same file from the TUI: s (Settings), then a (Advanced)
 ```
 
-A `llama-server` flag that ggrun does not plan with, such as `--flash-attn off` or
-`--tensor-split 3,1`, still reaches the server; the launch names it in one line. It takes the
-place of ggrun's own flag. `-ot` rules come before ggrun's, which place the tensors yours
-leave open; `--n-cpu-moe` and `--cpu-moe` replace ggrun's rules.
+A `llama-server` flag that ggrun does not plan with, such as `--tensor-split 3,1`, still
+reaches the server; the launch names it in one line. It takes the place of ggrun's own flag.
+`-ot` rules come before ggrun's, which place the tensors yours leave open; `--n-cpu-moe` and
+`--cpu-moe` replace ggrun's rules.
 
 A flag wins over a saved value, also over one that contradicts it under another name: with
 `UBATCH_SIZE=1024` in the config, `-b 512` runs without that step and the launch says so.

@@ -84,7 +84,7 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 		serverFlags []string
 	}{
 		{"ubatch-size", "256", "128", "", false, []string{"-ub", "--ubatch-size"}},
-		{"flash-attn", "off", "auto", "auto", true, []string{"-fa", "--flash-attn"}},
+		{"flash-attn", "off", "auto", "auto", false, []string{"-fa", "--flash-attn"}},
 	} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.option}}, func(t *testing.T) {
 			at := slices.IndexFunc(config.Options, func(o config.Option) bool { return o.Name == c.option })
@@ -143,6 +143,50 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 	}
 }
 
+// Without flash attention the server takes only an uncompressed cache: the
+// automatic type follows, and of two values that exclude each other the typed
+// one stays.
+func TestFlashAttentionOffPlansAnUncompressedCache(t *testing.T) {
+	launchOrderTestEnv(t)
+	oneLaunchFakeSMI(t)
+	launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "flash-attention"}}, func(t *testing.T) {
+		model := amdPlanDense27B()
+		// With a typed context the cache type is not lowered for a longer one.
+		args := []string{model.Path, "--port", strconv.Itoa(oneLaunchFreePort(t)), "--ctx-size", "32768"}
+		for _, c := range []struct {
+			file, typed        string
+			flash, cache, note string
+		}{
+			{"", "", "on", "q8_0", ""},
+			{"", "--flash-attn off", "off", "f16", ""},
+			{"FLASH_ATTN=off", "", "off", "f16", ""},
+			{"FLASH_ATTN=off", "--kv-quality bf16", "off", "bf16", ""},
+			{"FLASH_ATTN=off", "--kv-quality mid", "on", "q8_0", "FLASH_ATTN=off gives way to --kv-quality mid"},
+			{"FLASH_ATTN=off", "--split-mode tensor", "on", "q8_0", "FLASH_ATTN=off gives way to --split-mode tensor"},
+			{"KV_QUALITY=low", "-fa off", "off", "f16", "KV_QUALITY=low gives way to -fa off"},
+			{"KV_QUALITY=low\nFLASH_ATTN=off", "", "off", "f16", "KV_QUALITY=low gives way to FLASH_ATTN=off"},
+		} {
+			optionConfigFile(t, c.file)
+			configNotes.Clear()
+			for _, launch := range []bool{false, true} {
+				said := captureStderr(t, func() {
+					argv, _ := oneLaunchArgv(t, oneLaunchNVIDIA24, model, 600, launch, append(slices.Clone(args), strings.Fields(c.typed)...))
+					got := []string{serverValue(t, argv, "-fa", "--flash-attn"), serverValue(t, argv, "--cache-type-k"), serverValue(t, argv, "--cache-type-v")}
+					if want := []string{c.flash, c.cache, c.cache}; !slices.Equal(got, want) {
+						t.Errorf("%q, %q, launch %v: flash attention and cache types %v, want %v", c.file, c.typed, launch, got, want)
+					}
+				})
+				if !launch && c.note != "" && !strings.Contains(said, "[config] "+c.note+"\n") {
+					t.Errorf("%q, %q: %q is not said:\n%s", c.file, c.typed, c.note, said)
+				}
+			}
+		}
+		if _, err := parseLaunchArgs(append(slices.Clone(args), "--flash-attn", "off", "--kv-quality", "mid")); err == nil || !strings.Contains(err.Error(), "use --kv-quality f16 with it") {
+			t.Errorf("two typed flags that exclude each other: %v", err)
+		}
+	})
+}
+
 // A saved value that contradicts a typed flag of another option gives way, in
 // the plan and in the launch, and one line says so.
 func TestSavedStepGivesWayToTypedBatch(t *testing.T) {
@@ -184,18 +228,30 @@ func TestTypedPlacementEndsWithItsLaunch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			req.ProfilePolicyIdentity = requestedLaunchPolicyIdentity(req, model)
 			plan, planErr := planLaunch(req, in)
 			if planErr != nil || plan.Refusal != nil {
 				t.Fatalf("%v: %+v %+v", typed, planErr, plan)
 			}
 			return plan
 		}
-		plain := plan().ServerArgv
 		for _, typed := range [][]string{
 			{"-ot", `blk\.1\.ffn_.*_exps.*=CUDA1`}, {"--tensor-split", "3,1,1"}, {"--split-mode", "row"},
 			{"--n-cpu-moe", "3"}, {"--cpu-moe"}, {"-ngl", "20"}, {"--no-kv-offload"}, {"--cpu-range", "0-1"},
+			{"--flash-attn", "off"}, {"--flash-attn", "off", "--kv-quality", "f16"},
 		} {
+			// The same launch without the first flag. Of the last case only the
+			// cache type stays, which flash attention off would choose as well.
+			var without []string
+			if len(typed) > 2 {
+				without = typed[2:]
+			}
+			before := plan(without...)
+			plain := before.ServerArgv
 			p := plan(typed...)
+			if typed[0] == "--flash-attn" && p.Req.ProfilePolicyIdentity == before.Req.ProfilePolicyIdentity {
+				t.Errorf("%v: the launch profile is filed under the key of one without it", typed)
+			}
 			if slices.Equal(p.ServerArgv, plain) {
 				t.Errorf("%v changes nothing: the case proves nothing", typed)
 			}
@@ -207,7 +263,7 @@ func TestTypedPlacementEndsWithItsLaunch(t *testing.T) {
 			if again := plan(typed...); !again.Strategy.VerifiedConfigReused || !slices.Equal(again.ServerArgv, p.ServerArgv) {
 				t.Errorf("%v: the saved plan is not used again: %v\n%v\n%v", typed, again.Strategy.VerifiedConfigReused, again.ServerArgv, p.ServerArgv)
 			}
-			if got := plan().ServerArgv; !slices.Equal(got, plain) {
+			if got := plan(without...).ServerArgv; !slices.Equal(got, plain) {
 				t.Errorf("after a launch with %v, one without it gets\n%v, want\n%v", typed, got, plain)
 			}
 		}

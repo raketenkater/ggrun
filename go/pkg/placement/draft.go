@@ -485,6 +485,9 @@ func applyParsedDraftModel(cfg *DraftConfig, target *ModelProfile, caps *detect.
 	// default so a long-context drafter does not consume VRAM that placement
 	// promised to the target model.
 	cfg.KVTypeDraft = defaultDraftKVType
+	if opts.FlashAttentionOff {
+		cfg.KVTypeDraft = "f16"
+	}
 	draftKVMB := computeKVTotalMB(&ModelProfile{
 		HeadCountKV:      draftInfo.HeadCountKV,
 		KeyLength:        draftInfo.KeyLength,

@@ -1702,6 +1702,9 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 	if err := resolveKVCacheTypeFlags(req); err != nil {
 		return nil, err
 	}
+	if err := fitCacheToFlashAttention(req); err != nil {
+		return nil, err
+	}
 	if req.BatchSizeSet && req.UBatchSizeSet && req.BatchSize < req.UBatchSize {
 		return nil, fmt.Errorf("--batch-size (%d) must be at least --ubatch-size (%d)", req.BatchSize, req.UBatchSize)
 	}
@@ -1903,6 +1906,28 @@ func resolveKVCacheTypeFlags(req *launchRequest) error {
 		return fmt.Errorf("--kv-quality: %w", err)
 	}
 	return nil
+}
+
+// fitCacheToFlashAttention gives an automatic cache the one kind of type the
+// server takes without flash attention: an uncompressed one.
+func fitCacheToFlashAttention(req *launchRequest) error {
+	if !flashAttentionOff(req) {
+		return nil
+	}
+	if quality := strings.TrimSpace(req.KVQuality); quality == "" || strings.EqualFold(quality, "auto") {
+		req.KVQuality = "f16"
+	}
+	switch kvType, _ := placement.NormalizeKVType(req.KVQuality); kvType {
+	case "f16", "bf16", "f32":
+		return nil
+	default:
+		return fmt.Errorf("--flash-attn off needs an uncompressed cache: use --kv-quality f16 with it, or leave --flash-attn out (the cache type is %s)", kvType)
+	}
+}
+
+// flashAttentionOff reports that the user runs the server without it.
+func flashAttentionOff(req *launchRequest) bool {
+	return req != nil && config.SaysOff(userValue(req.ExtraArgs, "flash-attn"))
 }
 
 func parsePositiveFlag(name, value string) (int, error) {
@@ -3271,6 +3296,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		KVPlacement:             effectiveKVPlacement(req.KVPlacement, req.ExtraArgs),
 		KVQuality:               req.KVQuality,
 		KVQualityV:              req.KVQualityV,
+		FlashAttentionOff:       flashAttentionOff(req),
 		CPUMode:                 req.CPUMode,
 		RamBudgetMB:             req.RamBudgetMB,
 		RAMLimitPercent:         req.RAMLimitPercent,
@@ -7443,6 +7469,9 @@ func requestedLaunchPolicyIdentity(req *launchRequest, model *placement.ModelPro
 	if req.SparseLookupLazy != "" {
 		// Appended only when set, so every existing scope key is unchanged.
 		values = append(values, "lookup-lazy="+req.SparseLookupLazy)
+	}
+	if flashAttentionOff(req) {
+		values = append(values, "flash-attn=off")
 	}
 	return controller.ScopeKey(values...)
 }

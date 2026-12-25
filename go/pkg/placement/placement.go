@@ -751,7 +751,11 @@ type Options struct {
 	// while KVQuality still sizes the unified plan. Used when a backend rejects
 	// a quantized V cache for an architecture whose K leg may still compress.
 	KVQualityV string
-	GPUs       []int // restrict to specific GPUs
+	// FlashAttentionOff is the user's choice. Without flash attention the server
+	// refuses a compressed V cache, also for a draft model; the caller sets
+	// KVQuality, the plan the draft's type.
+	FlashAttentionOff bool
+	GPUs              []int // restrict to specific GPUs
 	// PlacementPolicy is an internal candidate-generation hint. Empty/"link"
 	// keeps the stable fit-first policy; "memory" and "capacity" are bounded
 	// topology challengers which still pass the full ledger and live gates.
@@ -6461,7 +6465,7 @@ func defaultFlashAttention(model *ModelProfile, opts Options, kvPlacement string
 	// self-contradicting `--flash-attn on --no-kv-offload` command; for
 	// deepseek4 specifically that also silently re-opens the unbounded
 	// compute-buffer growth this flag exists to prevent (see [[Task #10]]).
-	return kvPlacement != "cpu"
+	return kvPlacement != "cpu" && !opts.FlashAttentionOff
 }
 
 func defaultContextSize(model *ModelProfile, caps *detect.Capabilities) int {
