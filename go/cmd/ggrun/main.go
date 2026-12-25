@@ -5391,8 +5391,8 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 	oracleArgs := ""
 	var admittedPlans []admittedPlan
 	var passedHost passedHostPlans
-	// backToPassed keeps the launch from ending, or from leaving the cards, over
-	// a re-plan while a plan with experts in RAM that passed its check is left.
+	// backToPassed keeps the launch from ending, or from another kind of plan,
+	// over a re-plan while a plan with experts in RAM that passed its check is left.
 	backToPassed := func() bool {
 		passed, passedArgs := passedHost.back(serverArgs, memoryRecovery)
 		if passed != nil {
@@ -5702,7 +5702,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 					req, cfg, model, be, caps, runtimeCaps, visibleToPhysical,
 					strategy, serverArgs, oomPenalty, preflight, memoryRecovery,
 				)
-				if (rerr != nil || !usesCardSubset(next)) && backToPassed() {
+				if (rerr != nil || !hostExpertCardPlan(next)) && backToPassed() {
 					continue
 				}
 				if rerr != nil {
@@ -6052,7 +6052,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 		if usesCardSubset(strategy) {
 			next, nextArgs, replanErr := replanCardSubset(req, cfg, model, be, caps, strategy, serverArgs,
 				map[int]int{device: oomOvershoot(caps, physicalGPUIndex(device, visibleToPhysical), allocMB)}, memoryRecovery)
-			if (replanErr != nil || !usesCardSubset(next)) && backToPassed() {
+			if (replanErr != nil || !hostExpertCardPlan(next)) && backToPassed() {
 				retries++
 				continue
 			}

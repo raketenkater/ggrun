@@ -143,7 +143,7 @@ func (p *passedHostPlans) next(req *launchRequest, cfg *config.Config, model *pl
 	p.plans = append(p.plans, passedHostPlan{strategy, append([]string(nil), args...)})
 	if best := p.best(recovery); search && !p.ended && best != nil {
 		opts.SkipPlacementCache = true
-		if next, err := placement.Compute(caps, model, opts); err == nil && usesCardSubset(next) {
+		if next, err := placement.Compute(caps, model, opts); err == nil && hostExpertCardPlan(next) {
 			claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
 			nextArgs := buildLaunchServerArgs(req, cfg, be, caps, model, next)
 			if placement.BetterHostExpertPlan(next, best.strategy) && !recovery.isRejected(nextArgs) {

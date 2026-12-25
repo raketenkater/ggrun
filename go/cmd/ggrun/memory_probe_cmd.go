@@ -162,7 +162,7 @@ func cmdMemoryProbe(args []string) {
 				req, cfg, model, be, caps, runtimeCaps, visibleToPhysical,
 				strategy, serverArgs, oomPenalty, outcome, recovery,
 			)
-			if replanErr != nil || !usesCardSubset(next) || attempt == maxAttempts {
+			if replanErr != nil || !hostExpertCardPlan(next) || attempt == maxAttempts {
 				if passed, _ := passedHost.back(serverArgs, recovery); passed != nil {
 					strategy, maxAttempts = passed, attempt+1
 					continue

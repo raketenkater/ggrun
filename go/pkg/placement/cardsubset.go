@@ -263,6 +263,7 @@ func planCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options
 	if cs.Cards > 0 {
 		p.minCard, p.maxCard = cs.Cards, min(cs.Cards, p.maxCard)
 	}
+	perSlot := 0
 	if p.auto {
 		qualities, err := autoContextQualityCandidates(model, opts)
 		if err != nil {
@@ -271,7 +272,7 @@ func planCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options
 		p.quality = qualities[0]
 		unlimited := opts
 		unlimited.AutoContextMax = 0
-		perSlot := min(cardSubsetContextFloor, autoContextCapForSlots(model, unlimited, 1))
+		perSlot = min(cardSubsetContextFloor, autoContextCapForSlots(model, unlimited, 1))
 		limit := p.cap(p.slots())
 		if limit < perSlot {
 			return nil, subsetForeignNote(fmt.Errorf("the context is limited to %d tokens, below the %d the cards are chosen for", limit, perSlot))
@@ -279,16 +280,23 @@ func planCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options
 		p.floor = min(perSlot*max(1, p.slots()), limit)
 	}
 
-	s, why, err := p.choose()
+	s, why, err := p.resident()
 	if errors.Is(err, errSubsetNoFit) {
-		p.minCard = max(1, cs.Cards) // a refusal may have raised it
-		if s, why = p.nearFit(); s == nil {
-			largest := p.largestResident()
-			if s := p.hostExperts(); s != nil {
-				return s, p.hostExpertsNote(s, largest)
-			}
-			return nil, p.noFitNote(largest)
+		largest := p.largestResident()
+		if s := p.hostExperts(); s != nil {
+			return s, p.hostExpertsNote(s, largest)
 		}
+		note := p.noFitNote(largest)
+		// Nothing holds the minimum for every typed slot. The slots stay as typed;
+		// sharing one minimum, every expert may still stay on the cards.
+		if perSlot == 0 || p.floor <= perSlot {
+			return nil, note
+		}
+		p = p.below(perSlot)
+		if s, why, err = p.resident(); err != nil {
+			return nil, note
+		}
+		why += fmt.Sprintf("; each of the %d slots gets %d tokens, below the minimum of %d, which fits nowhere", s.Parallel, s.ContextSize/s.Parallel, perSlot)
 	}
 	if s == nil {
 		// Anything but a lack of card memory is the general planner's to report.
@@ -306,6 +314,30 @@ func planCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options
 		}
 	}
 	return s, p.note(s, why)
+}
+
+// resident is a plan with every expert on the cards.
+func (p *subsetPlanner) resident() (*Strategy, string, error) {
+	s, why, err := p.choose()
+	if errors.Is(err, errSubsetNoFit) {
+		p.minCard = max(1, p.opts.CardSubset.Cards) // a refusal may have raised it
+		if s, why = p.nearFit(); s != nil {
+			err = nil
+		}
+	}
+	return s, why, err
+}
+
+// below is the planner for a smaller floor after nothing held this one. Plans of
+// this floor and their refusals are none of its business.
+func (p *subsetPlanner) below(floor int) *subsetPlanner {
+	cs := *p.opts.CardSubset
+	cs.Refused = slices.DeleteFunc(slices.Clone(cs.Refused), func(r CardSubsetRefusal) bool { return r.Plan.ContextSize >= p.floor })
+	less := *p
+	less.opts.CardSubset, less.opts.AutoContextMax = &cs, p.floor-1
+	less.floor, less.shortMB = floor, nil
+	less.model.MeasuredComputeCoefficient = 0 // hostExperts read the one of its own plans
+	return &less
 }
 
 // slots is the slot count the cards are chosen with. An automatic count is a
