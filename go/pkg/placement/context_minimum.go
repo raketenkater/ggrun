@@ -77,17 +77,24 @@ func raiseToAgentMinimum(caps *detect.Capabilities, model *ModelProfile, opts Op
 	if found.ContextFitTier == "gpu-resident" && !model.IsMoE {
 		limit = capContext
 	}
-	for _, quality := range qualities {
-		longer, err := fitAutomaticContext(caps, model, opts, quality, found.KVPlacement, shape, tier, limit)
-		if err != nil || longer == nil || longer.ContextSize <= found.ContextSize {
-			continue
-		}
-		if longer.ContextSize == limit && limit < capContext {
-			longer.ContextFitEvidence = "the minimum per agent"
-		}
-		longer.Fallback = opts.replacedPlan(settled)
-		if found = longer; found.ContextSize >= enough {
-			break
+	// The minimum itself is asked for first, in every type: the experts on the GPUs
+	// change with the context, so a plan may hold it where a shorter one, which a
+	// search meets first, does not fit.
+	for _, from := range []int{enough, settled.ContextSize} {
+		shape.minContext = from
+		for _, quality := range qualities {
+			if found.ContextSize >= enough {
+				break
+			}
+			longer, err := fitAutomaticContext(caps, model, opts, quality, found.KVPlacement, shape, tier, limit)
+			if err != nil || longer == nil || longer.ContextSize <= found.ContextSize {
+				continue
+			}
+			if longer.ContextSize == limit && limit < capContext {
+				longer.ContextFitEvidence = "the minimum per agent"
+			}
+			longer.Fallback = opts.replacedPlan(settled)
+			found = longer
 		}
 	}
 	// A dense plan with layers in RAM still goes on: with the cache in RAM all

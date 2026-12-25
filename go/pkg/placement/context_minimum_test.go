@@ -276,6 +276,36 @@ func TestAutomaticSlotsKeepDenseLayersOnTheGPU(t *testing.T) {
 	}
 }
 
+// Whether a plan fits does not follow the context alone: a smaller microbatch and
+// other experts in RAM come with it. These GPUs hold the minimum in the smaller
+// cache type, but not every shorter context, which a search meets first.
+func TestTheMinimumItselfIsAskedFor(t *testing.T) {
+	model := func() *ModelProfile {
+		m := minimumTestMoE(48, 335)
+		m.HeadCount, m.EmbeddingLength, m.HiddenSize, m.FeedForwardLength, m.ExpertFF = 16, 2048, 2048, 6144, 768
+		m.OutputBytes, m.TokenEmbdBytes = 273<<20, 164<<20
+		m.NonExpertBytes = m.OutputBytes + m.TokenEmbdBytes
+		for i := range m.NonExpertLayerBytes {
+			m.NonExpertLayerBytes[i] = 25 << 20
+			m.NonExpertBytes += m.NonExpertLayerBytes[i]
+		}
+		m.SizeBytes = m.NonExpertBytes + m.ExpertBytes
+		m.TotalSizeMB = int(m.SizeBytes >> 20)
+		return m
+	}
+	caps, opts := minimumTestCaps(7200, 12288, 12288), minimumTestOptions(t)
+	refused := 0
+	for context := AgentContextMinimum / 2; context < AgentContextMinimum; context += contextGranularity {
+		if s, err := computeResolvedStrategy(caps, model(), automaticContextCandidateOptions(opts, context, "q4_0", "gpu", 1)); err != nil || s.MMapRequired {
+			refused++ // or its experts would be paged from disk
+		}
+	}
+	got := mustCompute(t, caps, model(), opts)
+	if refused == 0 || got.ContextSize != AgentContextMinimum || got.KVPlacement != "gpu" || got.KVType != "q4_0" || got.MMapRequired {
+		t.Errorf("%d shorter contexts do not fit; the plan has %d tokens in %s on %s", refused, got.ContextSize, got.KVType, got.KVPlacement)
+	}
+}
+
 // Slots that the minimum took leave room. With experts in RAM it goes to a larger
 // microbatch or more experts on the GPU before context above the minimum, and to
 // the context when it is enough for neither.
