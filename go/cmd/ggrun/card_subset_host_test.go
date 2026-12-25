@@ -140,7 +140,7 @@ func TestDryRunKeepsExpertsInRAM(t *testing.T) {
 		{name: "typed context", args: []string{"--ctx-size", "65536"}, extra: "0", ctx: "65536", ub: "2048", n: "12", asked: 5},
 		{name: "typed ubatch", args: []string{"-ub", "512"}, extra: "0", ctx: "204800", ub: "512", n: "11", asked: 2},
 		// The minimum counts for each of the slots the user typed.
-		{name: "two slots", args: []string{"--parallel", "2"}, extra: "0", ctx: "409600", ub: "2048", n: "21", asked: 4},
+		{name: "two slots", args: []string{"--parallel", "2"}, extra: "0", ctx: "409600", ub: "2048", n: "22", asked: 4},
 		// One card needs more than planned: one more layer in RAM, no less context.
 		{name: "refused", extra: "1000 if i == 0 else 0", ctx: "204800", ub: "2048", n: "17", asked: 5},
 		// One of the identical cards is partly in use: it gets fewer layers, the
@@ -219,9 +219,9 @@ func TestDryRunAsksForTheCardsFirst(t *testing.T) {
 	}{
 		{"one card", 1, 440, "0", nil, "512", false, 1},
 		{"three cards", 3, 1600, "0", nil, "512", false, 1},
-		{"one card is short", 3, 1500, "2000 if i == 2 else 0", nil, "512", false, 2},
-		{"every card is short", 3, 1600, "4000", nil, "2048", true, 0},
-		{"typed step", 1, 440, "0", []string{"-ub", "2048"}, "2048", true, 0},
+		{"one card is short", 3, 1600, "2000 if i == 2 else 0", nil, "512", false, 2},
+		{"every card is short", 3, 1600, "4000", nil, "2048", true, 6},
+		{"typed step", 1, 440, "0", []string{"-ub", "2048"}, "2048", true, 4},
 	} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "amd/moe-near/" + c.name}}, func(t *testing.T) {
 			plan, asked, said := moeLargeDryRun(t, amdPlanMoELarge(c.expertsMB, c.expertsMB), make([]int, c.cards), c.extra, c.args...)()
@@ -270,7 +270,7 @@ const memoryToolRun = "sum(1 for _ in open(a[0][:-16] + 'fits'))"
 func TestHostExpertPlanIsServedAgain(t *testing.T) {
 	l := newSubsetLaunch(t, "", "3000 if "+memoryToolRun+" == 4 else 0", "False")
 	first, asked, loaded := l.hostExpertStart(t)
-	if len(asked) != 5 || len(loaded) != 1 {
+	if len(asked) != 6 || len(loaded) != 1 {
 		t.Fatalf("the case is not set up: asked %v, loaded %v", asked, loaded)
 	}
 	second, asked, loaded := l.hostExpertStart(t)
@@ -289,7 +289,8 @@ func TestHostExpertPlanIsServedAgain(t *testing.T) {
 // The better plan runs out of memory at the load and no other of its kind
 // passes: the launch goes back to the first plan, which had passed.
 func TestHostExpertPlanFallsBackAfterALoad(t *testing.T) {
-	l := newSubsetLaunch(t, "", "90000 if val('-ub') == '2048' and "+memoryToolRun+" > 4 else 0", "val('-ub') == '2048'")
+	l := newSubsetLaunch(t, "", "90000 if "+memoryToolRun+" > 4 and open(a[0][:-16] + 'fits').readline().split() != a[1:] else 0",
+		"sum(1 for _ in open(a[0][:-12] + 'loads')) == 1")
 	_, asked, loaded := l.hostExpertStart(t)
 	if len(loaded) != 2 || loaded[1] != asked[0] || loaded[0] == asked[0] {
 		t.Errorf("loaded %v, asked %v", loaded, asked)

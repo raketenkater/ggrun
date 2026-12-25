@@ -136,7 +136,7 @@ func oneLaunchInputs(t *testing.T, host oneLaunchHost, model *placement.ModelPro
 		t.Fatalf("parse %v: %v", args, err)
 	}
 	in = goldenPlanInputs(t, model.Basename, model, be(), nil)
-	root := fakeMI50Sysfs(t, len(amdPlanLinks), false, host.usedMB...)
+	root := fakeMI50Sysfs(t, len(amdPlanLinks), false)
 	name := host.inventory
 	if name == "" {
 		name = "gpu24" // amdPlanHost takes only the CPU from it
@@ -152,14 +152,15 @@ func oneLaunchInputs(t *testing.T, host oneLaunchHost, model *placement.ModelPro
 		t.Cleanup(func() { amdgpuSysfsRoot, hostPCIDisplays = savedRoot, savedDisplays })
 		amdPlanHost(t, &in, len(host.devices), nil, root)
 		amdgpuSysfsRoot, hostPCIDisplays = root, in.HostDisplays
+		listing := strings.SplitAfter(mi50HIPListing(make([]int, len(host.devices))), "\n")
 		for k := range host.devices {
 			newFakeCard(t, root, mi50Address(k), 110)
+			if k < len(host.usedMB) && host.usedMB[k] > 0 {
+				writeSysfs(t, filepath.Join(root, "sys", "bus", "pci", "devices", mi50Address(k)), "mem_info_vram_used", strconv.Itoa(host.usedMB[k]<<20))
+				listing[k+1] = strings.Replace(listing[k+1], "32700 MiB free", fmt.Sprintf("%d MiB free", 32700-host.usedMB[k]), 1)
+			}
 		}
 		resetStartHooks(t)
-		listing := strings.SplitAfter(mi50HIPListing(make([]int, len(host.devices))), "\n")
-		for k, used := range host.usedMB {
-			listing[k+1] = strings.Replace(listing[k+1], "32700 MiB free", fmt.Sprintf("%d MiB free", 32700-used), 1)
-		}
 		fakeAdmissionListing(t, strings.Join(listing, ""), nil)
 	}
 	if reserved != nil {

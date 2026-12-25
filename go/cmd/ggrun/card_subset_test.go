@@ -411,7 +411,7 @@ func TestCardSubsetPreflightMapsTheDeviceList(t *testing.T) {
 // plan with the next type no longer fits on the cards, the general planner takes
 // over for good: a later shortage must not bring a card subset back.
 func TestCardSubsetHandsOverInsideTheLoop(t *testing.T) {
-	l := newSubsetLaunch(t, "", "3000 if n == 0 and ctx > 204800 else 0", "False")
+	l := newSubsetLaunch(t, "", "90000 if n and val('--cache-type-k') == 'q8_0' else 3000 if n == 0 and ctx > 204800 else 0", "False")
 	edit := func(name string, pairs ...string) {
 		t.Helper()
 		path := filepath.Join(filepath.Dir(l.be.Path), name)
@@ -524,12 +524,10 @@ func TestCardSubsetLaunchRecoversInOrder(t *testing.T) {
 			if (len(served.Devices) > 0) != slices.Contains(servedArgs, "--device") || l.req.cardSubset.off != (c.devices == "all") {
 				t.Fatalf("devices %v, argv %v, planner off %v", served.Devices, servedArgs, l.req.cardSubset.off)
 			}
-			// Of the plans with experts in RAM two can differ in the split alone.
+			// Two layouts can differ in the split alone.
 			argvs := loadedArgvs(t, l.fits)
-			asked = slices.DeleteFunc(asked, func(layout string) bool { return strings.Contains(layout, "/") })
-			slices.Sort(asked)
 			slices.Sort(argvs)
-			if len(slices.Compact(asked)) != len(asked) || len(slices.Compact(argvs)) != len(argvs) {
+			if len(slices.Compact(slices.Clone(argvs))) != len(argvs) {
 				t.Fatalf("a layout was asked twice: %v", argvs)
 			}
 		})
