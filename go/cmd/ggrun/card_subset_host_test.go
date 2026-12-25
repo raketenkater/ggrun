@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/raketenkater/ggrun/pkg/backends"
+	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/placement"
 	"github.com/raketenkater/ggrun/pkg/server"
 )
@@ -84,8 +85,9 @@ print("Host", 730 + sum(EXPERTS[:host]), 0, 6 * ctx * ub // 2**20 + 100 * ub // 
 `
 
 // moeLargeDryRun is a dry run of such a model on cards with so much memory in
-// use, to be run once or again. asked are the argvs the memory tool was given.
-func moeLargeDryRun(t *testing.T, model *placement.ModelProfile, usedMB []int, extra string, args ...string) (dryRun func() (plan *launchPlan, asked []string, said string)) {
+// use, to be run once or again, also with another amount of free RAM. asked are
+// the argvs the memory tool was given.
+func moeLargeDryRun(t *testing.T, model *placement.ModelProfile, usedMB []int, extra string, args ...string) (dryRun func(freeRAMMB ...int) (plan *launchPlan, asked []string, said string)) {
 	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 runs the memory tool")
@@ -107,9 +109,17 @@ func moeLargeDryRun(t *testing.T, model *placement.ModelProfile, usedMB []int, e
 			t.Fatal(err)
 		}
 	}
-	return func() (plan *launchPlan, asked []string, said string) {
+	detected := in.Detect
+	return func(freeRAMMB ...int) (plan *launchPlan, asked []string, said string) {
 		t.Helper()
 		_ = os.Remove(log)
+		in.Detect = func() (*detect.Capabilities, error) {
+			caps, err := detected()
+			if len(freeRAMMB) > 0 {
+				caps.RAM.FreeMB = freeRAMMB[0]
+			}
+			return caps, err
+		}
 		req, err := parseLaunchArgs(args)
 		if err != nil {
 			t.Fatal(err)
@@ -210,6 +220,30 @@ func TestDryRunHandsOverToTheGeneralPlanner(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The plan saved on a day with more free RAM does not fit: the start ends with
+// the plan it makes without a saved one, not with a smaller one or the general
+// planner's.
+func TestDryRunWithLessRAMThanTheSavedPlanNeeds(t *testing.T) {
+	launchOrderTestEnv(t)
+	oneLaunchFakeSMI(t)
+	launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "amd/moe-large/less RAM"}}, func(t *testing.T) {
+		dryRun := moeLargeDryRun(t, amdPlanMoELarge(4160, 5400), make([]int, 6), "0", "--cgroup-headroom", "4096")
+		want := map[int][]string{75000: nil, 87500: nil}
+		for free := range want {
+			plan, _, _ := dryRun(free)
+			want[free] = plan.ServerArgv
+		}
+		saved, _, _ := dryRun()
+		saveVerifiedConfigForLaunch(saved.Config, saved.Req, saved.Model, saved.Backend, saved.Caps, saved.Strategy, saved.ServerArgv)
+		for free, argv := range want {
+			plan, _, said := dryRun(free)
+			if !hostExpertCardPlan(plan.Strategy) || slices.Equal(argv, saved.ServerArgv) || !slices.Equal(plan.ServerArgv, argv) {
+				t.Errorf("%d MiB free: %s\nargv: %s\nwithout a saved plan: %s", free, said, strings.Join(plan.ServerArgv, " "), strings.Join(argv, " "))
+			}
+		}
+	})
 }
 
 // A layout asked for once (GGRUN_PLANNER_LAYOUT) is replayed for that request
