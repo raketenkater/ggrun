@@ -1637,7 +1637,9 @@ func NewCalibrationScopeKey(model *ModelProfile, caps *detect.Capabilities, opts
 		KVType:              kvType,
 		GPUSet:              specGPUSet(opts.GPUs),
 		BasePlacement:       basePlacement,
-		MemoryPolicy: fmt.Sprintf("ram=%d,pct=%d,ram-head=%d,vram-head=%d,no-mmap=%t,force-mmap=%t,measured-buffers=%t,auto-ctx-max=%d,auto-parallel=%t,ctx-min=%d",
+		// slot-target is the chosen minimum context per slot. Without one it is 0,
+		// so every such key hashes as it did before.
+		MemoryPolicy: fmt.Sprintf("ram=%d,pct=%d,ram-head=%d,vram-head=%d,no-mmap=%t,force-mmap=%t,measured-buffers=%t,auto-ctx-max=%d,auto-parallel=%t,slot-target=%d",
 			opts.RamBudgetMB, opts.RAMLimitPercent, opts.RAMHeadroomMB, opts.VRAMHeadroomMB,
 			opts.NoMMap, opts.ForceMMap, opts.RequireMeasuredBuffers,
 			opts.AutoContextMax, opts.AutoParallel, opts.ContextMinimum),
