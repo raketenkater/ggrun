@@ -4631,7 +4631,7 @@ func claudeProfileLabel(profile string) string {
 	case "agent-interactive":
 		return "agent-interactive (1 foreground agent)"
 	case "agent-parallel":
-		return "agent-parallel (4 workflow slots)"
+		return "agent-parallel (up to 4 workflow slots)"
 	default:
 		return "default (automatic)"
 	}
@@ -4654,7 +4654,7 @@ func (m Model) prelaunchParallelLabel() string {
 		case "agent-interactive":
 			return "agent-interactive (1 foreground slot)"
 		case "agent-parallel":
-			return "agent-parallel (4 workflow slots)"
+			return "agent-parallel (up to 4 workflow slots)"
 		default:
 			if m.parallel == "" || m.parallel == "1" {
 				return "automatic (resolved for this model at launch)"

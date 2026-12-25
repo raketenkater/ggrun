@@ -205,12 +205,12 @@ What ggrun decides unless you set it: with the flag for one launch, with the key
 
 | Flag | Config key | Automatic | What it does |
 |---|---|---|---|
-| `--ctx-size` | `CTX_SIZE` | the largest that fits | fit, max or a number of tokens |
+| `--ctx-size` | `CTX_SIZE` | the largest the GPUs hold, --ctx-min at least where possible | fit, max or a number of tokens |
 | `--ctx-min` | `CTX_MIN` | 204800, or the model's own limit | tokens an automatic context gives each agent at least, if this computer holds them |
-| `--kv-placement` | `KV_PLACEMENT` | GPU when everything fits | where the context cache lives |
-| `--kv-quality` | `KV_QUALITY` | by model, mostly q8_0 | high, mid, low or an exact llama.cpp type such as q5_1 |
+| `--kv-placement` | `KV_PLACEMENT` | the GPUs as long as they hold it, else RAM | where the context cache lives |
+| `--kv-quality` | `KV_QUALITY` | q8_0 for most models, smaller when the context needs it | high, mid, low or an exact llama.cpp type such as q5_1 |
 | `--swa-full` | `SWA_FULL` | off | keep the whole sliding-window cache for more prompt-cache hits |
-| `--parallel` | `PARALLEL` | 1, more for Claude Code | requests served at the same time |
+| `--parallel` | `PARALLEL` | 1, up to 4 for Claude Code | requests served at the same time |
 | `--flash-attn` | `FLASH_ATTN` | on, unless the cache is in RAM | faster attention with less memory; off needs an uncompressed cache |
 | `--context-shift` | `CONTEXT_SHIFT` | off where the backend allows it | drop the oldest part of a full context instead of an error |
 | `--kv-offload` | none | follows KV placement | the server's own switch for the cache on the GPU |
@@ -220,7 +220,7 @@ What ggrun decides unless you set it: with the flag for one launch, with the key
 | Flag | Config key | Automatic | What it does |
 |---|---|---|---|
 | `--batch-size` | `BATCH_SIZE` | 2048 to 8192, by what fits one card | prompt tokens handed over at once |
-| `--ubatch-size` | `UBATCH_SIZE` | 512 or 1024, by what fits one card | prompt tokens computed in one step; more read faster and need more memory |
+| `--ubatch-size` | `UBATCH_SIZE` | 512 to 2048, by what fits the cards | prompt tokens computed in one step; more read faster and need more memory |
 | `--threads` | `THREADS` | the physical cores | threads for writing and reading |
 | `--threads-batch` | `THREADS_BATCH` | same as CPU threads | threads for reading the prompt |
 

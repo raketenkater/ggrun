@@ -238,8 +238,8 @@ Launch flags:
                        print JSON, and stop
 
 Options of a launch. Without one, or with "auto", ggrun decides as the brackets say. The terminal
-interface has a row for each, and "ggrun config" lists the keys that save one for every launch.
-Any other flag goes to the server.
+interface has a row for each, and "ggrun config set" saves one for every launch and lists those
+it can save. Any other flag goes to the server.
 ` + optionsHelp(false)
 }
 

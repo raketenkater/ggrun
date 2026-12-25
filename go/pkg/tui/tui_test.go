@@ -1480,7 +1480,7 @@ func TestPrelaunchClaudeSlotWordingMatchesProfilePolicy(t *testing.T) {
 	parallel := base
 	parallel.claudeProfile = "agent-parallel"
 	view = parallel.viewPrelaunch()
-	if !strings.Contains(view, "Parallel:       agent-parallel (4 workflow slots)") {
+	if !strings.Contains(view, "Parallel:       agent-parallel (up to 4 workflow slots)") {
 		t.Fatalf("parallel prelaunch policy missing or inaccurate: %q", view)
 	}
 }

@@ -404,7 +404,7 @@ func TestAdvancedScreenByKeys(t *testing.T) {
 	}
 
 	press("esc", "s", "a") // Esc leaves the first-run page
-	if view := u.View(); !strings.Contains(view, "═══ Advanced ═══") || !strings.Contains(view, "auto (512 or 1024, by what fits one card)") {
+	if view := u.View(); !strings.Contains(view, "═══ Advanced ═══") || !strings.Contains(view, "auto (512 to 2048, by what fits the cards)") {
 		t.Fatalf("the Advanced screen does not show the automatic value:\n%s", view)
 	}
 	at("Flash attention")
