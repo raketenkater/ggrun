@@ -231,7 +231,7 @@ What ggrun decides unless you set it: with the flag for one launch, with the key
 | `--spec-draft-n-max` | `SPEC_DRAFT_N_MAX` | by draft model | tokens guessed at most in one step |
 | `--spec-draft-ngl` | `SPEC_DRAFT_NGL` | all | layers of the draft model kept in GPU memory |
 | `--device-draft` | none | chosen by the planner | device of the draft model, as the server lists it |
-| `--force-spec-moe` | `FORCE_SPEC_MOE` | off | allow n-gram guessing for a MoE model |
+| `--force-spec-moe` | `FORCE_SPEC_MOE` | off | allow guessing by n-gram, draft model and EAGLE-3 for a MoE model |
 | `--vision` | `VISION` | off | load the image projector |
 | `--mmproj` | none | found beside the model or downloaded | GGUF file of the image projector |
 

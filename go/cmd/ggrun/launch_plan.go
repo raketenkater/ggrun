@@ -222,6 +222,10 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	if line := plannerWithoutEffect(req, caps, model); line != "" {
 		note(planNote{Stream: planStderr, Text: tag + line + "\n"})
 	}
+	spec := placement.Options{SpecMode: req.SpecMode, ForceSpecMoE: req.ForceSpecMoE, BackendTag: backendDialect(be), BackendHelp: be.Help}
+	if why := placement.SpecLeftOut(model, caps, spec); why != "" {
+		note(planNote{Stream: planStderr, Text: "[spec] " + req.SpecMode + " is left out: " + why + "\n"})
+	}
 	// The first plan and every re-plan below use it.
 	computeStrategy := func(candidate *launchRequest) (*placement.Strategy, error) {
 		return firstStrategy(candidate, cfg, model, be, caps, in.Policy.Launch)

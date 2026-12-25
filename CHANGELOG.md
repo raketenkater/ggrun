@@ -38,6 +38,7 @@
 - TUI: Settings → Advanced (`s`, then `a`) for options that have no row elsewhere, and More options (`o` on the page of a model) for what one launch can set but no config file: cards, placement, draft model and projector file.
 - `auto` as the value of a flag or config key gives that value back to ggrun, also in the rows of the TUI's Settings, where Context now takes a number.
 - `--cache-ram 0` and `CACHE_RAM=0` run without a prompt cache in RAM.
+- One line says why a chosen `--spec` mode is left out: no GPU, a MoE model without `--force-spec-moe`, or a backend without n-gram drafting.
 - A `--calibrate-time` longer than the last one repeats a speed search that ran out of time.
 - After a temperature stop because an AMD card's sensor became unreadable while serving, ggrun restarts the server under a new watchdog once every sensor, the power cap and the fan service pass the start check again; any other temperature stop stays final.
 

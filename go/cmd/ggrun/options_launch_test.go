@@ -357,24 +357,30 @@ func TestOneLaunchPlanWithSettings(t *testing.T) {
 	}
 }
 
-// A typed layout or planner says so where that planner does not look. A saved one
-// is meant for every model.
-func TestPlannerFlagWithoutEffectSaysSo(t *testing.T) {
+// An option that this launch cannot use is named with the reason. A saved layout
+// is meant for every model and stays silent.
+func TestOptionWithoutEffectSaysSo(t *testing.T) {
 	launchOrderTestEnv(t)
-	const amd, noEffect = "--gpus amd:0,amd:1,amd:2,amd:3,amd:4,amd:5 ", " has no effect here: only MoE models on AMD cards are placed that way\n"
+	const amd = "--gpus amd:0,amd:1,amd:2,amd:3,amd:4,amd:5 "
+	const notPlaced = " has no effect here: only MoE models on AMD cards are placed that way\n"
+	const notForced = " is left out: for a MoE model --force-spec-moe must allow it\n"
 	for _, c := range []struct {
 		name, file, args string
-		want             string // before noEffect; "" is no line
+		want             string // the line; "" is none
 		host             oneLaunchHost
 		model            func() *placement.ModelProfile
 	}{
-		{"nvidia, layout", "", "--planner-layout layer:4", "--planner-layout layer:4", oneLaunchNVIDIA3, amdPlanMoESmall},
-		{"nvidia, subset", "", "--planner subset", "--planner subset", oneLaunchNVIDIA24, amdPlanDense27B},
+		{"nvidia, layout", "", "--planner-layout layer:4", "--planner-layout layer:4" + notPlaced, oneLaunchNVIDIA3, amdPlanMoESmall},
+		{"nvidia, subset", "", "--planner subset", "--planner subset" + notPlaced, oneLaunchNVIDIA24, amdPlanDense27B},
 		{"nvidia, general", "", "--planner general", "", oneLaunchNVIDIA24, amdPlanDense27B},
 		{"nvidia, automatic", "", "--planner auto", "", oneLaunchNVIDIA24, amdPlanDense27B},
 		{"nvidia, saved", "PLANNER_LAYOUT=layer:4", "", "", oneLaunchNVIDIA24, amdPlanDense27B},
-		{"amd, dense model", "", amd + "--planner-layout layer:4", "--planner-layout layer:4", oneLaunchAMD6, amdPlanDense27B},
+		{"amd, dense model", "", amd + "--planner-layout layer:4", "--planner-layout layer:4" + notPlaced, oneLaunchAMD6, amdPlanDense27B},
 		{"amd, MoE model", "", amd + "--planner-layout layer:4", "", oneLaunchAMD6Lazy, amdPlanMoENgram},
+		{"n-gram draft, MoE model", "", "--spec ngram", "[spec] ngram" + notForced, oneLaunchNVIDIA3, amdPlanMoESmall},
+		{"saved draft model, MoE model", "SPEC=draft", "", "[spec] draft" + notForced, oneLaunchNVIDIA3, amdPlanMoESmall},
+		{"n-gram draft, allowed", "FORCE_SPEC_MOE=on", "--spec ngram", "", oneLaunchNVIDIA3, amdPlanMoESmall},
+		{"n-gram draft, dense model", "", "--spec ngram", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.name}}, func(t *testing.T) {
 			optionConfigFile(t, c.file)
@@ -387,8 +393,11 @@ func TestPlannerFlagWithoutEffectSaysSo(t *testing.T) {
 				t.Fatal(planErr)
 			}
 			t.Cleanup(plan.discardScratch)
-			if said := notes.String(); strings.Contains(said, noEffect) != (c.want != "") || !strings.Contains(said, c.want) {
-				t.Errorf("want %q, said:\n%s", c.want, said)
+			said := notes.String()
+			for _, line := range []string{notPlaced, notForced} {
+				if strings.Contains(said, line) != strings.HasSuffix(c.want, line) || !strings.Contains(said, c.want) {
+					t.Errorf("want %q, said:\n%s", c.want, said)
+				}
 			}
 		})
 	}

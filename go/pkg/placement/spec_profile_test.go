@@ -8,6 +8,47 @@ import (
 	"github.com/raketenkater/ggrun/pkg/detect"
 )
 
+// A chosen mode that is never tried has a reason in words; one without a reason
+// is tried.
+func TestSpecLeftOutNamesWhatIsNeverTried(t *testing.T) {
+	cards, none := &detect.Capabilities{GPUs: []detect.GPU{{VRAMTotalMB: 24576}}}, &detect.Capabilities{}
+	const noGPU, forced, noNgram = "it needs a GPU", "for a MoE model --force-spec-moe must allow it", "this backend has no n-gram drafting"
+	for _, c := range []struct {
+		mode, help string
+		caps       *detect.Capabilities
+		moe, force bool
+		want       string
+	}{
+		{"off", "", none, true, false, ""},
+		{"auto", "", none, true, false, ""},
+		{"ngram", "ngram-map-k", none, false, false, noGPU},
+		{"mtp", "draft-mtp", none, false, false, noGPU},
+		{"mtp", "draft-mtp", cards, true, false, ""},
+		{"dflash", "draft-dflash", cards, true, false, ""},
+		{"draft", "", cards, true, false, forced},
+		{"eagle3", "eagle3", cards, true, false, forced},
+		{"ngram", "ngram-map-k", cards, true, false, forced},
+		{"ngram", "ngram-map-k", cards, true, true, ""},
+		{"ngram", "ngram-map-k", cards, false, false, ""},
+		{"ngram-k4v", "ngram-map-k4v", cards, false, false, ""},
+		{"ngram", "ngram-mod", cards, false, false, ""},
+		{"ngram-mod", "draft-mtp", cards, false, false, noNgram},
+		{"ngram", "", cards, false, false, ""},
+	} {
+		target := &ModelProfile{Path: filepath.Join(t.TempDir(), "m.gguf"), IsMoE: c.moe}
+		opts := Options{SpecMode: c.mode, BackendTag: "llama", BackendHelp: c.help, ForceSpecMoE: c.force}
+		if got := SpecLeftOut(target, c.caps, opts); got != c.want {
+			t.Errorf("%+v: %q", c, got)
+		}
+		if c.want == "" && !isNgramMode(c.mode) {
+			continue // a try looks for files
+		}
+		if tried := ComputeDraft(target, c.caps, opts).Type != DraftNone; tried != (c.want == "") {
+			t.Errorf("%+v: tried %v", c, tried)
+		}
+	}
+}
+
 func TestSpecPerformanceProfileRoundTripAndExactScope(t *testing.T) {
 	dir := t.TempDir()
 	companion := filepath.Join(dir, "mtp.gguf")
