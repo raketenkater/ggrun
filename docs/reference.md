@@ -44,6 +44,7 @@ Flags ggrun does not know are passed to the backend.
 | `--ctx` | yes |
 | `--ctx-checkpoints` | yes |
 | `--ctx-checkpoints-interval` | yes |
+| `--ctx-min` | yes |
 | `--ctx-size` | yes |
 | `--device` | yes |
 | `--device-draft` | yes |
@@ -205,6 +206,7 @@ What ggrun decides unless you set it: with the flag for one launch, with the key
 | Flag | Config key | Automatic | What it does |
 |---|---|---|---|
 | `--ctx-size` | `CTX_SIZE` | the largest that fits | fit, max or a number of tokens |
+| `--ctx-min` | `CTX_MIN` | 204800, or the model's own limit | tokens an automatic context gives each agent at least, if this computer holds them |
 | `--kv-placement` | `KV_PLACEMENT` | GPU when everything fits | where the context cache lives |
 | `--kv-quality` | `KV_QUALITY` | by model, mostly q8_0 | high, mid, low or an exact llama.cpp type such as q5_1 |
 | `--swa-full` | `SWA_FULL` | off | keep the whole sliding-window cache for more prompt-cache hits |
@@ -352,6 +354,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 | `LLM_OP_OFFLOAD` | `GGRUN_OP_OFFLOAD` |
 | `LLM_CPU_RANGE` | `GGRUN_CPU_RANGE` |
 | `LLM_CTX_SIZE` | `GGRUN_CTX_SIZE` |
+| `LLM_CTX_MIN` | `GGRUN_CTX_MIN` |
 | `LLM_KV_PLACEMENT` | `GGRUN_KV_PLACEMENT` |
 | `LLM_KV_QUALITY` | `GGRUN_KV_QUALITY` |
 | `LLM_SWA_FULL` | `GGRUN_SWA_FULL` |
@@ -468,6 +471,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `GGRUN_CPU_ONLY`
 - `GGRUN_CPU_RANGE`
 - `GGRUN_CTX_CHECKPOINTS`
+- `GGRUN_CTX_MIN`
 - `GGRUN_CTX_SIZE`
 - `GGRUN_DOWNLOADER`
 - `GGRUN_EXPERIMENTAL_AMD`
@@ -559,6 +563,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `LLM_CPU_ONLY`
 - `LLM_CPU_RANGE`
 - `LLM_CTX_CHECKPOINTS`
+- `LLM_CTX_MIN`
 - `LLM_CTX_SIZE`
 - `LLM_FIRST_START_TEST`
 - `LLM_FIRST_START_TEST_TIME`

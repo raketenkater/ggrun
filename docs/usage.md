@@ -115,8 +115,9 @@ without wrapper changes.
 ## Context size
 
 Without `--ctx-size`, a launch aims for at least 204,800 tokens for every slot
-(`--parallel`), or the model's own limit if that is lower. ggrun looks for them in this
-order:
+(`--parallel`), or the model's own limit if that is lower. `--ctx-min N` (`CTX_MIN` in the
+config) sets another minimum; with a smaller one fewer experts go to RAM. ggrun looks for
+these tokens in this order:
 
 1. with the cache on the GPUs, in every allowed cache type and with more experts in RAM;
 2. with the cache in RAM, which is slower. A dense model that fits on the GPUs skips this
@@ -134,6 +135,9 @@ GPUs before more context. A typed `--parallel` is kept.
 A typed `--ctx-size` is used as it is. Its cache follows the same order: on the GPUs if
 any allowed cache type fits there, with experts in RAM as needed, otherwise in RAM. A
 typed `--kv-placement` or `--kv-quality` is always kept.
+
+`ggrun daemon` plans without a minimum, also when `CTX_MIN` is set: it has no second try
+for a plan that does not start.
 
 ## AMD cards (experimental)
 

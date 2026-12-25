@@ -1101,6 +1101,13 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			case "--ctx", "-ctx", "--ctx-size", "-c":
 				req.CtxFlag = val
 				continue
+			case "--ctx-min":
+				minimum, err := parsePositiveFlag(key, val)
+				if err != nil {
+					return nil, err
+				}
+				req.contextMinimum = minimum
+				continue
 			case "--kv", "-kv", "--kv-placement":
 				req.KVPlacement = val
 				continue
@@ -1379,6 +1386,14 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 				return nil, err
 			}
 			req.CtxFlag = v
+		case "--ctx-min":
+			v, err := next()
+			if err != nil {
+				return nil, err
+			}
+			if req.contextMinimum, err = parsePositiveFlag(a, v); err != nil {
+				return nil, err
+			}
 		case "--kv", "-kv", "--kv-placement":
 			v, err := next()
 			if err != nil {
@@ -7502,6 +7517,9 @@ func requestedLaunchPolicyIdentity(req *launchRequest, model *placement.ModelPro
 	}
 	if req.cacheRAMSet && req.CacheRAMMB == 0 {
 		values = append(values, "cache-ram=off")
+	}
+	if req.contextMinimum > 0 {
+		values = append(values, "ctx-min="+strconv.Itoa(req.contextMinimum))
 	}
 	return controller.ScopeKey(values...)
 }

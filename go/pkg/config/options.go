@@ -119,6 +119,9 @@ var Options = []Option{
 
 	{Name: "ctx-size", Group: "Context and cache", Label: "Context", Kind: Text, Values: []string{Auto}, Automatic: "the largest that fits",
 		Help: "fit, max or a number of tokens", Flags: []string{"--ctx-size", "--ctx", "-ctx", "-c"}, Key: "CTX_SIZE", Screen: SettingsScreen},
+	{Name: "ctx-min", Group: "Context and cache", Label: "Smallest automatic context", Kind: Number, Min: 1, Automatic: "204800, or the model's own limit",
+		Help: "tokens an automatic context gives each agent at least, if this computer holds them", Flags: []string{"--ctx-min"}, Key: "CTX_MIN", Screen: AdvancedScreen,
+		More: "Claude Code needs 24576 for its own prompt: where ggrun chooses the number of requests, less counts as that."},
 	{Name: "kv-placement", Group: "Context and cache", Label: "KV placement", Kind: Choice, Values: []string{Auto, "gpu", "cpu"}, Automatic: "GPU when everything fits",
 		Help: "where the context cache lives", Flags: []string{"--kv-placement", "--kv", "-kv"}, Key: "KV_PLACEMENT", Screen: SettingsScreen},
 	{Name: "kv-quality", Group: "Context and cache", Label: "KV quality", Kind: Text, Values: []string{Auto}, Automatic: "by model, mostly q8_0",
@@ -500,11 +503,8 @@ var clashes = []struct {
 	refused       bool                            // when both are typed
 }{
 	// The server would lower the step to the batch.
-	{first: "ubatch-size", second: "batch-size", when: func(ubatch, batch string) bool {
-		u, _ := strconv.Atoi(ubatch)
-		b, err := strconv.Atoi(batch)
-		return err == nil && b < u
-	}},
+	{first: "ubatch-size", second: "batch-size", when: larger},
+	{first: "ctx-min", second: "ctx-size", when: larger, refused: true}, // the size is no automatic one
 	{first: "kv-placement", second: "kv-offload", when: func(place, offload string) bool { return (place == "gpu") != (offload == "on") }},
 	// The server refuses both pairs. A saved "off" that has given way to the split
 	// leaves the cache type alone.
@@ -537,6 +537,13 @@ var claudeKeys = []string{"CLAUDE_REVIEWER", "CLAUDE_PROFILE", "CLAUDE_MAX_ACTIV
 func always(_, _ string) bool { return true }
 
 func noGPU(cpu, _ string) bool { return cpu == "on" }
+
+// larger reports two numbers of which the first is the larger one.
+func larger(first, second string) bool {
+	a, _ := strconv.Atoi(first)
+	b, err := strconv.Atoi(second)
+	return err == nil && b < a
+}
 
 // SaysOff reports a value that switches a server flag off, in the server's words.
 func SaysOff(value string) bool {

@@ -671,6 +671,35 @@ func TestNoPromptCacheIsAChoice(t *testing.T) {
 	}
 }
 
+// The smallest automatic context reaches the plan, typed and saved. The identity
+// of measurements and the key of a saved plan contain it, so what was saved with
+// one minimum is not used again with another.
+func TestSmallestAutomaticContextReachesThePlan(t *testing.T) {
+	isolateConfig(t)
+	model, be, caps := fitTestModel(262144, 6000), fitTestBackend(), fitTestCaps(24000)
+	identities, savedPlans := map[string]bool{}, map[string]bool{}
+	for _, c := range []struct {
+		file, typed string
+		want        int
+	}{
+		{"", "", 0}, {"", "--ctx-min 40000", 40000}, {"", "--ctx-min=130000", 130000}, {"CTX_MIN=130000", "", 130000},
+	} {
+		optionConfigFile(t, c.file)
+		req, err := parseLaunchArgs(append([]string{"m.gguf"}, strings.Fields(c.typed)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opts := placementOptionsFromRequest(req, model, be, t.TempDir()); opts.ContextMinimum != c.want {
+			t.Errorf("%q, %q: the plan gets %d, want %d", c.file, c.typed, opts.ContextMinimum, c.want)
+		}
+		identities[requestedLaunchPolicyIdentity(req, nil)] = true
+		savedPlans[verifiedConfigScopeKey(req, model, be, caps)] = true
+	}
+	if len(identities) != 3 || len(savedPlans) != 3 {
+		t.Errorf("%d identities and %d keys of saved plans, want 3 for 3 different minimums", len(identities), len(savedPlans))
+	}
+}
+
 // A launch names the settings that decide something in it, and no typed ones.
 func TestLaunchNamesTheSavedSettings(t *testing.T) {
 	isolateConfig(t)

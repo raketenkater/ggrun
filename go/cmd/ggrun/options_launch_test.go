@@ -251,6 +251,7 @@ var planOptions = []struct {
 	{"n-cpu-moe", "3", "", oneLaunchNVIDIA3, amdPlanMoESmall},
 	{"cpu-moe", "on", "", oneLaunchNVIDIA3, amdPlanMoESmall},
 	{"ctx-size", "4096", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"ctx-min", "65536", "", oneLaunchHost{inventory: "gpu12", devices: []string{"CUDA0"}}, goldenPlanMoE},
 	{"kv-placement", "cpu", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"kv-quality", "high", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"swa-full", "on", "", oneLaunchNVIDIA24, amdPlanDense30B},

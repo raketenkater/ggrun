@@ -72,6 +72,18 @@ func argvValueOf(argv []string, flag string) string {
 	return ""
 }
 
+// The cards are chosen for the minimum context the user chose.
+func TestCardSubsetTakesTheChosenMinimum(t *testing.T) {
+	model, caps := subsetTestModel(48, 1200), subsetTestCaps(8, 8, 8, 4, 16)
+	for chosen, want := range map[int]string{0: "hold 204800 tokens", 65536: "hold 65536 tokens", 1 << 40: "hold 262144 tokens"} {
+		opts := subsetTestOptions(t)
+		opts.ContextMinimum = chosen
+		if s := mustCompute(t, caps, model, opts); !strings.Contains(s.LayoutNote, want) {
+			t.Errorf("minimum %d: %q, want %q", chosen, s.LayoutNote, want)
+		}
+	}
+}
+
 func TestCardSubsetTakesTheFewestCardsWithTheBestLinks(t *testing.T) {
 	model := subsetTestModel(48, 1200)
 	for _, c := range []struct {

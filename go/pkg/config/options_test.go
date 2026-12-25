@@ -107,6 +107,9 @@ func TestTypedFlagWinsOverContradictingSavedValue(t *testing.T) {
 		{"both typed", "UBATCH_SIZE=1024", "", "-b 512 -ub 2048", "-b 512 -ub 2048", ""},
 		{"typed auto", "UBATCH_SIZE=1024", "", "-b auto", "--ubatch-size 1024", ""},
 		{"no number", "UBATCH_SIZE=1024", "", "-b many", "--ubatch-size 1024 -b many", ""},
+		{"typed context", "CTX_MIN=100000", "", "-c 32768", "-c 32768", "CTX_MIN=100000 gives way to -c 32768"},
+		{"typed context above it", "CTX_MIN=100000", "", "-c max", "--ctx-min 100000 -c max", ""},
+		{"typed minimum", "CTX_SIZE=32768", "", "--ctx-min 100000", "--ctx-min 100000", "CTX_SIZE=32768 gives way to --ctx-min 100000"},
 		{"cache on the GPU", "KV_PLACEMENT=gpu", "", "-nkvo", "-nkvo", "KV_PLACEMENT=gpu gives way to -nkvo"},
 		{"cache in RAM", "KV_PLACEMENT=cpu", "", "--no-kv-offload", "--no-kv-offload", ""},
 		{"cache in RAM, denied", "KV_PLACEMENT=cpu", "", "--no-kv-offload=false", "--no-kv-offload=false", "KV_PLACEMENT=cpu gives way to --no-kv-offload"},
@@ -197,6 +200,7 @@ func TestTypedFlagWinsOverContradictingSavedValue(t *testing.T) {
 func TestTypedOptionsThatExcludeEachOther(t *testing.T) {
 	refused := map[string]string{
 		"planner-layout planner":            "--planner-layout layer:3 and --planner General exclude each other",
+		"ctx-min ctx-size":                  "--ctx-min 100000 and --ctx-size 32768 exclude each other",
 		"search-backend search-searxng-url": "--search-backend ddg and --search-searxng-url http://s exclude each other",
 	}
 	for _, pair := range clashes {
