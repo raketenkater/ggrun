@@ -3,6 +3,14 @@
 package main
 
 import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -120,7 +128,7 @@ var serverOptions = []struct {
 	{"ubatch-size", "256", "128", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"threads", "3", "5", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"mmap", "off", "on", "", oneLaunchNVIDIA24, amdPlanDense27B},
-	{"cache-ram", "1024", "2048", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"cache-ram", "1024", "0", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"ctx-checkpoints", "4", "8", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"flash-attn", "off", "auto", "auto", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"op-offload", "off", "on", "", oneLaunchNVIDIA24, amdPlanDense27B},
@@ -144,8 +152,7 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 	oneLaunchFakeSMI(t)
 	for _, c := range serverOptions {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.option}}, func(t *testing.T) {
-			at := slices.IndexFunc(config.Options, func(o config.Option) bool { return o.Name == c.option })
-			o := config.Options[at]
+			o := optionNamed(t, c.option)
 			model := c.model()
 			port := strconv.Itoa(oneLaunchFreePort(t))
 			value := func(launch bool, args ...string) string {
@@ -213,6 +220,280 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 				t.Errorf("the line %q is wrong here:\n%s", line, notes.String())
 			}
 		})
+	}
+}
+
+func optionNamed(t *testing.T, name string) config.Option {
+	t.Helper()
+	at := slices.IndexFunc(config.Options, func(o config.Option) bool { return o.Name == name })
+	if at < 0 {
+		t.Fatalf("there is no option %s", name)
+	}
+	return config.Options[at]
+}
+
+// planOptions are the options that show in other parts of the server's command,
+// or that only one launch can have. DIR is the model's folder.
+var planOptions = []struct {
+	option, value string
+	beside        string // other flags of the launch with and without the option
+	host          oneLaunchHost
+	model         func() *placement.ModelProfile
+}{
+	{"gpus", "0", "", oneLaunchNVIDIA3, amdPlanDense27B},
+	{"cpu", "on", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"tensor-split", "1,2,1", "", oneLaunchNVIDIA3, amdPlanDense27B},
+	{"split-mode", "row", "", oneLaunchNVIDIA3, amdPlanDense27B},
+	{"override-tensor", "exps=CPU", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"gpu-layers", "20", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"main-gpu", "2", "", oneLaunchNVIDIA3, amdPlanDense27B},
+	{"device", "CUDA0,CUDA1", "", oneLaunchNVIDIA3, amdPlanDense27B},
+	{"n-cpu-moe", "3", "", oneLaunchNVIDIA3, amdPlanMoESmall},
+	{"cpu-moe", "on", "", oneLaunchNVIDIA3, amdPlanMoESmall},
+	{"ctx-size", "4096", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"kv-placement", "cpu", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"kv-quality", "high", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"swa-full", "on", "", oneLaunchNVIDIA24, amdPlanDense30B},
+	{"parallel", "2", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"kv-offload", "off", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"spec", "ngram", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"force-spec-moe", "on", "--spec ngram", oneLaunchNVIDIA3, amdPlanMoESmall},
+	{"model-draft", "DIR/draft.gguf", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"device-draft", "CUDA0", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"vision", "on", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"mmproj", "DIR/mmproj.gguf", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"ram-budget", "24G", "--cpu", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"ram-limit-percent", "25", "--cpu", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"ram-headroom", "96G", "--cpu", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"vram-headroom", "4G", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"cgroup-headroom", "80000", "--cpu --no-mmap", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"port", "1234", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"host", "127.0.0.2", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"chat-template", "chatml", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"claude-profile", claudeProfileInteractive, "--claude-code", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"claude-penalties", "full", "--claude-code", oneLaunchNVIDIA24, amdPlanDense27B},
+}
+
+// With the option the server gets another command, and an option that is handed
+// on stands in it once, with the user's value.
+func TestOptionChangesThePlan(t *testing.T) {
+	launchOrderTestEnv(t)
+	for _, c := range planOptions {
+		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.option}}, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "mmproj.gguf"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("LLM_SERVER_SKIP_MMPROJ_CHECK", "1")
+			o, model, value := optionNamed(t, c.option), c.model(), strings.Replace(c.value, "DIR", dir, 1)
+			model.Path = filepath.Join(dir, "model.gguf")
+			args := append([]string{model.Path, "--port", strconv.Itoa(oneLaunchFreePort(t))}, strings.Fields(c.beside)...)
+			without, _ := oneLaunchArgv(t, c.host, model, 600, false, args)
+			with, _ := oneLaunchArgv(t, c.host, model, 600, false, append(slices.Clone(args), o.Typed(value)...))
+			if slices.Equal(with, without) {
+				t.Errorf("%v changes nothing: %q", o.Typed(value), with)
+			}
+			if o.Route != config.PassedOn {
+				return
+			}
+			got := ""
+			if o.Kind == config.Switch {
+				got = serverSwitch(t, with, o)
+			} else {
+				got = serverValue(t, with, o.Flags...)
+			}
+			if got != value {
+				t.Errorf("the server gets %q, want %q: %q", got, value, with)
+			}
+		})
+	}
+}
+
+// The same settings give one server command, typed, saved in the config file and
+// chosen in the terminal interface, in the dry run and in the launch.
+func TestOneLaunchPlanWithSettings(t *testing.T) {
+	launchOrderTestEnv(t)
+	oneLaunchFakeSMI(t)
+	for _, c := range []struct {
+		name  string
+		model func() *placement.ModelProfile
+		host  oneLaunchHost
+	}{
+		{"nvidia/dense-27b", amdPlanDense27B, oneLaunchNVIDIA24},
+		{"nvidia/moe-lookup", amdPlanMoELookup, oneLaunchNVIDIA3},
+		{"reserved/dense-27b", amdPlanDense27B, oneLaunchReserved},
+		{"reserved/moe-ngram", amdPlanMoENgram, oneLaunchReservedLazy},
+	} {
+		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.name}}, func(t *testing.T) {
+			model, port := c.model(), oneLaunchFreePort(t)
+			plain := []string{model.Path, "--port", strconv.Itoa(port)}
+			typed := append(slices.Clone(plain), "--ctx-size", "32768", "--kv-quality", "low", "--parallel", "2", "--ubatch-size", "256", "--threads", "5")
+			optionConfigFile(t)
+			auto, _ := oneLaunchArgv(t, c.host, model, 600, false, plain)
+			want, _ := oneLaunchArgv(t, c.host, model, 600, false, typed)
+			if slices.Equal(auto, want) {
+				t.Fatalf("the settings change nothing: %q", want)
+			}
+			check := func(from string, launch bool, args []string) {
+				t.Helper()
+				if got, _ := oneLaunchArgv(t, c.host, model, 600, launch, args); !slices.Equal(got, want) {
+					t.Errorf("%s:\n%q\nwant\n%q", from, got, want)
+				}
+			}
+			check("typed, launch", true, typed)
+
+			optionConfigFile(t, "UBATCH_SIZE=256", "THREADS=5") // the Advanced screen saves them
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("terminal interface", true, tuiLaunchArgs(&tui.LaunchRequest{ModelPath: model.Path, Port: port, CtxFlag: "32768", KVPlacement: "auto",
+				KVQuality: "low", KVQualitySet: true, Parallel: 2, ParallelSet: true, SupportExpert: "auto"}, cfg))
+
+			optionConfigFile(t, "CTX_SIZE=32768", "KV_QUALITY=low", "PARALLEL=2", "UBATCH_SIZE=256", "THREADS=5")
+			check("config file", false, plain)
+			check("config file, launch", true, plain)
+		})
+	}
+}
+
+// A typed layout or planner says so where that planner does not look. A saved one
+// is meant for every model.
+func TestPlannerFlagWithoutEffectSaysSo(t *testing.T) {
+	launchOrderTestEnv(t)
+	const amd, noEffect = "--gpus amd:0,amd:1,amd:2,amd:3,amd:4,amd:5 ", " has no effect here: only MoE models on AMD cards are placed that way\n"
+	for _, c := range []struct {
+		name, file, args string
+		want             string // before noEffect; "" is no line
+		host             oneLaunchHost
+		model            func() *placement.ModelProfile
+	}{
+		{"nvidia, layout", "", "--planner-layout layer:4", "--planner-layout layer:4", oneLaunchNVIDIA3, amdPlanMoESmall},
+		{"nvidia, subset", "", "--planner subset", "--planner subset", oneLaunchNVIDIA24, amdPlanDense27B},
+		{"nvidia, general", "", "--planner general", "", oneLaunchNVIDIA24, amdPlanDense27B},
+		{"nvidia, automatic", "", "--planner auto", "", oneLaunchNVIDIA24, amdPlanDense27B},
+		{"nvidia, saved", "PLANNER_LAYOUT=layer:4", "", "", oneLaunchNVIDIA24, amdPlanDense27B},
+		{"amd, dense model", "", amd + "--planner-layout layer:4", "--planner-layout layer:4", oneLaunchAMD6, amdPlanDense27B},
+		{"amd, MoE model", "", amd + "--planner-layout layer:4", "", oneLaunchAMD6Lazy, amdPlanMoENgram},
+	} {
+		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.name}}, func(t *testing.T) {
+			optionConfigFile(t, c.file)
+			model := c.model()
+			req, in, _ := oneLaunchInputs(t, c.host, model, 600, append([]string{model.Path, "--port", strconv.Itoa(oneLaunchFreePort(t))}, strings.Fields(c.args)...))
+			var notes strings.Builder
+			in.Note = func(n planNote) { notes.WriteString(n.Text) }
+			plan, _, _, planErr := planDryRun(req, in)
+			if planErr != nil {
+				t.Fatal(planErr)
+			}
+			t.Cleanup(plan.discardScratch)
+			if said := notes.String(); strings.Contains(said, noEffect) != (c.want != "") || !strings.Contains(said, c.want) {
+				t.Errorf("want %q, said:\n%s", c.want, said)
+			}
+		})
+	}
+}
+
+// optionTests names, for an option that no server command shows, the test that
+// proves its effect, and the option's word there: a flag, the key, or the field
+// of the request or config that the option sets.
+var optionTests = map[string][2]string{
+	"reserved-gpus":           {"TestReservedGPUsDefaultCards", "RESERVED_GPUS"},
+	"planner":                 {"TestPlannerFromEveryPlace", "PLANNER"},
+	"planner-layout":          {"TestPlannerFromEveryPlace", "PLANNER_LAYOUT"},
+	"ngram-staging":           {"TestOneLaunchPlanPassesTheStagedModel", "NGRAM_STAGING"},
+	"ngram-stage-dir":         {"TestOneLaunchPlanPassesTheStagedModel", "NGRAM_STAGE_DIR"},
+	"allow-live-memory-probe": {"TestConfirmLiveMemoryProbeRequiresExplicitNonInteractiveConsent", "AllowLiveMemoryProbe"},
+	"amd-junction-stop":       {"TestAMDHostChecks", "AMDJunctionStopC"},
+	"amd-junction-margin":     {"TestAMDHostChecks", "AMDJunctionCritMarginC"},
+	"amd-mem-stop":            {"TestAMDHostChecks", "AMDMemStopC"},
+	"amd-power-cap":           {"TestAMDHostChecks", "AMDPowerCapW"},
+	"amd-fan-service":         {"TestAMDHostChecks", "AMDFanService"},
+	"assume-yes":              {"TestAssumeYesFromEveryPlace", "ASSUME_YES"},
+	"first-start-test":        {"TestActiveProfileIsBoundToTheEngineBuild", "FIRST_START_TEST"},
+	"first-start-test-time":   {"TestFirstStartTestTimeIsAnOption", "FIRST_START_TEST_TIME"},
+	"calibrate":               {"TestCalibrationPlanForcedOnIgnoresSizeGate", "Calibrate"},
+	"calibrate-time":          {"TestSetSearchTimeBoundsTheExperiment", "CALIBRATE_TIME"},
+	"no-cached-config":        {"TestSaveVerifiedConfigSkipsNoCachedConfig", "NoCachedConfig"},
+	"restarts-per-hour":       {"TestRestartsPerHourIsAnOption", "RESTARTS_PER_HOUR"},
+	"serve-hang-timeout":      {"TestServingHangLimits", "ServeHangTimeout"},
+	"health-timeout":          {"TestHealthTimeoutEndsAProgressingStart", "HealthTimeout"},
+	"port-auto":               {"TestTypedPortAutoLetsATypedPortMove", "--port-auto"},
+	"backend":                 {"TestSelectBackendBackendFlagOverridesConfiguredServerBin", "Backend"},
+	"server-bin":              {"TestMissingExplicitServerBinNeverFallsBack", "--server-bin"},
+	"amd-llama-server":        {"TestReservedGPUsDefaultIsTheTypedLaunch", "AMD_LLAMA_SERVER"},
+	"claude-reviewer":         {"TestClaudeReviewerOffMakesNoReservation", "--claude-reviewer"},
+	"claude-max-active":       {"TestClaudeMaxActiveOverrideIsClampedToSlots", "ClaudeMaxActive"},
+	"support-expert":          {"TestAdviseUnclassifiedLaunchFailurePolicyAndAdvisory", "SupportExpert"},
+	"support-online":          {"TestMaybeAnalyzeLaunchFailureForcesOnlineOnEscalation", "SupportOnline"},
+	"support-model":           {"TestSupportModelNamesTheExpertsFile", "SUPPORT_MODEL"},
+	"search-backend":          {"TestTypedSearchReachesTheSession", "--search-backend"},
+	"search-searxng-url":      {"TestTypedSearchReachesTheSession", "--search-searxng-url"},
+}
+
+// No option is offered that nobody reads: each is in one of the tables of server
+// commands or has a test of its effect.
+func TestEveryOptionHasATestOfItsEffect(t *testing.T) {
+	isolateConfig(t)
+	inTable := map[string]bool{}
+	for _, c := range serverOptions {
+		inTable[c.option] = true
+	}
+	for _, c := range planOptions {
+		inTable[c.option] = true
+	}
+	tests := map[string]string{}
+	files, err := filepath.Glob(filepath.Join("..", "..", "*", "*", "*_test.go"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("%d test files: %v", len(files), err)
+	}
+	for _, path := range files {
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, path, src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range file.Decls {
+			if f, ok := d.(*ast.FuncDecl); ok {
+				tests[f.Name.Name] = string(src[fset.Position(f.Pos()).Offset:fset.Position(f.End()).Offset])
+			}
+		}
+	}
+	field := func(name string, args ...string) string {
+		optionConfigFile(t)
+		req, err := parseLaunchArgs(append([]string{"m.gguf"}, args...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f := reflect.ValueOf(req).Elem().FieldByName(name); f.IsValid() {
+			return fmt.Sprint(f)
+		}
+		return fmt.Sprint(reflect.ValueOf(req.config).Elem().FieldByName(name))
+	}
+	for _, o := range config.Options {
+		test, listed := optionTests[o.Name]
+		if o.Exception != "" || inTable[o.Name] {
+			if listed {
+				t.Errorf("%s needs no entry in optionTests", o.Name)
+			}
+			continue
+		}
+		name, word := test[0], test[1]
+		if !listed || !regexp.MustCompile(`(^|[^\w-])(LLM_)?`+regexp.QuoteMeta(word)+`($|[^\w-])`).MatchString(tests[name]) {
+			t.Errorf("no test proves the effect of %s: %q does not name %q", o.Name, name, word)
+			continue
+		}
+		if word == o.Key || slices.Contains(o.Flags, word) {
+			continue
+		}
+		mode := []string{"--claude-code"}
+		if value := optionSamples(o)[0]; field(word, mode...) == field(word, append(mode, o.Typed(value)...)...) {
+			t.Errorf("%s does not set %s, which %s uses", o.Name, word, name)
+		}
 	}
 }
 

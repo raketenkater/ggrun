@@ -148,6 +148,23 @@ func TestAdviseUnclassifiedLaunchFailurePolicyAndAdvisory(t *testing.T) {
 	}
 }
 
+// SUPPORT_MODEL names the file of the support expert; without it ggrun takes the
+// one it installed.
+func TestSupportModelNamesTheExpertsFile(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.CacheDir = t.TempDir()
+	if got := advisorModelPath(cfg); !strings.HasPrefix(got, cfg.CacheDir) {
+		t.Errorf("not set: %q is not below the cache folder", got)
+	}
+	own := filepath.Join(t.TempDir(), "own.gguf")
+	if err := cfg.SetOption("SUPPORT_MODEL", own, "file"); err != nil {
+		t.Fatal(err)
+	}
+	if got := advisorModelPath(cfg); got != own {
+		t.Errorf("SUPPORT_MODEL=%s gives %q", own, got)
+	}
+}
+
 func TestAdviseUnclassifiedLaunchFailureExplainsMissingOptionalAdvisor(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.CacheDir = t.TempDir()

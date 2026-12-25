@@ -402,6 +402,9 @@ func TestConfirmLiveMemoryProbeRequiresExplicitNonInteractiveConsent(t *testing.
 	if err := confirmLiveMemoryProbe(&launchRequest{}, "full load required", strings.NewReader(""), &output, false); err == nil || !strings.Contains(err.Error(), "--allow-live-memory-probe") {
 		t.Fatalf("non-interactive probe must require an explicit flag, got %v", err)
 	}
+	if err := confirmLiveMemoryProbe(&launchRequest{AllowLiveMemoryProbe: true}, "full load required", strings.NewReader(""), &output, false); err != nil {
+		t.Fatalf("an allowed probe was refused: %v", err)
+	}
 }
 
 func TestRememberLiveMemoryProbeConsentPersistsPreference(t *testing.T) {
