@@ -608,9 +608,6 @@ func recoverPreflightOOM(
 	if recovery != nil {
 		recovery.lastRecoveryMethod = method
 	}
-	if req != nil && next != nil && next.Fallback != nil {
-		req.contextRuled = true
-	}
 	return next, nextArgs, method, err
 }
 

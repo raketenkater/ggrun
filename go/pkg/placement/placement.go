@@ -738,6 +738,8 @@ type Options struct {
 	// resolveAutoKVPlacement puts it. The launcher sets it after a plan that
 	// those rules made was refused.
 	PlanFallback bool
+	// ContextRuled is set to true when those rules change a plan.
+	ContextRuled *bool
 	// minimumInRAM marks a plan with its cache in host RAM for the minimum per
 	// agent (minimumWithCacheInRAM).
 	minimumInRAM bool

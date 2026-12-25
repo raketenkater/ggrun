@@ -3239,6 +3239,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		HostGrowthReserveMB:     hostGrowthReserveMB(req),
 		SkipVerifiedConfig:      req.PlacementHostReserveMB > 0,
 		PlanFallback:            req.contextFallback,
+		ContextRuled:            &req.contextRuled,
 		RequireMeasuredBuffers:  true,
 		NoMMap:                  req.NoMMap,
 		ForceMMap:               req.ForceMMap,

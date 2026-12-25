@@ -159,10 +159,10 @@ func TestAutomaticContextReachesTheMinimumPerAgent(t *testing.T) {
 			}
 			// It names what the search had settled for, or the longest context
 			// on the GPUs up to the minimum when the cache left them.
-			replaced := contextFitOf(fallback)
+			replaced := Options{}.replacedPlan(fallback)
 			for _, one := range perType {
 				if got.KVPlacement != fallback.KVPlacement && one.KVPlacement == "gpu" && one.ContextSize > replaced.ContextSize {
-					replaced = contextFitOf(one)
+					replaced = Options{}.replacedPlan(one)
 					replaced.ContextSize = min(replaced.ContextSize, minimum)
 				}
 			}
@@ -480,7 +480,7 @@ func TestTypedContextKeepsItsCacheOnTheGPUs(t *testing.T) {
 				}
 				return
 			}
-			if want := contextFitOf(before); !reflect.DeepEqual(got.Fallback, want) {
+			if want := (Options{}).replacedPlan(before); !reflect.DeepEqual(got.Fallback, want) {
 				t.Errorf("fallback = %+v, want the plan of before %+v", got.Fallback, want)
 			}
 			if before.KVPlacement == "gpu" && before.Type != DenseCPUOffload {

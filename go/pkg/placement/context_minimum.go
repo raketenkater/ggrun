@@ -57,7 +57,7 @@ func raiseToAgentMinimum(caps *detect.Capabilities, model *ModelProfile, opts Op
 		if longer.ContextSize == limit && limit < capContext {
 			longer.ContextFitEvidence = "the minimum per agent"
 		}
-		longer.Fallback = contextFitOf(settled)
+		longer.Fallback = opts.replacedPlan(settled)
 		if found = longer; found.ContextSize >= enough {
 			break
 		}
@@ -79,11 +79,15 @@ func raiseToAgentMinimum(caps *detect.Capabilities, model *ModelProfile, opts Op
 		}
 		return found
 	}
-	raised.Fallback = contextFitOf(found)
+	raised.Fallback = opts.replacedPlan(found)
 	return raised
 }
 
-func contextFitOf(s *Strategy) *ContextFit {
+// replacedPlan names the plan that these rules replace, for Strategy.Fallback.
+func (o Options) replacedPlan(s *Strategy) *ContextFit {
+	if o.ContextRuled != nil {
+		*o.ContextRuled = true
+	}
 	return &ContextFit{ContextSize: s.ContextSize, KVType: s.KVType, KVPlacement: s.KVPlacement}
 }
 
@@ -199,7 +203,7 @@ func computeTypedContextStrategy(caps *detect.Capabilities, model *ModelProfile,
 				continue
 			}
 			if foundErr == nil {
-				plan.Fallback = contextFitOf(found)
+				plan.Fallback = opts.replacedPlan(found)
 			}
 			return plan, nil
 		}

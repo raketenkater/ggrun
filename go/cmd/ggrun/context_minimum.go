@@ -123,9 +123,6 @@ func startWithContextFallback(req *launchRequest, cfg *config.Config, model *pla
 		baseline = captureLaunchResourceBaseline(req, caps)
 	}
 	p, last, lastArgs, err := start(strategy, serverArgs)
-	if last != nil && last.Fallback != nil {
-		req.contextRuled = true
-	}
 	if err == nil || !req.contextRuled || !contextFallbackApplies(err) {
 		return p, last, lastArgs, err
 	}

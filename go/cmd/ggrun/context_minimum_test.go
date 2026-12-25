@@ -37,8 +37,8 @@ func TestRefusedPlanStartsThePlanOfBefore(t *testing.T) {
 		cache      string // of the plan that is refused
 		says       []string
 	}{
-		{"minimum", "ctx >= 204800", nil, "--no-kv-offload", []string{"the plan with 204800 tokens of context does not start", "below the minimum of 204800 per agent"}},
-		{"typed", "kv", []string{"--ctx-size", "32768"}, "--kv-offload", []string{"the plan with the whole cache on the GPUs does not start"}},
+		{"minimum", "(ctx >= 204800) * 90000", nil, "--no-kv-offload", []string{"the plan with 204800 tokens of context does not start", "below the minimum of 204800 per agent"}},
+		{"typed", "kv * 90000", []string{"--ctx-size", "32768"}, "--kv-offload", []string{"the plan with the whole cache on the GPUs does not start"}},
 	} {
 		for _, launch := range []bool{false, true} {
 			launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: fmt.Sprintf("%s/launch=%v", tc.name, launch)}}, func(t *testing.T) {
@@ -67,6 +67,32 @@ func TestRefusedPlanStartsThePlanOfBefore(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A memory check that refuses every context above some limit by a few GB ends in
+// a start, whatever it takes: with the minimum per agent where the limit leaves
+// it, else with the plan of before.
+func TestLimitOfTheMemoryCheckEndsInAStart(t *testing.T) {
+	launchOrderTestEnv(t)
+	oneLaunchFakeSMI(t)
+	for _, limit := range []int{230000, 150000} {
+		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: strconv.Itoa(limit)}}, func(t *testing.T) {
+			model, host := goldenPlanModels["moe"], oneLaunchNVIDIA24
+			args := []string{model().Path, "--port", strconv.Itoa(oneLaunchFreePort(t))}
+			if free, _ := oneLaunchArgv(t, host, model(), 600, false, args); argValue(free, "--ctx-size") != "262144" {
+				t.Fatalf("the case needs a longer context than the limit: %q", free)
+			}
+			host.full = fmt.Sprintf("(ctx > %d) * 20000", limit)
+			t.Setenv(contextFallbackEnv, "1")
+			before, _ := oneLaunchArgv(t, host, model(), 600, false, args)
+			t.Setenv(contextFallbackEnv, "")
+			got, _ := oneLaunchArgv(t, host, model(), 600, false, args)
+			context, _ := strconv.Atoi(argValue(got, "--ctx-size"))
+			if limit < placement.AgentContextMinimum && !slices.Equal(got, before) || limit >= placement.AgentContextMinimum && (context < placement.AgentContextMinimum || context > limit) {
+				t.Errorf("starts\n%q\nwithout the rules\n%q", got, before)
+			}
+		})
 	}
 }
 
@@ -354,7 +380,7 @@ func TestNamedStartOfTheMinimumRuns(t *testing.T) {
 	launchOrderTestEnv(t)
 	oneLaunchFakeSMI(t)
 	model, host := goldenPlanModels["dense-small"], oneLaunchNVIDIA12
-	host.full = "kv && ctx > 80000"
+	host.full = "(kv && ctx > 80000) * 90000"
 	start := func(args ...string) (*placement.Strategy, []string, string) {
 		m := model()
 		req, in, _ := oneLaunchInputs(t, host, m, 600, append([]string{m.Path, "--kv-quality", "mid"}, args...))
@@ -403,6 +429,10 @@ func TestRecoveryKeepsTheMinimumPerAgent(t *testing.T) {
 				t.Fatalf("the case needs another plan: %+v %v", plan, err)
 			}
 			args := buildLaunchServerArgs(req, cfg, be, caps, model, plan)
+			if req.contextRuled != tc.raised {
+				t.Errorf("the plan tells the launch that the rules changed it: %v", req.contextRuled)
+			}
+			req.contextRuled = false
 			short := func(deficitMB int) preflightOutcome {
 				return preflightOutcome{Device: 0, DeficitMB: deficitMB, DoesNotFit: true, DeviceComputeMB: 600, DeviceContextMB: 5500, Evidence: memoryPlanEvidence{Level: memoryEvidenceOraclePlanned}}
 			}
