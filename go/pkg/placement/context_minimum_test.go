@@ -218,6 +218,64 @@ func TestEverySlotGetsTheMinimum(t *testing.T) {
 	}
 }
 
+// More RAM never costs the cache its place: an automatic number of slots goes down
+// before the cache of a MoE model leaves the GPUs, however many slots RAM holds.
+func TestSlotsGoDownBeforeTheCacheLeavesTheGPUs(t *testing.T) {
+	more := 0
+	for _, expertMB := range []int{800, 1600} {
+		for _, cardMB := range []int{12000, 16000, 24000} {
+			for _, ram := range []int{32000, 64000, 230000} {
+				model := func() *ModelProfile { return minimumTestMoE(24, expertMB) }
+				caps, opts := minimumTestCaps(ram, cardMB), minimumTestOptions(t)
+				one := mustCompute(t, caps, model(), opts)
+				if one.KVPlacement != "gpu" || one.ContextSize < AgentContextMinimum {
+					continue
+				}
+				opts.Parallel, opts.AutoParallel = 4, true
+				got := mustCompute(t, caps, model(), opts)
+				if got.KVPlacement != "gpu" || got.ContextSize < strategySlots(got)*AgentContextMinimum {
+					t.Errorf("experts of %d MiB, card %d, RAM %d: %d tokens on %d slots, cache on %s; one slot has %d on the GPU",
+						expertMB, cardMB, ram, got.ContextSize, strategySlots(got), got.KVPlacement, one.ContextSize)
+				}
+				opts.KVPlacement = "cpu"
+				if inRAM, err := Compute(caps, model(), opts); err == nil && strategySlots(inRAM) > strategySlots(got) {
+					more++
+				}
+			}
+		}
+	}
+	if more < 5 {
+		t.Fatalf("RAM holds more slots than the GPUs in %d cases; the grid no longer covers the order", more)
+	}
+}
+
+// A dense model whose layers fit on the GPU without the cache leaves them there
+// and the cache in RAM, with every slot that has the minimum there. Where not even
+// one has, it looks for a useful context before it takes what layers in RAM leave
+// the cache on the GPU.
+func TestAutomaticSlotsKeepDenseLayersOnTheGPU(t *testing.T) {
+	model := func() *ModelProfile {
+		m := minimumTestDense(7900, 262144)
+		m.MeasuredKVBytesPerTok = map[string]float64{"q8_0": 104 << 10, "q4_0": 55 << 10}
+		return m
+	}
+	opts := minimumTestOptions(t)
+	opts.Parallel, opts.AutoParallel = 4, true
+	for _, tc := range []struct{ ram, slots, least int }{
+		{60000, 2, 2 * AgentContextMinimum},
+		{30000, 1, AgentContextMinimum},
+		{11000, 1, UsefulContext},
+	} {
+		got, fallback := planAndFallback(t, minimumTestCaps(tc.ram, 10000), model, opts)
+		for _, s := range []*Strategy{got, fallback} {
+			if strategySlots(s) != tc.slots || s.ContextSize < tc.least || s.KVPlacement != "cpu" {
+				t.Errorf("RAM %d: %d tokens on %d slots, cache on %s, want %d slots with %d at least and the cache in RAM",
+					tc.ram, s.ContextSize, strategySlots(s), s.KVPlacement, tc.slots, tc.least)
+			}
+		}
+	}
+}
+
 // Slots that the minimum took leave room. With experts in RAM it goes to a larger
 // microbatch or more experts on the GPU before context above the minimum, and to
 // the context when it is enough for neither.

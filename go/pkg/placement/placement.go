@@ -1224,6 +1224,7 @@ type autoContextParallelShape struct {
 	value      int
 	slots      int
 	minContext int
+	minimum    bool // every slot has the minimum per agent
 }
 
 type autoContextSearchResult struct {
@@ -1314,7 +1315,10 @@ func computeAutomaticContextStrategy(caps *detect.Capabilities, model *ModelProf
 		for _, quality := range qualities {
 			for _, shape := range shapes {
 				for _, kvPlacement := range placements {
-					if tier.name == "gpu-resident" && kvPlacement != "gpu" {
+					// An automatic number of slots goes down before the cache of a
+					// MoE model leaves the GPUs. A dense model that comes to this has
+					// layers in RAM or its cache, with any number of slots.
+					if kvPlacement != "gpu" && (tier.name == "gpu-resident" || shape.minimum && model.IsMoE && len(placements) > 1) {
 						continue
 					}
 					final, searchErr := fitAutomaticContext(
@@ -1490,16 +1494,18 @@ func autoContextParallelShapes(opts Options, floorContext, capContext int) []aut
 			minContext = floorContext
 		}
 		if minContext <= capContext {
-			out = append(out, autoContextParallelShape{value: n, slots: n, minContext: minContext})
+			out = append(out, autoContextParallelShape{value: n, slots: n, minContext: minContext, minimum: true})
 		}
 	}
-	// If not even one slot can have the minimum, retain a final useful-context
-	// attempt at one slot. The launcher says so (contextMinimumNote); silently
-	// creating several unusably small slots is never attempted.
-	if len(out) == 0 || out[len(out)-1].minContext != floorContext {
-		out = append(out, autoContextParallelShape{value: 1, slots: 1, minContext: floorContext})
+	// If not even one slot can have the minimum, one slot looks for a useful
+	// context, on the GPUs or in host RAM, and then for any
+	// (raiseToAgentMinimum takes it further). The launcher says so
+	// (contextMinimumNote); silently creating several unusably small slots is
+	// never attempted.
+	if useful := min(UsefulContext, perSlot, capContext); useful > floorContext {
+		out = append(out, autoContextParallelShape{value: 1, slots: 1, minContext: useful})
 	}
-	return out
+	return append(out, autoContextParallelShape{value: 1, slots: 1, minContext: floorContext})
 }
 
 func autoContextQualityCandidates(model *ModelProfile, opts Options) ([]string, error) {
@@ -6549,6 +6555,11 @@ func spreadDecodeCostRatio(caps *detect.Capabilities, weightsMB, combinedMB, per
 // when the context is automatic, unless the model's own limit is smaller. It
 // is the length a long agent session needs.
 const AgentContextMinimum = 204800
+
+// UsefulContext is what an agent still works well with where
+// AgentContextMinimum does not fit. Before that minimum it was what an automatic
+// number of slots left each of them.
+const UsefulContext = 65536
 
 // LastResortContext is the smallest window auto-sizing will settle for on a
 // machine that cannot hold AgentContextMinimum.
