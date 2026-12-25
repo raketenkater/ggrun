@@ -2094,8 +2094,7 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 				}
 				// For MoE, rebuild the -ot from the saved GPU assignment layout
 				// when the exact OTString was not persisted (legacy fallback).
-				// A card-subset plan has none.
-				if restored != nil && restored.Type == MoEOffload && restored.OTString == "" && len(restored.Devices) == 0 {
+				if restored != nil && restored.Type == MoEOffload && restored.OTString == "" {
 					ot, ok := rebuildOTStringFromAssignments(vc, caps, model.NumLayers, opts.BackendTag)
 					if !ok {
 						fmt.Fprintln(os.Stderr, "[verified] saved config names no backend dialect and this launch gives none; re-planning")
