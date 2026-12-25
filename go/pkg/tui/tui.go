@@ -3558,7 +3558,7 @@ func (m Model) launchOptionsLabel() string {
 func settingRows() []settingRow {
 	return []settingRow{
 		{label: "Backend", key: "BACKEND", kind: "enum", options: backendOptions(),
-			get: func(c *config.Config) string { return c.Backend }},
+			get: func(c *config.Config) string { return cmp.Or(c.Backend, config.Auto) }},
 		{label: "Model directory", key: "MODEL_DIR", kind: "text",
 			get: func(c *config.Config) string { return c.ModelDir }},
 		{label: "Context", key: "CTX_SIZE", kind: "text", options: []string{"fit", "max"},
