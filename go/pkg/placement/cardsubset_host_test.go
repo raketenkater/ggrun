@@ -359,6 +359,26 @@ func TestHostExpertsWeighTheSteps(t *testing.T) {
 	}
 }
 
+// The launch loads a plan only with room beside it in RAM, more for a typed prompt
+// cache. A step that would leave less is not planned.
+func TestHostExpertsLeaveTheLaunchItsRoom(t *testing.T) {
+	caps, model, opts := hostSubsetTest(t, 8, 8, 4, 4, 16, 8)
+	recordSteps(t, caps, model, opts, mustCompute(t, caps, model, opts), map[int]int{512: 400, 1024: 700, 2048: 1400})
+	largest := mustCompute(t, caps, model, opts)
+	for _, c := range []struct{ headroomMB, cacheMB, wantMB int }{{4096, 0, 4096}, {4096, 9000, 9000}} {
+		opts.HostGrowthReserveMB, opts.CacheRAMMB = c.headroomMB, c.cacheMB
+		caps.RAM.FreeMB = largest.PlannedHostFootprintMB + c.wantMB - 1
+		s := mustCompute(t, caps, model, opts)
+		if len(s.Devices) == 0 || s.NCPUMoE == 0 || s.UBatchSize >= largest.UBatchSize || s.PlannedHostFootprintMB+c.wantMB > caps.RAM.FreeMB {
+			t.Errorf("%+v: step %d with %d layers and %d MiB in RAM of %d (%s)", c, s.UBatchSize, s.NCPUMoE, s.PlannedHostFootprintMB, caps.RAM.FreeMB, s.LayoutNote)
+		}
+		caps.RAM.FreeMB++
+		if s := mustCompute(t, caps, model, opts); s.UBatchSize != largest.UBatchSize || s.NCPUMoE != largest.NCPUMoE {
+			t.Errorf("%+v: step %d with %d layers in RAM, though the largest step fits (%s)", c, s.UBatchSize, s.NCPUMoE, s.LayoutNote)
+		}
+	}
+}
+
 // A card with little memory goes on below the ordinary steps.
 func TestHostExpertsTakeASmallStep(t *testing.T) {
 	caps, model, opts := hostSubsetTest(t, 8)

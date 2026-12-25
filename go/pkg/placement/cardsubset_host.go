@@ -219,7 +219,13 @@ func chargeHostExperts(s *Strategy, caps *detect.Capabilities, model *ModelProfi
 	if s.UBatchSize < hostExpertSteps[0] && !opts.UBatchSizeExplicit {
 		s.PlanFreeRAMMB = caps.RAM.FreeMB
 	}
-	if needMB > caps.RAM.FreeMB && !opts.subset.priceOnly {
+	// The launch loads a plan only with this much room beside it. A typed prompt
+	// cache can want more; the derived one takes what is left.
+	reserveMB := opts.HostGrowthReserveMB
+	if reserveMB > 0 {
+		reserveMB = max(reserveMB, opts.CacheRAMMB)
+	}
+	if needMB+reserveMB > caps.RAM.FreeMB && !opts.subset.priceOnly {
 		return errSubsetNoFit
 	}
 	s.MMap = opts.ForceMMap && !opts.NoMMap

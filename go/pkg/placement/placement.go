@@ -748,7 +748,8 @@ type Options struct {
 	RAMHeadroomMB   int // hold back this much system RAM as a safety margin
 	// HostGrowthReserveMB is the room the launcher's containment gate requires
 	// between a host-RAM plan's footprint and its ceiling (--cgroup-headroom).
-	// A CPU-only plan reserves it once, for checkpoints and the prompt cache.
+	// A CPU-only plan reserves it once, for checkpoints and the prompt cache, and a
+	// card plan with experts in RAM leaves it free.
 	HostGrowthReserveMB int
 	// SkipVerifiedConfig plans from measurements instead of restoring the saved
 	// verified config: set on the containment re-plan, whose input config was
