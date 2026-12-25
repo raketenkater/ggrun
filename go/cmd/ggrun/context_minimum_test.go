@@ -70,30 +70,29 @@ func TestRefusedPlanStartsThePlanOfBefore(t *testing.T) {
 	}
 }
 
-// A memory check that refuses every context above some limit by a few GB ends in
-// a start, whatever it takes: with the minimum per agent where the limit leaves
-// it, else with the plan of before.
-func TestLimitOfTheMemoryCheckEndsInAStart(t *testing.T) {
+// The rules did not change a first plan above the minimum per agent, only what
+// its recovery may do. When that ends without a start, the launch starts what it
+// starts without the rules.
+func TestRecoveryAboveTheMinimumLosesNoStart(t *testing.T) {
 	launchOrderTestEnv(t)
 	oneLaunchFakeSMI(t)
-	for _, limit := range []int{230000, 150000} {
-		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: strconv.Itoa(limit)}}, func(t *testing.T) {
-			model, host := goldenPlanModels["moe"], oneLaunchNVIDIA24
-			args := []string{model().Path, "--port", strconv.Itoa(oneLaunchFreePort(t))}
-			if free, _ := oneLaunchArgv(t, host, model(), 600, false, args); argValue(free, "--ctx-size") != "262144" {
-				t.Fatalf("the case needs a longer context than the limit: %q", free)
-			}
-			host.full = fmt.Sprintf("(ctx > %d) * 20000", limit)
-			t.Setenv(contextFallbackEnv, "1")
-			before, _ := oneLaunchArgv(t, host, model(), 600, false, args)
-			t.Setenv(contextFallbackEnv, "")
-			got, _ := oneLaunchArgv(t, host, model(), 600, false, args)
-			context, _ := strconv.Atoi(argValue(got, "--ctx-size"))
-			if limit < placement.AgentContextMinimum && !slices.Equal(got, before) || limit >= placement.AgentContextMinimum && (context < placement.AgentContextMinimum || context > limit) {
-				t.Errorf("starts\n%q\nwithout the rules\n%q", got, before)
-			}
-		})
-	}
+	launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "above the minimum"}}, func(t *testing.T) {
+		model, host := goldenPlanModels["moe"], oneLaunchNVIDIA24
+		// All experts are in RAM, and no shorter context seems to free this much.
+		host.full = "(ctx > 230000) * 20000"
+		args := []string{model().Path, "--port", strconv.Itoa(oneLaunchFreePort(t))}
+		t.Setenv(contextFallbackEnv, "1")
+		before, _ := oneLaunchArgv(t, host, model(), 600, false, args)
+		t.Setenv(contextFallbackEnv, "")
+		var got []string
+		log := captureStderr(t, func() { got, _ = oneLaunchArgv(t, host, model(), 600, false, args) })
+		if !strings.Contains(log, "the plan with 262144 tokens of context does not start") {
+			t.Fatalf("the case needs a longer first plan whose recovery fails:\n%s", log)
+		}
+		if !slices.Equal(got, before) {
+			t.Errorf("starts\n%q\nwithout the rules\n%q", got, before)
+		}
+	})
 }
 
 // The warning about a typed context comes only when the GPUs do not hold it.
