@@ -182,10 +182,12 @@ func TestTypedSearchReachesTheSession(t *testing.T) {
 	if args := claudeSearchRecipeArgs(req.config); !strings.Contains(strings.Join(args, " "), "http://typed.example.org") {
 		t.Errorf("the printed command searches elsewhere: %q", args)
 	}
-	if req, err = parseLaunchArgs([]string{"m.gguf", "--search-backend=off"}); err != nil {
-		t.Fatal(err)
-	}
-	if args := claudeSearchRecipeArgs(req.config); args != nil {
-		t.Errorf("--search-backend=off still wires a search: %q", args)
+	for _, off := range []string{"--search-backend=off", "--no-claude-search"} {
+		if req, err = parseLaunchArgs([]string{"m.gguf", off}); err != nil {
+			t.Fatal(err)
+		}
+		if args := claudeSearchRecipeArgs(req.config); args != nil {
+			t.Errorf("%s still wires a search: %q", off, args)
+		}
 	}
 }

@@ -219,6 +219,9 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	// rides the request so every Compute path — first plan and every re-plan —
 	// asks the same question.
 	req.DenseOffloadPrompt = confirmDenseCPUOffloadWith(cfg.AssumeYes, in.Answers.input(), stderr, in.Answers.Terminal)
+	if line := plannerWithoutEffect(req, caps, model); line != "" {
+		note(planNote{Stream: planStderr, Text: tag + line + "\n"})
+	}
 	// The first plan and every re-plan below use it.
 	computeStrategy := func(candidate *launchRequest) (*placement.Strategy, error) {
 		return firstStrategy(candidate, cfg, model, be, caps, in.Policy.Launch)

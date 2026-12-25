@@ -140,6 +140,7 @@ type CalibrationDecision struct {
 	FinalistFailureClass   string                `json:"finalist_failure_class,omitempty"`
 	FinalistFailureReason  string                `json:"finalist_failure_reason,omitempty"`
 	FinalistAttempts       int                   `json:"finalist_attempts,omitempty"`
+	FinalistMinutes        int                   `json:"finalist_minutes,omitempty"` // the time the user set for those attempts; 0 is the usual one
 	FinalistEstimatedCost  float64               `json:"finalist_estimated_agent_cost,omitempty"`
 	FinalistConfidence     string                `json:"finalist_estimate_confidence,omitempty"`
 	ExploredBoundary       *OptimizationBoundary `json:"explored_boundary,omitempty"`

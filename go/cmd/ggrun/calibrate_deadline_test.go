@@ -778,3 +778,53 @@ func TestExitedProcessAfterFailedReleaseRestoresTheBaseline(t *testing.T) {
 		})
 	}
 }
+
+// A search that ran out of time stops the next one only while the user does not
+// set more minutes, and with more the attempts are counted anew.
+func TestLongerSearchTimeRepeatsASearchThatRanOutOfTime(t *testing.T) {
+	req, cfg, model, be, caps, strategy := reusePinFixture(t)
+	first := calibrationPlan(req, cfg, model, be, caps, strategy)
+	if len(first) < 2 {
+		t.Fatalf("the fixture has no finalist: %v", reusePinNames(first))
+	}
+	scope := calibrationScope(req, model, be, caps, strategy)
+	saved := func(minutes int) *placement.CalibrationDecision {
+		d := reusePinMeasuredDecision(t, scope, model, first)
+		d.FinalistMinutes = minutes
+		markFinalistUnmeasured(d, nil)
+		d.FinalistAttempts = placement.MaxUnmeasuredFinalistAttempts
+		d.ValidationLevel = placement.CalibrationValidationBaselineBounded
+		return d
+	}
+	for _, c := range []struct {
+		had    int // 0 is the usual time
+		now    string
+		repeat bool
+	}{{0, "auto", false}, {0, "20", false}, {0, "30", true}, {30, "auto", false}, {30, "30", false}, {30, "45", true}} {
+		if _, err := placement.SaveCalibrationDecision(cfg.CacheDir, *saved(c.had)); err != nil {
+			t.Fatal(err)
+		}
+		req.config = config.Defaults()
+		if err := req.config.SetOption("CALIBRATE_TIME", c.now, "file"); err != nil {
+			t.Fatal(err)
+		}
+		for _, mode := range []string{calibrateAuto, calibrateOn} {
+			for _, reused := range []bool{false, true} { // the verified config of the launch before
+				req.Calibrate = mode
+				next := *strategy
+				next.VerifiedConfigReused = reused
+				if got := calibrationPlan(req, cfg, model, be, caps, applyCalibrationDecision(req, cfg, model, be, caps, &next)); len(got) >= 2 != c.repeat {
+					t.Errorf("%d minutes before, now %s, --calibrate %s, config reused %v: searches %v, want %v", c.had, c.now, mode, reused, len(got) >= 2, c.repeat)
+				}
+			}
+		}
+	}
+
+	for _, c := range []struct{ had, now, attempts int }{{0, 0, 3}, {0, 30, 1}, {30, 30, 3}, {30, 0, 3}} {
+		d := reusePinMeasuredDecision(t, scope, model, first)
+		d.FinalistMinutes = c.now
+		if markFinalistUnmeasured(d, saved(c.had)); d.FinalistAttempts != c.attempts {
+			t.Errorf("%d minutes after %d: attempt %d, want %d", c.now, c.had, d.FinalistAttempts, c.attempts)
+		}
+	}
+}

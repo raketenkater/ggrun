@@ -103,6 +103,29 @@ func (st *cardSubsetState) withoutPlannedDevices(req *launchRequest, args []stri
 	return out
 }
 
+// plannerWithoutEffect is the line for a typed --planner-layout or --planner
+// subset on a launch that the card-subset planner does not look at. A saved one
+// is meant for every model and stays silent.
+func plannerWithoutEffect(req *launchRequest, caps *detect.Capabilities, model *placement.ModelProfile) string {
+	opts := placement.Options{CPUMode: req.CPUMode}
+	if indices, err := parseGPUIndices(req.GPUsFlag); err == nil {
+		opts.GPUs = indices
+	}
+	if req.cardSubset == nil || placement.CardSubsetConcerns(caps, model, opts) {
+		return ""
+	}
+	for _, flag := range []string{"--planner-layout", "--planner"} {
+		if !userExplicitBackendFlag(req, flag) {
+			continue
+		}
+		o, _ := config.OptionByFlag(flag)
+		if value := req.config.Option(o.Key); value != config.Auto {
+			return fmt.Sprintf("%s %s has no effect here: only MoE models on AMD cards are placed that way", flag, value)
+		}
+	}
+	return ""
+}
+
 func usesCardSubset(strategy *placement.Strategy) bool {
 	return strategy != nil && len(strategy.Devices) > 0
 }

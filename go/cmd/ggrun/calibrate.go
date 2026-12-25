@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -80,6 +81,14 @@ func launchCalibrationBudget(req *launchRequest) calibrationBudget {
 	return budget
 }
 
+// longerSearch reports that the user now gives the speed search more minutes than
+// the saved one had that ran out of time. Such a result says nothing about the
+// longer search.
+func longerSearch(minutes int, saved *placement.CalibrationDecision) bool {
+	had := cmp.Or(saved.FinalistMinutes, int(calibrationAutoMaxElapsed/time.Minute))
+	return saved.FinalistOutcome == placement.FinalistOutcomeUnmeasured && minutes > had
+}
+
 func effectiveCalibrationMode(req *launchRequest) string {
 	if req == nil || req.Calibrate == "" {
 		return calibrateAuto
@@ -117,12 +126,16 @@ func calibrationPlan(req *launchRequest, cfg *config.Config, model *placement.Mo
 	// mode must not schedule another challenger load on top of it: the Qwen3.8
 	// 27B and Flash-Next relaunches reused the config and then still paid for
 	// a baseline, a challenger, and a restore. Explicit --calibrate on remains
-	// a maintenance sweep.
-	if mode == calibrateAuto && strategy.VerifiedConfigReused {
-		return nil
-	}
+	// a maintenance sweep, and a search that ran out of time is repeated once the
+	// user gives it more.
 	scope := calibrationScope(req, model, be, caps, strategy)
 	scopeKey := scope.String()
+	decision, loadErr := placement.LoadCalibrationDecision(cfg.CacheDir, scopeKey)
+	minutes, _ := req.config.Number("CALIBRATE_TIME")
+	again := loadErr == nil && longerSearch(minutes, decision)
+	if mode == calibrateAuto && strategy.VerifiedConfigReused && !again {
+		return nil
+	}
 	candidates := calibrationCandidates(req, cfg, model, be, caps, strategy)
 	if len(rejected) > 0 && rejected[0] != nil {
 		candidates = filterCalibrationCandidates(candidates, rejected[0])
@@ -131,11 +144,10 @@ func calibrationPlan(req *launchRequest, cfg *config.Config, model *placement.Mo
 		return nil
 	}
 	var cachedDecision *placement.CalibrationDecision
-	decision, loadErr := placement.LoadCalibrationDecision(cfg.CacheDir, scopeKey)
 	if loadErr != nil {
 		explainCalibrationMiss(cfg.CacheDir, model, scope)
 	}
-	if loadErr == nil {
+	if loadErr == nil && !again {
 		cachedDecision = decision
 		// A reusable recorded decision (including "default won") makes the
 		// controller finite. A merely screened explicit result is intentionally
@@ -504,7 +516,8 @@ func applyCalibrationDecision(req *launchRequest, cfg *config.Config, model *pla
 		return strategy
 	}
 	mode := effectiveCalibrationMode(req)
-	if mode != calibrateOn && !decision.AutomaticEligible() {
+	minutes, _ := req.config.Number("CALIBRATE_TIME")
+	if mode != calibrateOn && !decision.AutomaticEligible() || longerSearch(minutes, decision) {
 		return strategy
 	}
 	if decision.Winner == "default" {
@@ -783,14 +796,16 @@ func classifyUnmeasuredSearch(mode string, budgetExhausted, stableAdmissionFaile
 var errCalibrationBudgetExhausted = errors.New("calibration elapsed-time budget exhausted")
 
 // markFinalistUnmeasured records a budget-bound finalist, counting attempts
-// across launches for the same finalist so the retry is bounded.
+// across launches for the same finalist so the retry is bounded. With more time
+// than before the count starts anew.
 func markFinalistUnmeasured(pending, prev *placement.CalibrationDecision) {
 	pending.Winner = "default"
 	pending.FinalistOutcome = placement.FinalistOutcomeUnmeasured
 	pending.FinalistFailureClass = "elapsed-budget"
 	pending.FinalistFailureReason = "the finalist could not be measured within the calibration elapsed-time budget"
 	pending.FinalistAttempts = 1
-	if prev != nil && prev.Finalist == pending.Finalist && prev.FinalistOutcome == placement.FinalistOutcomeUnmeasured {
+	if prev != nil && prev.Finalist == pending.Finalist && prev.FinalistOutcome == placement.FinalistOutcomeUnmeasured &&
+		!longerSearch(pending.FinalistMinutes, prev) {
 		pending.FinalistAttempts = prev.FinalistAttempts + 1
 	}
 }
@@ -1431,12 +1446,13 @@ func runCalibration(req *launchRequest, cfg *config.Config, model *placement.Mod
 			annotateOptimizationDecision(pending, candidates, measurements)
 			if pending != nil {
 				prev, _ := placement.LoadCalibrationDecision(cfg.CacheDir, scopeKey)
+				pending.FinalistMinutes, _ = req.config.Number("CALIBRATE_TIME")
 				markFinalistUnmeasured(pending, prev)
 				if unaffordable != "" {
 					pending.FinalistFailureClass = "restore-budget"
 					pending.FinalistFailureReason = unaffordable
 				}
-				fmt.Printf("[optimize] finalist %s was not measured within the time budget (attempt %d of %d); serving the measured baseline\n",
+				fmt.Printf("[optimize] finalist %s was not measured within the time budget (attempt %d of %d); serving the measured baseline (a longer --calibrate-time searches again)\n",
 					pending.Finalist, pending.FinalistAttempts, placement.MaxUnmeasuredFinalistAttempts)
 				return curP, strategy, serverArgs, pending
 			}
@@ -1542,6 +1558,7 @@ func runCalibration(req *launchRequest, cfg *config.Config, model *placement.Mod
 			return curP, strategy, serverArgs, nil
 		}
 		prev, _ := placement.LoadCalibrationDecision(cfg.CacheDir, scopeKey)
+		pending.FinalistMinutes, _ = req.config.Number("CALIBRATE_TIME")
 		markFinalistUnmeasured(pending, prev)
 		pending.FinalistFailureClass = "winner-restart"
 		pending.FinalistFailureReason = "the measured finalist could not be restarted within the restoration window"
