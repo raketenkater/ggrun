@@ -1821,7 +1821,7 @@ func scopedProbeBackendTagForStrategy(req *launchRequest, model *placement.Model
 		swaFull = strategy.SWAFull
 		policy = strategy.SparseLookupPolicy
 	}
-	tag = placement.CardSubsetScopedTag(placement.ScopedBackendFeatureTag(tag, swaFull), usesCardSubset(strategy))
+	tag = placement.CardSubsetScopedTag(placement.ScopedBackendFeatureTag(tag, swaFull), strategy)
 	return placement.SparseLookupScopedTag(tag, policy)
 }
 
@@ -5089,8 +5089,37 @@ func startLaunchWithCUDAOOMRecovery(req *launchRequest, cfg *config.Config, mode
 // The caller owns memoryRecovery for the complete launch lifecycle so initial
 // load, measured promotion, calibration, restoration, and runtime recovery can
 // never forget an argv that an earlier phase disproved.
+//
+// Experts in RAM are the card planner's own idea, so no launch ends over such a
+// plan, whatever went wrong with it, if another plan can help: the next start,
+// with its own retries, is afterHostExperts'.
 func startLaunchWithCUDAOOMRecoveryState(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, strategy *placement.Strategy, be *backendInfo, caps *detect.Capabilities, serverArgs []string, timeout time.Duration, memoryRecovery *launchMemoryRecovery) (*server.Process, *placement.Strategy, []string, error) {
-	return startLaunchWithCUDAOOMRecoveryStateMode(req, cfg, model, strategy, be, caps, serverArgs, timeout, memoryRecovery, false, false)
+	if memoryRecovery == nil {
+		memoryRecovery = newLaunchMemoryRecovery()
+	}
+	for {
+		p, last, lastArgs, err := startLaunchWithCUDAOOMRecoveryStateMode(req, cfg, model, strategy, be, caps, serverArgs, timeout, memoryRecovery, false, false)
+		if err == nil || !hostExpertCardPlan(last) || noOtherPlanHelps(err) {
+			return p, last, lastArgs, err
+		}
+		why, _, _ := strings.Cut(err.Error(), "\n")
+		fmt.Fprintf(os.Stderr, "[launch] the plan with experts in RAM cannot go on: %s\n", why)
+		if p != nil { // never load the next plan over memory this one still holds
+			loadBaseline := memoryRecovery.loadBaseline
+			if releaseErr := stopFailedLaunchBeforeAdvisor(p, loadBaseline, failedStartReleaseWait); releaseErr != nil {
+				return p, last, lastArgs, fmt.Errorf("%w (after: %v)", releaseErr, err)
+			}
+		}
+		next, nextArgs, planErr := afterHostExperts(req, cfg, model, be, caps, lastArgs, memoryRecovery)
+		if planErr != nil {
+			return p, last, lastArgs, fmt.Errorf("%w; general planner: %v", err, planErr)
+		}
+		if memoryRecovery.dryRun == nil {
+			fmt.Println(replannedPlacementLine(nextArgs))
+			fmt.Printf("[launch] %s\n", displayCommand(nextArgs))
+		}
+		strategy, serverArgs = next, nextArgs
+	}
 }
 
 // startLaunchExactAdmission starts one optimizer challenger as the exact argv
@@ -5608,7 +5637,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 				// consultation never mutates the request or argv, and the launch still
 				// fails closed exactly as it would have without the advisor.
 				var unclassified *backendUnclassifiedProbeError
-				if errors.As(preflight.Err, &unclassified) {
+				if errors.As(preflight.Err, &unclassified) && !hostExpertCardPlan(strategy) { // the launch goes on without that plan
 					adviseUnclassifiedLaunchFailure(req, cfg, model, be, caps, unclassified.LogExcerpt)
 				}
 				// A backend that cannot read the model file is not a memory result.
@@ -5688,7 +5717,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 				if rerr != nil {
 					return nil, strategy, serverArgs, &preflightUnresolvedError{fmt.Errorf("memory preflight recovery failed closed: %w%s", rerr, cardSubsetAdvice(strategy))}
 				}
-				if len(next.Devices) != len(strategy.Devices) {
+				if anotherCardSet(next, strategy) {
 					preflightReplans = 0 // each card set, and then the general planner, starts over
 				}
 				strategy, serverArgs = next, nextArgs
@@ -5704,7 +5733,8 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 			// This argv passed exact preflight. Record its automatic context so the
 			// measured re-plan below can refine placement without spending that
 			// proof on a larger context. Only measured evidence counts as proof.
-			if preflight.Evidence.Level != memoryEvidenceNone {
+			// A card plan's batch size and experts in RAM bind no other planner.
+			if preflight.Evidence.Level != memoryEvidenceNone && !hostExpertCardPlan(strategy) {
 				memoryRecovery.acceptContext(strategy)
 			}
 			if preflight.Evidence.Level == memoryEvidenceOraclePlanned {
@@ -5729,6 +5759,14 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 					measuredProductionArgs = formatCommand(serverArgs)
 				}
 			} else if preflight.Evidence.Level != memoryEvidenceNone && strategy != nil && (strategy.VerifiedConfigReused || usesCardSubset(strategy)) {
+				if next, nextArgs := memoryRecovery.passedHost.next(req, cfg, model, be, caps, placementOpts(), strategy, serverArgs, memoryRecovery, preflightReplans < maxPreflightReplans); next != nil {
+					strategy, serverArgs = next, nextArgs
+					if !memoryRecovery.passedHost.ended {
+						preflightReplans++
+						fmt.Fprintf(os.Stderr, "[launch] backend-measured memory re-plan %d/%d changed the exact argv; verifying the new placement before production\n", preflightReplans, maxPreflightReplans)
+					}
+					continue
+				}
 				// The saved config or chosen layout just passed this launch's exact
 				// preflight. Recomputing from the original request can change the
 				// argv and turn the next optional search into another full reload.
@@ -5884,6 +5922,7 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 			shownArgs = current
 		}
 		resourceBaseline := captureLaunchResourceBaseline(req, caps)
+		memoryRecovery.loadBaseline = resourceBaseline
 		loadStarted := time.Now()
 		limit := work.loadLimit(processTimeout)
 		p, err := startLaunchProcess(req, cfg, model, be, caps, serverArgs, limit)
@@ -6021,8 +6060,8 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 		}
 
 		if usesCardSubset(strategy) {
-			next, nextArgs, replanErr := replanCardSubset(req, cfg, model, be, caps, strategy, serverArgs, device,
-				oomOvershoot(caps, physicalGPUIndex(device, visibleToPhysical), allocMB), memoryRecovery)
+			next, nextArgs, replanErr := replanCardSubset(req, cfg, model, be, caps, strategy, serverArgs,
+				map[int]int{device: oomOvershoot(caps, physicalGPUIndex(device, visibleToPhysical), allocMB)}, memoryRecovery)
 			if replanErr != nil {
 				return p, strategy, serverArgs, fmt.Errorf("out of memory on device %d and no other layout: %w: %w%s", device, replanErr, err, cardSubsetAdvice(strategy))
 			}
@@ -8470,7 +8509,11 @@ func replanServingOOM(req *launchRequest, cfg *config.Config, model *placement.M
 	failed *placement.Strategy, failedArgs []string, device, allocMB int, launchRecovery *launchMemoryRecovery,
 ) (*placement.Strategy, []string, error) {
 	if usesCardSubset(failed) {
-		return replanCardSubset(req, cfg, model, be, caps, failed, failedArgs, device, allocMB, launchRecovery)
+		next, nextArgs, err := replanCardSubset(req, cfg, model, be, caps, failed, failedArgs, map[int]int{device: allocMB}, launchRecovery)
+		if err != nil && hostExpertCardPlan(failed) {
+			return afterHostExperts(req, cfg, model, be, caps, failedArgs, launchRecovery)
+		}
+		return next, nextArgs, err
 	}
 	return replanAfterRuntimeOOM(req, cfg, model, be, caps, failedArgs, failed, launchRecovery)
 }

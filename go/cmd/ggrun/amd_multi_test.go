@@ -281,11 +281,13 @@ func TestAMDOnlyHostAdmissionRows(t *testing.T) {
 // a detected index, on both an AMD-only host and beside NVIDIA cards.
 func TestPlanLaunchTwoAMDCards(t *testing.T) {
 	launchOrderTestEnv(t)
-	for _, model := range []string{"dense-large", "moe"} {
+	for _, kind := range []string{"dense-large", "moe", "moe/general"} {
+		model, planner, _ := strings.Cut(kind, "/")
 		for _, withNVIDIA := range []bool{false, true} {
-			c := launchOrderCase{goldenPlanCase: goldenPlanCase{name: fmt.Sprintf("amd2/%s/nvidia=%t", model, withNVIDIA), hw: "mixed3", model: model}}
+			c := launchOrderCase{goldenPlanCase: goldenPlanCase{name: fmt.Sprintf("amd2/%s/nvidia=%t", kind, withNVIDIA), hw: "mixed3", model: model}}
 			launchOrderRunCase(t, c, func(t *testing.T) {
 				selectorsOn(t)
+				t.Setenv("GGRUN_PLANNER", planner)
 				goldenPlanUnsetenv(t, "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL")
 				root := fakeMI50Sysfs(t, 2, withNVIDIA, 0, 0)
 				loader := mi50Loader(2, withNVIDIA)
@@ -345,8 +347,11 @@ func TestPlanLaunchTwoAMDCards(t *testing.T) {
 					if split != "" && len(strings.Split(split, ",")) != 2 {
 						t.Fatalf("%s split %q over two cards: %s", dialect, split, argv)
 					}
-					if model == "moe" && !strings.Contains(argv, "="+prefix+"0") && !strings.Contains(argv, "="+prefix+"1") {
+					if planner == "general" && !strings.Contains(argv, "="+prefix+"0") && !strings.Contains(argv, "="+prefix+"1") {
 						t.Fatalf("%s MoE argv places no expert on a card: %s", dialect, argv)
+					}
+					if kind == "moe" && !strings.Contains(argv, "--device "+prefix+"0,"+prefix+"1 ") {
+						t.Fatalf("%s MoE argv does not name its cards: %s", dialect, argv)
 					}
 					if model == "dense-large" && split == "" {
 						t.Fatalf("%s dense-large (larger than one card) has no split: %s", dialect, argv)

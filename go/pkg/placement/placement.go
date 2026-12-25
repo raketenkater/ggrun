@@ -265,6 +265,9 @@ type Strategy struct {
 	// under transiently tight VRAM -- a previous server mid-teardown -- is
 	// recomputed once the VRAM is back, instead of replaying its pessimism.
 	PlanFreeVRAM map[int]int `json:"plan_free_vram,omitempty"`
+	// PlanFreeRAMMB is the same for the RAM, of a card plan with experts there
+	// whose step more RAM could raise.
+	PlanFreeRAMMB int `json:"-"`
 	// MeasuredPromptCacheBPT and PromptCacheTypicalTokens carry a measured
 	// prompt-cache cost into CRAM sizing. Zero means nothing was measured, and
 	// the derived budget stands.
@@ -745,7 +748,8 @@ type Options struct {
 	RAMHeadroomMB   int // hold back this much system RAM as a safety margin
 	// HostGrowthReserveMB is the room the launcher's containment gate requires
 	// between a host-RAM plan's footprint and its ceiling (--cgroup-headroom).
-	// A CPU-only plan reserves it once, for checkpoints and the prompt cache.
+	// A CPU-only plan reserves it once, for checkpoints and the prompt cache, and a
+	// card plan with experts in RAM leaves it free.
 	HostGrowthReserveMB int
 	// SkipVerifiedConfig plans from measurements instead of restoring the saved
 	// verified config: set on the containment re-plan, whose input config was
@@ -965,9 +969,11 @@ func backendCacheTag(opts Options) string {
 	if tag == "" {
 		tag = opts.BackendTag
 	}
-	return SparseLookupScopedTag(
-		CardSubsetScopedTag(ScopedBackendFeatureTag(ScopedBackendCacheTag(tag, opts.WorkloadProfile), opts.SWAFull), opts.subset != nil),
-		opts.sparseLookupPolicy)
+	tag = ScopedBackendFeatureTag(ScopedBackendCacheTag(tag, opts.WorkloadProfile), opts.SWAFull)
+	if opts.subset != nil {
+		tag = cardLayoutScopedTag(tag, opts.subset.hostLayers)
+	}
+	return SparseLookupScopedTag(tag, opts.sparseLookupPolicy)
 }
 
 // ScopedBackendFeatureTag isolates allocation evidence that changes when a
@@ -8273,8 +8279,8 @@ func newerAbortEstimates(cacheDir string, model *ModelProfile, gpus []detect.GPU
 }
 
 // relatedGrowthEvidence reads every probe file of the model on these GPUs. Of
-// the backend tag only the card-subset scope counts: growth under one planner's
-// plans says nothing about the other's.
+// the backend tag only the card-subset scope counts: growth under one kind of
+// plans says nothing about another's.
 func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.GPU, parallel int, backendTag string) (measured map[int]int, newestMeasured map[int]time.Time, estimates map[int][]carriedEstimate) {
 	if model == nil || cacheDir == "" {
 		return nil, nil, nil
@@ -8284,7 +8290,7 @@ func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.G
 	// across re-measurements of the link, so only the STABLE identity must match.
 	wantSig := gpuIdentityHash(gpus)
 	wantParallel := probeParallelKey(parallel)
-	wantSubset := strings.Contains(backendTag, cardSubsetTag)
+	wantLayout := cardLayoutTagIn(backendTag)
 	exactByDevice := map[int]int{}
 	// An abort's estimate is carried only while it is the newest evidence for
 	// its device. Automatic context lands on a different key from launch to
@@ -8314,7 +8320,7 @@ func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.G
 		var headerKV, sig string
 		var par int
 		fileSchema := 1
-		matched, subset := false, false
+		matched, layout := false, ""
 		hasEstimate := map[int]bool{}
 		growth := map[int]int{}
 		for _, line := range lines {
@@ -8333,7 +8339,7 @@ func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.G
 			}
 			// Key line: "# ctx=.. ubatch=.. kv_quality=.. kv_placement=.. backend=.. gpu_sig=.. parallel=.."
 			if strings.HasPrefix(line, "# ctx=") {
-				subset = strings.Contains(line, cardSubsetTag)
+				layout = cardLayoutTagIn(line)
 				for _, kv := range strings.Fields(line) {
 					switch {
 					case strings.HasPrefix(kv, "gpu_sig="):
@@ -8366,7 +8372,7 @@ func relatedGrowthEvidence(cacheDir string, model *ModelProfile, gpus []detect.G
 				}
 			}
 		}
-		if !matched || subset != wantSubset {
+		if !matched || layout != wantLayout {
 			continue
 		}
 		// Same reasoning as loadProbeCache: an ungated growth figure carried

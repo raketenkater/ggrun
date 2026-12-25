@@ -67,7 +67,7 @@ func runProbeReset(args []string) error {
 	}
 	claudeCodeSlotAdjust(strategy, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
 	tag := placement.SparseLookupScopedTag(
-		placement.CardSubsetScopedTag(scopedProbeBackendTag(req, model, be), usesCardSubset(strategy)), strategy.SparseLookupPolicy)
+		placement.CardSubsetScopedTag(scopedProbeBackendTag(req, model, be), strategy), strategy.SparseLookupPolicy)
 
 	before := placement.RuntimeGraphGrowthByGPU(cfg.CacheDir, model, strategy.ContextSize, strategy.UBatchSize,
 		strategy.KVQuality, strategy.KVPlacement, tag, caps.GPUs, strategy.Parallel)

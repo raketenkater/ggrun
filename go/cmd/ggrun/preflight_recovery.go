@@ -95,6 +95,9 @@ type launchMemoryRecovery struct {
 	// deviceReplans counts the device-penalty re-plans a compute-bound deficit
 	// has taken at the ubatch floor; maxComputeBoundDeviceReplans bounds it.
 	deviceReplans int
+	passedHost    passedHostPlans
+	// loadBaseline is the free memory before the last load.
+	loadBaseline *detect.Capabilities
 	// dryRun makes the admission stop where the first load would start.
 	dryRun *dryRunAdmission
 }
@@ -576,7 +579,7 @@ func recoverPreflightOOM(
 		return nil, nil, "", fmt.Errorf("invalid preflight allocation failure")
 	}
 	if usesCardSubset(strategy) {
-		next, nextArgs, err := replanCardSubset(req, cfg, model, be, caps, strategy, serverArgs, outcome.Device, outcome.DeficitMB, recovery)
+		next, nextArgs, err := replanCardSubset(req, cfg, model, be, caps, strategy, serverArgs, outcome.ShortMB, recovery)
 		return next, nextArgs, "layout-replanned", err
 	}
 	// The plan entering this round is evidence of how far the derate ladder has

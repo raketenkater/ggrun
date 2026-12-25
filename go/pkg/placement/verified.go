@@ -105,6 +105,7 @@ type VerifiedConfig struct {
 	ChatTemplate           string      `json:"chat_template,omitempty"`  // catalog Entry.Name
 	Reviewer               string      `json:"reviewer,omitempty"`       // claudeCompanionProfile.Name
 	PlanFreeVRAM           map[int]int `json:"plan_free_vram,omitempty"` // stale-plan guard (cache.go:121-129)
+	PlanFreeRAMMB          int         `json:"plan_free_ram_mb,omitempty"`
 	PlannedHostFootprintMB int         `json:"planned_host_footprint_mb,omitempty"`
 	MeasuredAt             string      `json:"measured_at"`
 	// KVQuality is the strategy's own quality spelling (an exact type such as
@@ -243,6 +244,7 @@ func VerifiedToStrategy(vc *VerifiedConfig, opts Options, caps *detect.Capabilit
 		GPULayers:                999,
 		ModelBasename:            vc.ModelBasename,
 		PlanFreeVRAM:             vc.PlanFreeVRAM,
+		PlanFreeRAMMB:            vc.PlanFreeRAMMB,
 		PlannedHostFootprintMB:   vc.PlannedHostFootprintMB,
 	}
 	if vc.TensorSplit != nil {
@@ -400,6 +402,7 @@ func VerifiedConfigToRecord(scopeKey, modelBasename string, s *Strategy, backend
 		ChatTemplate:             chatTemplate,
 		Reviewer:                 reviewer,
 		PlanFreeVRAM:             s.PlanFreeVRAM,
+		PlanFreeRAMMB:            s.PlanFreeRAMMB,
 		PlannedHostFootprintMB:   s.PlannedHostFootprintMB,
 	}
 	if s.TensorSplit != nil {
@@ -438,13 +441,15 @@ func rebuildOTStringFromAssignments(vc *VerifiedConfig, caps *detect.Capabilitie
 // config computed under tighter VRAM than the machine now shows would replay
 // its pessimism forever. Mirrors cache.go:121-129. It returns false (not
 // stale) when the config carries no reading, mirroring the placement cache's
-// grandfathering of entries without the field.
+// grandfathering of entries without the field. PlanFreeRAMMB guards the RAM alike.
 func verifiedConfigFreeVRAMStale(vc *VerifiedConfig, caps *detect.Capabilities) (string, bool) {
 	if vc == nil || caps == nil || len(vc.PlanFreeVRAM) == 0 {
 		return "", false
 	}
 	for idx, plannedFree := range vc.PlanFreeVRAM {
-		if len(vc.Devices) > 0 && !slices.Contains(vc.Devices, idx) {
+		// A card left free by choice does not count. With experts in RAM a plan
+		// leaves one free only for lack of room.
+		if len(vc.Devices) > 0 && vc.NCPUMoE == 0 && !slices.Contains(vc.Devices, idx) {
 			continue
 		}
 		for _, g := range caps.GPUs {
@@ -454,6 +459,9 @@ func verifiedConfigFreeVRAMStale(vc *VerifiedConfig, caps *detect.Capabilities) 
 					idx, g.VRAMFreeMB(), plannedFree), true
 			}
 		}
+	}
+	if vc.PlanFreeRAMMB > 0 && caps.RAM.FreeMB > vc.PlanFreeRAMMB+planFreeVRAMSlackMB {
+		return fmt.Sprintf("verified config is stale: %dMB of RAM are free now but the config was verified against %dMB", caps.RAM.FreeMB, vc.PlanFreeRAMMB), true
 	}
 	return "", false
 }

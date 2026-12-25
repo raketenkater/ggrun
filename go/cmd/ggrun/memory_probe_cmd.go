@@ -161,13 +161,17 @@ func cmdMemoryProbe(args []string) {
 				req, cfg, model, be, caps, runtimeCaps, visibleToPhysical,
 				strategy, serverArgs, oomPenalty, outcome, recovery,
 			)
+			if hostExpertCardPlan(strategy) && (replanErr != nil || attempt == maxAttempts) {
+				next, nextArgs, replanErr = afterHostExperts(req, cfg, model, be, caps, serverArgs, recovery)
+				maxAttempts = attempt + memoryProbeMaxAttempts
+			}
 			if replanErr != nil {
 				fmt.Fprintf(os.Stderr, "Error: measured placement does not fit and recovery failed closed: %v\n", replanErr)
 				os.Exit(1)
 			}
 			progress.record(strategy, next, outcome.DeficitMB,
 				contextReclaimTokens(model, strategy, serverArgs, outcome.DeficitMB, outcome.Device))
-			if len(next.Devices) != len(strategy.Devices) {
+			if anotherCardSet(next, strategy) {
 				maxAttempts = attempt + memoryProbeMaxAttempts // each card set starts over
 			}
 			strategy = next
@@ -183,10 +187,16 @@ func cmdMemoryProbe(args []string) {
 		// recompute walks back to a context or ubatch this probe already
 		// disproved, the argv differs so the identity check below never matches,
 		// and the loop burns its whole attempt budget.
-		if outcome.Evidence.Level != memoryEvidenceNone {
+		if outcome.Evidence.Level != memoryEvidenceNone && !hostExpertCardPlan(strategy) {
 			recovery.acceptContext(strategy)
 		}
 		opts := memoryProbeRecomputeOptions(req, model, be, cfg.CacheDir, recovery)
+		if attempt < maxAttempts {
+			if next, _ := recovery.passedHost.next(req, cfg, model, be, caps, opts, strategy, serverArgs, recovery, true); next != nil {
+				strategy = next
+				continue
+			}
+		}
 		next, replanErr := placement.Compute(caps, model, opts)
 		if replanErr != nil {
 			fmt.Fprintf(os.Stderr, "Error: measured placement recompute failed: %v\n", replanErr)

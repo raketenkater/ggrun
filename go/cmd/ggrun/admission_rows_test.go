@@ -338,6 +338,25 @@ func TestAdmissionRowsIdenticalCardsChargeTheSmallerFree(t *testing.T) {
 	}
 }
 
+// ROCm lists identical cards in the order the launch names them by id, so each
+// is charged its own free figure.
+func TestAdmissionRowsIdenticalROCmCardsKeepTheirFree(t *testing.T) {
+	fakeAdmissionListing(t, "  ROCm0: AMD Test GPU 32G (32768 MiB, 32700 MiB free)\n  ROCm1: AMD Test GPU 32G (32768 MiB, 26700 MiB free)\n", nil)
+	fakeAMDGPUSysfsCards(t, map[string][3]string{mi50Address(0): {mib(32768), mib(10), "active"}, mi50Address(1): {mib(32768), mib(6000), "active"}})
+	caps, inventory := &detect.Capabilities{}, []detect.PCIDisplay{}
+	for i, used := range []int{10, 6000} {
+		caps.GPUs = append(caps.GPUs, detect.GPU{Index: i, Name: "AMD Test GPU 32G", VRAMTotalMB: 32768, VRAMUsedMB: used, PCIBusID: mi50Address(i)})
+		inventory = append(inventory, detect.PCIDisplay{Address: mi50Address(i), Vendor: "amd", Driver: "amdgpu"})
+	}
+	rows, err := buildAdmissionRows(&backendInfo{Path: "/x/llama-server", Tag: "rocm", Dialect: "rocm"}, caps, inventory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows.freeMB(caps.GPUs[0]) != 32700 || rows.freeMB(caps.GPUs[1]) != 26700 {
+		t.Fatalf("free %d and %d, want 32700 and 26700", rows.freeMB(caps.GPUs[0]), rows.freeMB(caps.GPUs[1]))
+	}
+}
+
 // The oracle's rows must match the map: one row per mapped device, and no
 // nonzero row outside it.
 func TestAdmissionRowsMustMatchTheMap(t *testing.T) {

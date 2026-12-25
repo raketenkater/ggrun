@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -77,6 +78,8 @@ type preflightOutcome struct {
 	// never observed — in either direction.
 	AllocMBMeasured bool
 	DeficitMB       int
+	// ShortMB is what every short GPU lacks, Device's DeficitMB among them.
+	ShortMB         map[int]int
 	IsComputeBuffer bool
 	// IsKVCache marks a failed KV-cache allocation. Like a compute buffer it
 	// shrinks with context, so automatic context is a valid recovery lever.
@@ -1517,13 +1520,15 @@ func cudaDeviceIndex(name string) (int, bool) {
 }
 
 func preflightWorstDeficit(devs []preflightDevice, gpus []detect.GPU, overheadByGPU, runtimeGrowthByGPU map[int]int) (int, int, string) {
-	return preflightWorstDeficitRows(nil, devs, gpus, overheadByGPU, runtimeGrowthByGPU)
+	dev, deficit, _, summary := preflightWorstDeficitRows(nil, devs, gpus, overheadByGPU, runtimeGrowthByGPU)
+	return dev, deficit, summary
 }
 
 // preflightWorstDeficitRows is preflightWorstDeficit with the rows matched
-// and the free memory read through rows; nil is today's CUDA matching.
-func preflightWorstDeficitRows(rows *admissionRows, devs []preflightDevice, gpus []detect.GPU, overheadByGPU, runtimeGrowthByGPU map[int]int) (int, int, string) {
-	worstDev, worstDeficit := -1, 0
+// and the free memory read through rows; nil is today's CUDA matching. shortMB
+// holds the deficit of every GPU that has one.
+func preflightWorstDeficitRows(rows *admissionRows, devs []preflightDevice, gpus []detect.GPU, overheadByGPU, runtimeGrowthByGPU map[int]int) (worstDev, worstDeficit int, shortMB map[int]int, _ string) {
+	worstDev, shortMB = -1, map[int]int{}
 	var summary []string
 	for _, d := range devs {
 		idx, ok := rows.index(d.Name)
@@ -1551,12 +1556,16 @@ func preflightWorstDeficitRows(rows *admissionRows, devs []preflightDevice, gpus
 				d.Name, need, free, fitMB,
 				d.ModelMB, d.ContextMB, d.ComputeMB, d.UnaccountedMB,
 				overheadMB, runtimeMB))
-			if deficit := need - free; deficit > worstDeficit {
+			deficit := need - free
+			if deficit > 0 {
+				shortMB[idx] = deficit
+			}
+			if deficit > worstDeficit {
 				worstDev, worstDeficit = idx, deficit
 			}
 		}
 	}
-	return worstDev, worstDeficit, strings.Join(summary, ", ")
+	return worstDev, worstDeficit, shortMB, strings.Join(summary, ", ")
 }
 
 // gatedAdmissionArgvRefusal is what the gated (non-CUDA) admission refuses
@@ -1818,6 +1827,12 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 			}
 		}
 		_ = placement.RecordMeasuredComputeBuffers(cfg.CacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, cacheBackendTag, caps.GPUs, strategy.Parallel, computeByGPU)
+		if fitBin != "" && hostExpertCardPlan(strategy) && !strategy.VerifiedConfigReused && !req.UBatchSizeSet && !req.NoCachedConfig {
+			// The next plan weighs the batch sizes against each other. The cold
+			// estimate, several times too high here, cannot do that.
+			measureUBatchCandidates(fitBin, serverArgs, cfg, caps, model, strategy, cacheBackendTag, rows,
+				placement.UnmeasuredHostExpertSteps(cfg.CacheDir, model, strategy, cacheBackendTag, caps.GPUs))
+		}
 	}
 	overheadByGPU := rows.overheadByGPU(cfg.CacheDir, caps.GPUs)
 	var runtimeGrowthByGPU map[int]int
@@ -1840,9 +1855,9 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 		}
 		return outcome
 	}
-	dev, deficit, summary := preflightWorstDeficitRows(rows, devs, caps.GPUs, overheadByGPU, runtimeGrowthByGPU)
+	dev, deficit, shortMB, summary := preflightWorstDeficitRows(rows, devs, caps.GPUs, overheadByGPU, runtimeGrowthByGPU)
 	if (isEmbeddedMainlineMTP(strategy) || (!allocationProbe && isHeadOnlyMTPCompanion(strategy))) && deficit > 0 {
-		_, targetDeficit, _ := preflightWorstDeficitRows(rows, targetDevs, caps.GPUs, overheadByGPU, runtimeGrowthByGPU)
+		_, targetDeficit, _, _ := preflightWorstDeficitRows(rows, targetDevs, caps.GPUs, overheadByGPU, runtimeGrowthByGPU)
 		if targetDeficit == 0 {
 			label := "embedded MTP"
 			if isHeadOnlyMTPCompanion(strategy) {
@@ -1864,10 +1879,12 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 			// that was never measured here falls back to the first-launch
 			// heuristic — the same wrong-by-4x estimate that produced this
 			// deficit in the first place, just at a different ubatch.
-			measureUBatchLadderCandidates(fitBin, serverArgs, cfg, caps, model, strategy, cacheBackendTag, rows)
+			measureUBatchCandidates(fitBin, serverArgs, cfg, caps, model, strategy, cacheBackendTag, rows,
+				slices.DeleteFunc(slices.Clone(placement.UBatchFitLadder), func(ub int) bool { return ub >= strategy.UBatchSize }))
 		}
 		outcome.Device = dev
 		outcome.DeficitMB = deficit
+		outcome.ShortMB = shortMB
 		outcome.DoesNotFit = true
 		outcome.CompanionRejected = companionRejected
 		for _, d := range devs {
@@ -1893,23 +1910,21 @@ func allocationOOMOutcome(outcome preflightOutcome, oom *ikAllocationOOMError) p
 	outcome.AllocMBMeasured = oom.AllocMB > 0
 	outcome.AllocMB = maxPreflightInt(oom.AllocMB, 1)
 	outcome.DeficitMB = maxPreflightInt(oom.DeficitMB, 1)
+	outcome.ShortMB = map[int]int{oom.Device: outcome.DeficitMB}
 	outcome.IsComputeBuffer = oom.IsComputeBuffer
 	outcome.IsKVCache = oom.IsKVCache
 	outcome.DoesNotFit = true
 	return outcome
 }
 
-// measureUBatchLadderCandidates runs the no-alloc preflight for every
-// UBatchFitLadder rung smaller than the current placement's ubatch and
-// records each one's real per-GPU compute buffer, so a downstream ubatch-fit
-// retry always has measured data to work from rather than the heuristic
-// first-launch estimate. Best-effort: a failed candidate run just means that
-// rung stays on the heuristic, same as before this function existed.
-func measureUBatchLadderCandidates(fitBin string, serverArgs []string, cfg *configForPreflight, caps *detect.Capabilities, model *placement.ModelProfile, strategy *placement.Strategy, backendTag string, rows *admissionRows) {
-	for _, ub := range placement.UBatchFitLadder {
-		if ub >= strategy.UBatchSize {
-			continue
-		}
+// measureUBatchCandidates runs the no-alloc preflight for other ubatch sizes of
+// the current placement and records each one's real per-GPU compute buffer, so
+// a downstream re-plan at one of them (the ubatch-fit ladder, the steps of a
+// card plan with experts in RAM) has measured data to work from rather than the
+// heuristic first-launch estimate. Best-effort: a failed candidate run just
+// means that size stays on the heuristic.
+func measureUBatchCandidates(fitBin string, serverArgs []string, cfg *configForPreflight, caps *detect.Capabilities, model *placement.ModelProfile, strategy *placement.Strategy, backendTag string, rows *admissionRows, ubatches []int) {
+	for _, ub := range ubatches {
 		candArgs := replaceUBatchArg(serverArgs, ub)
 		devs, _, err := runFitPreflight(fitBin, candArgs)
 		if err != nil {

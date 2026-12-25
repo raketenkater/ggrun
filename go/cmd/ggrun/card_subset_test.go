@@ -136,7 +136,6 @@ func TestCardSubsetPlansOnlyItsClass(t *testing.T) {
 	goldenPlanStubLiveVRAM(t)
 	for _, c := range []amdPlanCase{
 		{name: "dense", model: amdPlanDense27B, cards: 6},
-		{name: "one card", model: amdPlanMoENgram, cards: 1, local: true},
 		{name: "-ts", args: []string{"-ts", "1,1,1,1,1,1"}},
 		{name: "--tensor-split=", args: []string{"--tensor-split=1,1,1,1,1,1"}},
 		{name: "-ot", args: []string{"-ot", "blk.0.ffn_up_exps=CPU"}},
@@ -153,7 +152,7 @@ func TestCardSubsetPlansOnlyItsClass(t *testing.T) {
 			}
 			c.cards = max(c.cards, 0)
 			var plans [2]string
-			for i, planner := range []string{"", "subset"} {
+			for i, planner := range []string{"general", ""} {
 				c.planner = planner
 				record := amdPlanDryRun(t, c)
 				if record.Plan == nil {
@@ -350,7 +349,8 @@ func (l *subsetLaunch) plan(t *testing.T) (*placement.Strategy, []string) {
 	return strategy, buildLaunchServerArgs(l.req, l.cfg, l.be, l.caps, l.model, strategy)
 }
 
-// layouts are the logged argvs as "devices@context".
+// layouts are the logged argvs as "devices@context", with "/ubatch+layers" for
+// a card plan with experts in RAM.
 func layouts(t *testing.T, path string) []string {
 	t.Helper()
 	var out []string
@@ -360,9 +360,26 @@ func layouts(t *testing.T, path string) []string {
 		if i := slices.Index(args, "--device"); i >= 0 {
 			devices = args[i+1]
 		}
-		out = append(out, devices+"@"+strconv.Itoa(argIntValue(args, "--ctx-size", "-c")))
+		layout := devices + "@" + strconv.Itoa(argIntValue(args, "--ctx-size", "-c"))
+		if n := argIntValue(args, "--n-cpu-moe"); n > 0 && devices != "all" {
+			layout += fmt.Sprintf("/%d+%d", argIntValue(args, "-ub"), n)
+		}
+		out = append(out, layout)
 	}
 	return out
+}
+
+// The plan saved by a launch restricted with GGRUN_PLANNER_LAYOUT is that
+// restriction's alone; without one the key is the general planner's.
+func TestCardSubsetRestrictionHasItsOwnVerifiedKey(t *testing.T) {
+	key := func(cs *placement.CardSubsetOptions) string {
+		return verifiedScopeKeyString(&placement.ModelProfile{Basename: "synthetic"}, &backendInfo{Identity: "build", Dialect: "rocm"},
+			&detect.Capabilities{}, placement.Options{CardSubset: cs}, "")
+	}
+	restricted := key(&placement.CardSubsetOptions{Mode: "layer", Cards: 3})
+	if free := key(nil); free != key(&placement.CardSubsetOptions{}) || free == restricted || restricted == key(&placement.CardSubsetOptions{Mode: "layer", Cards: 4}) {
+		t.Fatalf("keys %q and %q", free, restricted)
+	}
 }
 
 // The memory tool's rows of a card subset are read by device name: a shortage
@@ -394,7 +411,7 @@ func TestCardSubsetPreflightMapsTheDeviceList(t *testing.T) {
 // plan with the next type no longer fits on the cards, the general planner takes
 // over for good: a later shortage must not bring a card subset back.
 func TestCardSubsetHandsOverInsideTheLoop(t *testing.T) {
-	l := newSubsetLaunch(t, "", "3000 if n == 0 and ctx > 204800 else 0", "False")
+	l := newSubsetLaunch(t, "", "90000 if n and val('--cache-type-k') == 'q8_0' else 3000 if n == 0 and ctx > 204800 else 0", "False")
 	edit := func(name string, pairs ...string) {
 		t.Helper()
 		path := filepath.Join(filepath.Dir(l.be.Path), name)
@@ -427,6 +444,7 @@ if val("--list-devices")`)
 	l.model.SizeBytes = l.model.ExpertBytes + l.model.NonExpertBytes
 	l.model.TotalSizeMB = int(l.model.SizeBytes >> 20)
 	l.caps.GPUs, l.req.vendorSelection.Devices = l.caps.GPUs[:3], l.req.vendorSelection.Devices[:3]
+	l.caps.RAM.FreeMB = 1500 // no room for experts
 	listing := "Available devices:\n"
 	for i, used := range []int{3250, 3250, 26000} {
 		l.caps.GPUs[i].VRAMUsedMB = used
@@ -457,9 +475,11 @@ if val("--list-devices")`)
 }
 
 // The launch loop walks the recovery order: less context on the same cards, a
-// larger set, the general planner. Only the plan that passed is loaded, and no
-// refused argv is asked again.
+// larger set, experts in RAM, the general planner. Only the plan that passed is
+// loaded, and no refused argv is asked again.
 func TestCardSubsetLaunchRecoversInOrder(t *testing.T) {
+	// Cards in split order, best link first, when experts stay in RAM.
+	const inRAM = "ROCm4,ROCm0,ROCm1,ROCm2,ROCm3"
 	for _, c := range []struct {
 		name, ctx, overMB, crash string
 		devices                  string // of the plan that serves
@@ -473,6 +493,8 @@ func TestCardSubsetLaunchRecoversInOrder(t *testing.T) {
 			devices: "ROCm0,ROCm1,ROCm2,ROCm4", context: func(c int) bool { return c >= 204800 }, loads: 1},
 		{name: "typed context", ctx: "204800", overMB: "3000 if n == 3 else 0", crash: "False",
 			devices: "ROCm0,ROCm1,ROCm2,ROCm4", context: func(c int) bool { return c == 204800 }, loads: 1},
+		{name: "experts in RAM", overMB: "3000 if n and not val('--n-cpu-moe') else 0", crash: "False",
+			devices: inRAM, context: func(c int) bool { return c == 204800 }, loads: 1},
 		{name: "the general planner", ctx: "204800", overMB: "3000 if n else 0", crash: "False",
 			devices: "all", context: func(c int) bool { return c == 204800 }, loads: 1},
 		{name: "every card set at every context", overMB: "3000 if n else 0", crash: "False",
@@ -493,15 +515,20 @@ func TestCardSubsetLaunchRecoversInOrder(t *testing.T) {
 			loads, asked := layouts(t, l.loads), layouts(t, l.fits)
 			t.Logf("asked %v, loaded %v", asked, loads)
 			want := c.devices + "@" + strconv.Itoa(served.ContextSize)
+			if c.devices == inRAM {
+				want += fmt.Sprintf("/%d+%d", served.UBatchSize, served.NCPUMoE)
+			}
 			if len(loads) != c.loads || loads[len(loads)-1] != want || !c.context(served.ContextSize) {
 				t.Fatalf("loaded %v, want %s last; asked %v", loads, want, asked)
 			}
 			if (len(served.Devices) > 0) != slices.Contains(servedArgs, "--device") || l.req.cardSubset.off != (c.devices == "all") {
 				t.Fatalf("devices %v, argv %v, planner off %v", served.Devices, servedArgs, l.req.cardSubset.off)
 			}
-			slices.Sort(asked)
-			if len(slices.Compact(asked)) != len(asked) {
-				t.Fatalf("a layout was asked twice: %v", asked)
+			// Two layouts can differ in the split alone.
+			argvs := loadedArgvs(t, l.fits)
+			slices.Sort(argvs)
+			if len(slices.Compact(slices.Clone(argvs))) != len(argvs) {
+				t.Fatalf("a layout was asked twice: %v", argvs)
 			}
 		})
 	}
@@ -549,7 +576,7 @@ func TestCardSubsetOutOfMemoryOnARotatedLayout(t *testing.T) {
 				t.Fatal(err)
 			}
 			refused := l.req.cardSubset.refused
-			if len(refused) != 1 || refused[0].Device != 4 || !slices.Equal(served.Devices, first.Devices) || served.ContextSize >= first.ContextSize {
+			if len(refused) != 1 || refused[0].ShortMB[4] <= 0 || !slices.Equal(served.Devices, first.Devices) || served.ContextSize >= first.ContextSize {
 				t.Fatalf("refused %+v, served %v at %d", refused, served.Devices, served.ContextSize)
 			}
 			if served.TensorSplit[4] >= first.TensorSplit[4] {
@@ -590,7 +617,7 @@ func TestCardSubsetGivesAdviceWhenEveryLoadFails(t *testing.T) {
 func TestCardSubsetNeverRepeatsARefusedArgv(t *testing.T) {
 	l := newSubsetLaunch(t, "", "0", "False")
 	replan := func(failed *placement.Strategy, args []string, recovery *launchMemoryRecovery) (*placement.Strategy, []string, error) {
-		return replanCardSubset(l.req, l.cfg, l.model, l.be, l.caps, failed, args, failed.Devices[0], 700, recovery)
+		return replanCardSubset(l.req, l.cfg, l.model, l.be, l.caps, failed, args, map[int]int{failed.Devices[0]: 700}, recovery)
 	}
 	first, firstArgs := l.plan(t)
 	second, secondArgs, err := replan(first, firstArgs, newLaunchMemoryRecovery())
@@ -617,6 +644,10 @@ func TestCardSubsetNeverRepeatsARefusedArgv(t *testing.T) {
 		if err != nil {
 			if !strings.Contains(err.Error(), "every layout was refused in this launch") {
 				t.Fatal(err)
+			}
+			// While serving, the general planner answers then.
+			if next, _, err := replanServingOOM(l.req, l.cfg, l.model, l.be, l.caps, strategy, args, 0, 700, newLaunchMemoryRecovery()); err != nil || usesCardSubset(next) {
+				t.Fatalf("%v: after %v with %d layers in RAM", err, strategy.Devices, strategy.NCPUMoE)
 			}
 			return
 		}

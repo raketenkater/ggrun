@@ -291,9 +291,10 @@ func matchLayoutCards(want []LayoutCard, gpus []detect.GPU) ([]int, bool) {
 
 // LayoutResultFor is the record of a card-subset plan without its measurements:
 // what a measuring script has to fill in are workload, rows, peak_mb and date.
-// It is nil for any other plan.
+// It is nil for any other plan and for one with experts in RAM, which a record
+// cannot state.
 func LayoutResultFor(model *ModelProfile, s *Strategy, engine string, gpus []detect.GPU) *LayoutResult {
-	if model == nil || s == nil || len(s.Devices) == 0 {
+	if model == nil || s == nil || len(s.Devices) == 0 || s.NCPUMoE > 0 {
 		return nil
 	}
 	view, used := deviceView(s, gpus)

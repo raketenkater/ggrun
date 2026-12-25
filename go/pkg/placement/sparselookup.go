@@ -192,7 +192,7 @@ func sparseLookupEmbeddingView(model *ModelProfile) *ModelProfile {
 // Compute's own and are returned unchanged, so the view is never applied twice.
 func strategyAccounting(model *ModelProfile, s *Strategy, opts Options) (*ModelProfile, Options) {
 	if s != nil && len(s.Devices) > 0 && opts.subset == nil {
-		opts.subset = &subsetRequest{} // reads the card-subset plans' evidence
+		opts.subset = &subsetRequest{hostLayers: s.NCPUMoE} // reads the card-subset plans' evidence
 	}
 	if model == nil || s == nil || opts.sparseLookupPolicy != "" {
 		return model, opts
@@ -300,11 +300,15 @@ func computeSparseLookup(caps *detect.Capabilities, model *ModelProfile, opts Op
 }
 
 // sparseLookupPlanBetter ranks candidate a against the current best b:
-// resident execution weights first, then useful context. Ties keep b, the
+// resident execution weights first, then a card-subset plan before one of the
+// general planner, as without tables, then useful context. Ties keep b, the
 // earlier (preferred) candidate.
 func sparseLookupPlanBetter(a, b *Strategy) bool {
 	if a.MMapRequired != b.MMapRequired {
 		return !a.MMapRequired
+	}
+	if onCards := len(a.Devices) > 0; onCards != (len(b.Devices) > 0) {
+		return onCards
 	}
 	return a.ContextSize > b.ContextSize
 }

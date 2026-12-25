@@ -927,7 +927,7 @@ func TestServingOnAMDCardsRecovers(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if refused := l.req.cardSubset.refused; len(refused) != 1 || refused[0].Device != 4 {
+				if refused := l.req.cardSubset.refused; len(refused) != 1 || refused[0].ShortMB[4] <= 0 {
 					t.Fatalf("the card-subset planner did not learn of the failure: %+v", refused)
 				}
 				if !usesCardSubset(next) || formatCommand(nextArgs) == formatCommand(args) ||

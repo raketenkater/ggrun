@@ -213,6 +213,12 @@ func containHostMemory(req *launchRequest, caps *detect.Capabilities, strategy *
 		return strategy, err
 	}
 	reserve := max(req.CgroupHeadroomMB, strategy.CRAM)
+	if hostExpertCardPlan(strategy) {
+		// Every new plan of this kind leaves the reserve free, so this one, like
+		// its prompt cache, was saved when more RAM was free. The next plan sizes
+		// its own cache from what it leaves; only a typed one must fit beside it.
+		reserve = max(req.CgroupHeadroomMB, req.CacheRAMMB)
+	}
 	if reserve <= 0 || strategy.PlannedHostFootprintMB <= 0 {
 		return strategy, err
 	}

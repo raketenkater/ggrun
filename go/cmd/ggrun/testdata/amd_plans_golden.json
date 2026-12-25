@@ -4335,7 +4335,7 @@
       "model_path": "synthetic/moe-ngram.gguf",
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
-      "launch_scope": "badf0bacb58422f352d3e8f1",
+      "launch_scope": "994f42112efac1e261585fd5",
       "memory_max_mb": 235520,
       "memory_high_mb": 223232,
       "environment": {
@@ -4350,7 +4350,7 @@
         "--port",
         "8081",
         "--ctx-size",
-        "262144",
+        "204800",
         "--flash-attn",
         "on",
         "-b",
@@ -4374,12 +4374,12 @@
         "999",
         "--fit",
         "off",
+        "--device",
+        "ROCm0,ROCm1",
         "--tensor-split",
-        "0.50,0.50",
+        "27.50,21.50",
         "--split-mode",
         "layer",
-        "-ot",
-        "blk\\.(0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm0,blk\\.(21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm1,exps=CPU",
         "--n-cpu-moe",
         "7",
         "--no-mmap",
@@ -4406,11 +4406,11 @@
             "gpu": 0,
             "role": "main/layers",
             "free_mb": 32752,
-            "model_mb": 27072,
-            "context_mb": 1632,
+            "model_mb": 26077,
+            "context_mb": 1488,
             "graph_mb": 1024,
-            "required_mb": 29728,
-            "slack_mb": 3024,
+            "required_mb": 28589,
+            "slack_mb": 4163,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 7880
@@ -4419,11 +4419,11 @@
             "gpu": 1,
             "role": "layers",
             "free_mb": 32752,
-            "model_mb": 25872,
-            "context_mb": 1632,
+            "model_mb": 26846,
+            "context_mb": 1063,
             "graph_mb": 1024,
-            "required_mb": 28528,
-            "slack_mb": 4224,
+            "required_mb": 28933,
+            "slack_mb": 3819,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 7880
@@ -4431,10 +4431,10 @@
         ],
         "host": {
           "free_mb": 235520,
-          "runtime_mb": 13708,
-          "required_mb": 13708,
-          "slack_mb": 221812,
-          "reclaimable_mb": 8078,
+          "runtime_mb": 14243,
+          "required_mb": 14243,
+          "slack_mb": 221277,
+          "reclaimable_mb": 8613,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
@@ -4447,27 +4447,23 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 40,
+        "candidate_count": 1,
         "feasible_count": 0,
-        "unmeasured_count": 2,
-        "min_batch": 32,
-        "max_batch": 8192,
-        "min_ubatch": 32,
-        "max_ubatch": 2048,
+        "unmeasured_count": 1,
+        "min_batch": 2048,
+        "max_batch": 2048,
+        "min_ubatch": 512,
+        "max_ubatch": 512,
         "min_parallel": 1,
-        "max_parallel": 8,
+        "max_parallel": 1,
         "topologies": [
-          "moe_offload:capacity:gpu-0-1",
-          "moe_offload:link:gpu-0-1",
-          "moe_offload:memory:gpu-0-1",
-          "moe_offload:owner-0:gpu-0",
-          "moe_offload:owner-1:gpu-1"
+          "moe_offload:gpu-0-1"
         ],
         "device_slack_mb": {
-          "0": 3024,
-          "1": 4224
+          "0": 4163,
+          "1": 3819
         },
-        "host_slack_mb": 221812,
+        "host_slack_mb": 221277,
         "evidence": "incomplete-compute-evidence"
       }
     },
@@ -4476,7 +4472,7 @@
       "HIP_VISIBLE_DEVICES",
       "GPU_DEVICE_ORDINAL"
     ],
-    "layout": "layout: by estimate the selected cards do not hold 204800 tokens, so the general planner runs; no context stays fully in card memory"
+    "layout": "layout: layer split on 2 of 2 cards (ROCm0, ROCm1), 204800 tokens, ubatch 512; by estimate the cards do not hold every expert with this context, so those of the first 7 of 48 layers (8 GiB) stay in RAM"
   },
   {
     "case": "subset/amd2/moe-ngram/ctx-204800",
@@ -4531,19 +4527,19 @@
         "999",
         "--fit",
         "off",
+        "--device",
+        "ROCm0,ROCm1",
         "--tensor-split",
-        "0.50,0.50",
+        "27.50,21.50",
         "--split-mode",
         "layer",
-        "-ot",
-        "blk\\.(0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm0,blk\\.(24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=ROCm1,exps=CPU",
         "--n-cpu-moe",
-        "2",
+        "7",
         "--no-mmap",
         "--lazy-mode",
         "on",
         "-cram",
-        "21504",
+        "20480",
         "--ctx-checkpoints",
         "16",
         "--checkpoint-min-step",
@@ -4556,18 +4552,18 @@
         "4"
       ],
       "residency": "tight-resident",
-      "optimization_bottleneck": "memory admission",
+      "optimization_bottleneck": "GPU 0 backbone service",
       "resource_ledger": {
         "devices": [
           {
             "gpu": 0,
             "role": "main/layers",
             "free_mb": 32752,
-            "model_mb": 30672,
-            "context_mb": 1275,
+            "model_mb": 26077,
+            "context_mb": 1488,
             "graph_mb": 1024,
-            "required_mb": 32971,
-            "slack_mb": -219,
+            "required_mb": 28589,
+            "slack_mb": 4163,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 7880
@@ -4576,11 +4572,11 @@
             "gpu": 1,
             "role": "layers",
             "free_mb": 32752,
-            "model_mb": 28272,
-            "context_mb": 1275,
+            "model_mb": 26846,
+            "context_mb": 1063,
             "graph_mb": 1024,
-            "required_mb": 30571,
-            "slack_mb": 2181,
+            "required_mb": 28933,
+            "slack_mb": 3819,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 7880
@@ -4588,42 +4584,39 @@
         ],
         "host": {
           "free_mb": 235520,
-          "runtime_mb": 4934,
-          "required_mb": 4934,
-          "slack_mb": 230586,
-          "reclaimable_mb": 2563,
+          "runtime_mb": 14243,
+          "required_mb": 14243,
+          "slack_mb": 221277,
+          "reclaimable_mb": 8613,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
         "evidence": "incomplete-compute-evidence",
         "fits": false,
+        "needs_admission": true,
         "missing_compute_gpus": [
           0,
           1
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 35,
+        "candidate_count": 1,
         "feasible_count": 0,
         "unmeasured_count": 1,
-        "min_batch": 32,
-        "max_batch": 8192,
-        "min_ubatch": 32,
-        "max_ubatch": 2048,
+        "min_batch": 2048,
+        "max_batch": 2048,
+        "min_ubatch": 512,
+        "max_ubatch": 512,
         "min_parallel": 1,
-        "max_parallel": 6,
+        "max_parallel": 1,
         "topologies": [
-          "moe_offload:capacity:gpu-0-1",
-          "moe_offload:link:gpu-0-1",
-          "moe_offload:memory:gpu-0-1",
-          "moe_offload:owner-0:gpu-0",
-          "moe_offload:owner-1:gpu-1"
+          "moe_offload:gpu-0-1"
         ],
         "device_slack_mb": {
-          "0": -219,
-          "1": 2181
+          "0": 4163,
+          "1": 3819
         },
-        "host_slack_mb": 230586,
+        "host_slack_mb": 221277,
         "evidence": "incomplete-compute-evidence"
       }
     },
@@ -4632,7 +4625,7 @@
       "HIP_VISIBLE_DEVICES",
       "GPU_DEVICE_ORDINAL"
     ],
-    "layout": "layout: by estimate the selected cards do not hold 204800 tokens, so the general planner runs; no context stays fully in card memory"
+    "layout": "layout: layer split on 2 of 2 cards (ROCm0, ROCm1), 204800 tokens, ubatch 512; by estimate the cards do not hold every expert with this context, so those of the first 7 of 48 layers (8 GiB) stay in RAM"
   },
   {
     "case": "subset/amd6/moe-ngram/other-links",
@@ -6554,7 +6547,7 @@
       "model_path": "synthetic/moe-small.gguf",
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
-      "launch_scope": "0cfa4e1ff0bf46adc2120a4d",
+      "launch_scope": "563488548558a1988ce1ca67",
       "memory_max_mb": 223232,
       "memory_high_mb": 223232,
       "environment": {
@@ -6573,9 +6566,9 @@
         "--flash-attn",
         "on",
         "-b",
-        "8192",
+        "2048",
         "-ub",
-        "1024",
+        "512",
         "--cache-type-k",
         "q8_0",
         "--cache-type-v",
@@ -6593,10 +6586,13 @@
         "999",
         "--fit",
         "off",
-        "-mg",
-        "0",
         "--device",
         "ROCm0",
+        "--tensor-split",
+        "49.00",
+        "--split-mode",
+        "layer",
+        "--no-mmap",
         "-cram",
         "21504",
         "--timeout",
@@ -6610,13 +6606,13 @@
         "devices": [
           {
             "gpu": 0,
-            "role": "model",
+            "role": "main/layers",
             "free_mb": 32752,
-            "model_mb": 18500,
+            "model_mb": 17890,
             "context_mb": 13056,
             "graph_mb": 1024,
-            "required_mb": 32580,
-            "slack_mb": 172,
+            "required_mb": 31970,
+            "slack_mb": 782,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 7880
@@ -6638,20 +6634,20 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 32,
+        "candidate_count": 1,
         "feasible_count": 0,
-        "unmeasured_count": 32,
-        "min_batch": 64,
-        "max_batch": 8192,
-        "min_ubatch": 32,
-        "max_ubatch": 2048,
+        "unmeasured_count": 1,
+        "min_batch": 2048,
+        "max_batch": 2048,
+        "min_ubatch": 512,
+        "max_ubatch": 512,
         "min_parallel": 1,
-        "max_parallel": 8,
+        "max_parallel": 1,
         "topologies": [
-          "single_gpu:link:gpu-0"
+          "multi_gpu_dense:gpu-0"
         ],
         "device_slack_mb": {
-          "0": 172
+          "0": 782
         },
         "host_slack_mb": 231737,
         "evidence": "incomplete-compute-evidence"
@@ -6662,7 +6658,7 @@
       "HIP_VISIBLE_DEVICES",
       "GPU_DEVICE_ORDINAL"
     ],
-    "layout": "layout: by estimate the selected cards do not hold 262144 tokens, so the general planner runs; 234496 tokens is the largest context that stays fully in card memory"
+    "layout": "layout: layer split on 1 of 1 cards (ROCm0), 262144 tokens; by estimate the cards are too small for it, so the memory check decides; 0 cards stay free"
   },
   {
     "case": "subset/amd6/moe-small/auto",

@@ -928,6 +928,18 @@ func TestPagedVerifiedConfigIsNotReplayedWithoutContract(t *testing.T) {
 	}
 }
 
+// The table policies are planned one by one, and one may miss what another's
+// memory check taught. A card plan is kept over a longer context elsewhere.
+func TestSparseLookupKeepsTheCardPlan(t *testing.T) {
+	cards, general := &Strategy{Devices: []int{0, 1}, ContextSize: 204800}, &Strategy{ContextSize: 262144}
+	more, paged := &Strategy{Devices: []int{0, 1}, ContextSize: 262144}, &Strategy{Devices: []int{0, 1}, ContextSize: 262144, MMapRequired: true}
+	for _, c := range [][2]*Strategy{{cards, general}, {more, cards}, {general, paged}} {
+		if !sparseLookupPlanBetter(c[0], c[1]) || sparseLookupPlanBetter(c[1], c[0]) {
+			t.Errorf("%+v is not better than %+v", c[0], c[1])
+		}
+	}
+}
+
 // The fallback is the adapter's choice: a table without it keeps the layer
 // policy, which states "off", in the per-layer and in the global form.
 func TestTableWithoutFallbackKeepsTheLayerPolicy(t *testing.T) {

@@ -23,7 +23,8 @@
 - Experimental AMD selection (`GGRUN_EXPERIMENTAL_AMD=1`): `amd:`/`pci:` selectors
   work on hosts whose GPUs are all AMD, and identical AMD cards can be selected on
   a Vulkan build, each with its own memory admission.
-- Card choice for MoE models that fit in the memory of the selected AMD cards (`amd:`, `pci:` or `RESERVED_GPUS`): the launch uses the fewest cards that hold the model and its context, or the fastest layout saved with `ggrun layout-result add` (one on fewer cards if it is at most 3% slower), and says which and why; `GGRUN_PLANNER=general` turns it off.
+- Card choice for MoE models that fit in the memory of the selected AMD cards (`amd:`, `pci:` or `RESERVED_GPUS`): the launch uses the fewest cards that hold the model and its context (at least 204,800 tokens for each slot of a typed `--parallel`), or the fastest layout saved with `ggrun layout-result add` (one on fewer cards if it is at most 3% slower), and says which and why; `GGRUN_PLANNER=general` turns it off.
+- MoE models too large for the selected AMD cards keep every layer and the context on the cards; only the experts of the first layers, as few as possible, stay in RAM, and the launch says how many. The batch size follows from the memory the backend measures. If only ggrun's estimate says that a model is too large, the memory check decides before any experts go to RAM.
 - Temperature stop on every launch that selects AMD cards (Linux): each card stops 10 °C below its own critical junction temperature and at its critical memory temperature; `AMD_JUNCTION_STOP_C` or `AMD_JUNCTION_CRIT_MARGIN_C` replace that margin and `AMD_MEM_STOP_C` lowers the memory stop; a card that cannot be read or is in use is refused; `AMD_POWER_CAP_W` and `AMD_FAN_SERVICE` add checks. After a stop ggrun exits with status 4.
 - `RESERVED_GPUS` (GPU UUIDs or `pci:<address>`) keeps cards free of launches without `--gpus`; when only AMD cards are left, plain `ggrun <model>` runs on them with the `llama-server` that `AMD_LLAMA_SERVER` names (Linux).
 
@@ -71,6 +72,7 @@
 - Dry run: the candidate line counts plans that need memory admission separately from infeasible ones, a verdict line says what the estimate shows and that admission decides, and a plan the gated (non-CUDA) admission would refuse before its memory check (no fit tool, tensor split) now exits non-zero.
 - Launch: after a re-plan during memory admission, the final placement and server command are printed before the load.
 - DeepSeek-V4.1 GGUFs that keep the Engram tables in one `per_layer_token_embd` tensor are recognised as a sparse lookup tier (still host-held, as before, without a reviewed loader), and the draft block's `dspark.*` keys no longer replace the main model's expert counts.
+- Identical AMD cards on a ROCm build: the memory check before the start charges each card its own free memory, not that of the fullest one.
 - Three or more identical AMD cards on Vulkan: a card whose use is within twice the order check's tolerance of another identical card's is planned at the fuller one's use, so a swap the check cannot rule out is never under-charged.
 - The experimental non-CUDA memory admission no longer refuses a launch whose `--device` uses fewer of the selected cards than were selected; cards the argv excludes must show no memory and are not charged.
 - Qwen3.8 chat template no longer fails on content parts of an unknown type (for example

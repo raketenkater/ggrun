@@ -11,6 +11,7 @@ import (
 	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/placement"
+	"github.com/raketenkater/ggrun/pkg/server"
 )
 
 // The launch side of the card-subset planner (placement.CardSubsetOptions): the
@@ -106,6 +107,132 @@ func usesCardSubset(strategy *placement.Strategy) bool {
 	return strategy != nil && len(strategy.Devices) > 0
 }
 
+// hostExpertCardPlan reports a card-subset plan that leaves experts in RAM.
+func hostExpertCardPlan(strategy *placement.Strategy) bool {
+	return usesCardSubset(strategy) && strategy.NCPUMoE > 0
+}
+
+// anotherCardSet reports that recovery left the cards, or the kind of card plan,
+// it was working on, so its count of re-plans starts over.
+func anotherCardSet(next, last *placement.Strategy) bool {
+	return len(next.Devices) != len(last.Devices) || usesCardSubset(next) && hostExpertCardPlan(next) != hostExpertCardPlan(last)
+}
+
+// passedHostPlans are the plans with experts in RAM that passed their memory
+// check in this launch. When the search for a better one ends without one, the
+// launch goes back to the best of them and searches no more.
+type passedHostPlans struct {
+	plans []passedHostPlan
+	ended bool // the search
+}
+
+type passedHostPlan struct {
+	strategy *placement.Strategy
+	args     []string
+}
+
+// next answers a plan with experts in RAM that passed its check with the one to
+// check next, nil to keep it. With search that is a better one planned from the
+// buffers the checks just measured: the cold estimate behind a first plan is
+// several times too high.
+func (p *passedHostPlans) next(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities,
+	opts placement.Options, strategy *placement.Strategy, args []string, recovery *launchMemoryRecovery, search bool,
+) (*placement.Strategy, []string) {
+	if !hostExpertCardPlan(strategy) || strategy.VerifiedConfigReused {
+		return nil, nil
+	}
+	p.plans = append(p.plans, passedHostPlan{strategy, append([]string(nil), args...)})
+	if best := p.best(recovery); search && !p.ended && best != nil {
+		opts.SkipPlacementCache = true
+		if next, err := placement.Compute(caps, model, opts); err == nil && hostExpertCardPlan(next) {
+			claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
+			nextArgs := buildLaunchServerArgs(req, cfg, be, caps, model, next)
+			if placement.BetterHostExpertPlan(next, best.strategy) && !recovery.isRejected(nextArgs) {
+				return next, nextArgs
+			}
+		}
+	}
+	return p.back(args, recovery)
+}
+
+// best is the best plan that passed and was not rejected since, nil for none.
+func (p *passedHostPlans) best(recovery *launchMemoryRecovery) *passedHostPlan {
+	var best *passedHostPlan
+	for i := range p.plans {
+		plan := &p.plans[i]
+		if !recovery.isRejected(plan.args) && (best == nil || placement.BetterHostExpertPlan(plan.strategy, best.strategy)) {
+			best = plan
+		}
+	}
+	return best
+}
+
+// back ends the search and returns the best plan that passed, nil when that is
+// the current one or there is none.
+func (p *passedHostPlans) back(current []string, recovery *launchMemoryRecovery) (*placement.Strategy, []string) {
+	best := p.best(recovery)
+	if best == nil || formatCommand(best.args) == formatCommand(current) {
+		return nil, nil
+	}
+	p.ended = true
+	fmt.Fprintln(os.Stderr, "[launch] going back to the best placement that passed its memory check")
+	return best.strategy, best.args
+}
+
+// afterHostExperts is where a launch goes on when its plan with experts in RAM,
+// ended, cannot: with the best other one that passed its memory check, else with
+// the first plan of the general planner, as if there were no such plans.
+func afterHostExperts(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities,
+	ended []string, recovery *launchMemoryRecovery,
+) (*placement.Strategy, []string, error) {
+	recovery.reject(ended)
+	if passed, args := recovery.passedHost.back(ended, recovery); passed != nil {
+		return passed, args, nil
+	}
+	req.cardSubset.off, req.PlacementHostReserveMB = true, 0
+	model.MeasuredComputeCoefficient = 0 // it was read for these plans; the general planner reads its own
+	compute := func(req *launchRequest) (*placement.Strategy, error) {
+		return firstStrategy(req, cfg, model, be, caps, recovery.dryRun == nil)
+	}
+	next, err := compute(req)
+	if err != nil {
+		next, err = planAfterPlacementFailure(req, cfg, model, be, caps, err, planInputs{}, os.Stderr, compute)
+	}
+	if err == nil {
+		next, err = containReplan(req, caps, next, compute, recovery)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	next.LayoutNote = "layout: no plan with experts in RAM is left, so the general planner runs"
+	claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
+	return next, buildLaunchServerArgs(req, cfg, be, caps, model, next), nil
+}
+
+// containReplan is the check of a first plan's host memory (planLaunch) for a
+// plan made after a failed one. A launch waits for memory that is still being
+// returned, a dry run checks once.
+func containReplan(req *launchRequest, caps *detect.Capabilities, strategy *placement.Strategy,
+	compute func(*launchRequest) (*placement.Strategy, error), recovery *launchMemoryRecovery,
+) (*placement.Strategy, error) {
+	validate := validateHostMemoryContainmentWaiting
+	if recovery != nil && recovery.dryRun != nil {
+		validate = validateHostMemoryContainment
+	}
+	return containHostMemory(req, caps, strategy, compute, validate)
+}
+
+// noOtherPlanHelps reports an error that ends a launch whatever it would plan
+// next: a safety check stopped or refused the server, the start was canceled, or
+// the backend loaded on other devices or cannot read the model file.
+func noOtherPlanHelps(err error) bool {
+	var refused *server.StartRefused
+	var order *deviceOrderMismatchError
+	var format *backendModelFormatError
+	return amdStopReason() != "" || errors.Is(err, server.ErrStartCanceled) ||
+		errors.As(err, &refused) || errors.As(err, &order) || errors.As(err, &format)
+}
+
 // cardSubsetAdvice is the last line of a launch that ran out of memory on a
 // card-subset plan: what the user can change. Empty for any other plan.
 func cardSubsetAdvice(strategy *placement.Strategy) string {
@@ -135,10 +262,14 @@ func userPlacedLayers(req *launchRequest) bool {
 }
 
 // replanCardSubset answers a refused card-subset plan: less context on the same
-// cards, then a larger set, then the general planner. device indexes the
-// launch's GPUs. It never returns an argv this launch refused.
+// cards, then a larger set, then experts in RAM, more of them after each
+// refusal. shortMB is what each card lacked, by its index in the launch's GPUs.
+// It never returns an argv this launch refused. The general planner follows a
+// plan with all experts on the cards; one with experts in RAM ends with an error
+// (afterHostExperts), once one of them has passed also before a plan where typed
+// slots share a context.
 func replanCardSubset(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities,
-	failed *placement.Strategy, failedArgs []string, device, deficitMB int, recovery *launchMemoryRecovery,
+	failed *placement.Strategy, failedArgs []string, shortMB map[int]int, recovery *launchMemoryRecovery,
 ) (*placement.Strategy, []string, error) {
 	st := req.cardSubset
 	if st == nil {
@@ -147,24 +278,33 @@ func replanCardSubset(req *launchRequest, cfg *config.Config, model *placement.M
 	if recovery != nil {
 		recovery.reject(failedArgs)
 	}
-	for {
-		st.refused = append(st.refused, placement.CardSubsetRefusal{Plan: failed, Device: device, DeficitMB: deficitMB})
+	hostExperts := hostExpertCardPlan(failed)
+	passed := hostExperts && recovery.passedHost.best(recovery) != nil
+	compute := func(req *launchRequest) (*placement.Strategy, error) {
 		opts := placementOptionsFromRequest(req, model, be, cfg.CacheDir)
 		opts.SkipPlacementCache = true
-		next, err := placement.Compute(caps, model, opts)
+		return placement.Compute(caps, model, opts)
+	}
+	for {
+		st.refused = append(st.refused, placement.CardSubsetRefusal{Plan: failed, ShortMB: shortMB})
+		next, err := compute(req)
+		if err == nil {
+			next, err = containReplan(req, caps, next, compute, recovery)
+		}
 		if err != nil {
 			return nil, nil, err
 		}
 		claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
 		args := buildLaunchServerArgs(req, cfg, be, caps, model, next)
-		if !recovery.isRejected(args) {
+		refused := recovery.isRejected(args)
+		if !usesCardSubset(next) && (refused || hostExperts) || passed && !hostExpertCardPlan(next) {
+			return nil, nil, errors.New("every layout was refused in this launch")
+		}
+		if !refused {
 			st.settle(next, recovery == nil || recovery.dryRun == nil)
 			return next, args, nil
 		}
-		if !usesCardSubset(next) {
-			return nil, nil, errors.New("every layout was refused in this launch")
-		}
-		failed, device, deficitMB = next, -1, 0
+		failed, shortMB = next, nil
 	}
 }
 

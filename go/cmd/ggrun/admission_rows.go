@@ -130,7 +130,11 @@ func verifiedScopeKeyString(model *placement.ModelProfile, be *backendInfo, caps
 	key := placement.NewCalibrationScopeKey(model, caps, opts, nil)
 	key.AdmissionRows = admissionRowsScope(be, caps)
 	key.PowerProfile = powerProfile
-	return key.String() + "-plan" + planLogicVersion
+	scope := key.String() + "-plan" + planLogicVersion
+	if cs := opts.CardSubset; cs != nil && cs.Cards > 0 { // GGRUN_PLANNER_LAYOUT
+		scope += fmt.Sprintf("-%s:%d", cs.Mode, cs.Cards)
+	}
+	return scope
 }
 
 // admissionUnknownError is a gated refusal for want of proof (an unverified
@@ -671,7 +675,11 @@ func buildAdmissionRowsChecked(be *backendInfo, caps *detect.Capabilities, inven
 		}
 		rows.devices = append(rows.devices, d)
 	}
-	rows.chargeIndistinguishable()
+	// ROCm numbers the cards in the order the launch names them by id
+	// (selectOnROCm), so there every card is charged its own figure.
+	if prefix != "ROCm" {
+		rows.chargeIndistinguishable()
+	}
 	return rows, nil
 }
 
