@@ -338,15 +338,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 28,
+        "candidate_count": 25,
         "feasible_count": 0,
-        "unmeasured_count": 28,
+        "unmeasured_count": 25,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 4,
+        "max_parallel": 1,
         "topologies": [
           "single_gpu:link:gpu-0"
         ],
@@ -442,7 +442,7 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 28,
+        "candidate_count": 25,
         "feasible_count": 0,
         "unmeasured_count": 1,
         "min_batch": 32,
@@ -450,7 +450,7 @@
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 4,
+        "max_parallel": 1,
         "topologies": [
           "dense_cpu_offload"
         ],
@@ -556,15 +556,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 31,
+        "candidate_count": 26,
         "feasible_count": 0,
-        "unmeasured_count": 31,
+        "unmeasured_count": 26,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 6,
+        "max_parallel": 1,
         "topologies": [
           "moe_offload:link"
         ],
@@ -669,15 +669,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 28,
+        "candidate_count": 25,
         "feasible_count": 0,
-        "unmeasured_count": 28,
+        "unmeasured_count": 25,
         "min_batch": 64,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 4,
+        "max_parallel": 1,
         "topologies": [
           "single_gpu:link:gpu-0"
         ],
@@ -776,15 +776,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 28,
+        "candidate_count": 25,
         "feasible_count": 0,
-        "unmeasured_count": 28,
+        "unmeasured_count": 25,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 4,
+        "max_parallel": 1,
         "topologies": [
           "dense_cpu_offload"
         ],
@@ -1030,15 +1030,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 28,
+        "candidate_count": 25,
         "feasible_count": 0,
-        "unmeasured_count": 28,
+        "unmeasured_count": 25,
         "min_batch": 64,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 4,
+        "max_parallel": 1,
         "topologies": [
           "single_gpu:link:gpu-1"
         ],
@@ -1176,7 +1176,7 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 29,
+        "candidate_count": 26,
         "feasible_count": 0,
         "unmeasured_count": 2,
         "min_batch": 32,
@@ -1184,7 +1184,7 @@
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 4,
+        "max_parallel": 1,
         "topologies": [
           "multi_gpu_dense:gpu-0-1-2"
         ],
@@ -1935,15 +1935,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 32,
+        "candidate_count": 28,
         "feasible_count": 0,
-        "unmeasured_count": 8,
+        "unmeasured_count": 4,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 8,
+        "max_parallel": 4,
         "topologies": [
           "dense_cpu_offload"
         ],
@@ -2057,15 +2057,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 29,
+        "candidate_count": 28,
         "feasible_count": 0,
-        "unmeasured_count": 5,
+        "unmeasured_count": 4,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 5,
+        "max_parallel": 4,
         "topologies": [
           "dense_cpu_offload"
         ],
@@ -2089,7 +2089,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "c2baea6b5d70f1cd4ca83dbb",
+      "launch_scope": "6c6fc34d5c55697d5b6d5cde",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -2105,7 +2105,7 @@
         "--port",
         "8081",
         "--ctx-size",
-        "599040",
+        "409600",
         "--flash-attn",
         "on",
         "-b",
@@ -2124,7 +2124,7 @@
         "--kv-offload",
         "--no-context-shift",
         "--parallel",
-        "4",
+        "2",
         "-ngl",
         "999",
         "--fit",
@@ -2134,12 +2134,12 @@
         "--split-mode",
         "layer",
         "-ot",
-        "blk\\.(3)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA2,exps=CPU",
+        "blk\\.(3|4|5)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA1,blk\\.(6)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA0,blk\\.(7)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA2,exps=CPU",
         "--n-cpu-moe",
-        "36",
+        "32",
         "--no-mmap",
         "-cram",
-        "24576",
+        "16896",
         "--ctx-checkpoints",
         "16",
         "--timeout",
@@ -2170,11 +2170,11 @@
             "gpu": 0,
             "role": "layers",
             "free_mb": 11988,
-            "model_mb": 1723,
-            "context_mb": 7210,
+            "model_mb": 3771,
+            "context_mb": 4930,
             "graph_mb": 1024,
-            "required_mb": 9957,
-            "slack_mb": 2031,
+            "required_mb": 9725,
+            "slack_mb": 2263,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 504000
@@ -2183,11 +2183,11 @@
             "gpu": 1,
             "role": "main/layers",
             "free_mb": 24276,
-            "model_mb": 3860,
-            "context_mb": 16161,
+            "model_mb": 10004,
+            "context_mb": 11050,
             "graph_mb": 1024,
-            "required_mb": 21045,
-            "slack_mb": 3231,
+            "required_mb": 22078,
+            "slack_mb": 2198,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 1008000
@@ -2197,10 +2197,10 @@
             "role": "layers",
             "free_mb": 5844,
             "model_mb": 2405,
-            "context_mb": 1492,
+            "context_mb": 1020,
             "graph_mb": 1024,
-            "required_mb": 4921,
-            "slack_mb": 923,
+            "required_mb": 4449,
+            "slack_mb": 1395,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 360000
@@ -2208,10 +2208,10 @@
         ],
         "host": {
           "free_mb": 122880,
-          "runtime_mb": 77624,
-          "required_mb": 77624,
-          "slack_mb": 45256,
-          "reclaimable_mb": 73728,
+          "runtime_mb": 69432,
+          "required_mb": 69432,
+          "slack_mb": 53448,
+          "reclaimable_mb": 65536,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
@@ -2225,24 +2225,24 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 9,
+        "candidate_count": 7,
         "feasible_count": 0,
-        "unmeasured_count": 9,
+        "unmeasured_count": 7,
         "min_batch": 2048,
         "max_batch": 2048,
         "min_ubatch": 128,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 4,
+        "max_parallel": 2,
         "topologies": [
           "moe_offload:link:gpu-0-1-2"
         ],
         "device_slack_mb": {
-          "0": 2031,
-          "1": 3231,
-          "2": 923
+          "0": 2263,
+          "1": 2198,
+          "2": 1395
         },
-        "host_slack_mb": 45256,
+        "host_slack_mb": 53448,
         "evidence": "incomplete-compute-evidence"
       }
     }
@@ -2510,15 +2510,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 28,
+        "candidate_count": 25,
         "feasible_count": 0,
-        "unmeasured_count": 28,
+        "unmeasured_count": 25,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 4,
+        "max_parallel": 1,
         "topologies": [
           "dense_cpu_offload"
         ],
@@ -2632,15 +2632,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 32,
+        "candidate_count": 28,
         "feasible_count": 0,
-        "unmeasured_count": 8,
+        "unmeasured_count": 4,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 8,
+        "max_parallel": 4,
         "topologies": [
           "dense_cpu_offload"
         ],
@@ -2740,15 +2740,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 28,
+        "candidate_count": 25,
         "feasible_count": 0,
-        "unmeasured_count": 28,
+        "unmeasured_count": 25,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 4,
+        "max_parallel": 1,
         "topologies": [
           "dense_cpu_offload"
         ],
@@ -3001,7 +3001,7 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 28,
+        "candidate_count": 25,
         "feasible_count": 0,
         "unmeasured_count": 1,
         "min_batch": 32,
@@ -3009,7 +3009,7 @@
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 4,
+        "max_parallel": 1,
         "topologies": [
           "dense_cpu_offload"
         ],

@@ -171,15 +171,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 33,
+        "candidate_count": 26,
         "feasible_count": 0,
-        "unmeasured_count": 33,
+        "unmeasured_count": 26,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 8,
+        "max_parallel": 1,
         "topologies": [
           "multi_gpu_dense:gpu-0-1-2-3-4-5"
         ],
@@ -989,15 +989,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 33,
+        "candidate_count": 30,
         "feasible_count": 0,
-        "unmeasured_count": 33,
+        "unmeasured_count": 30,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 8,
+        "max_parallel": 5,
         "topologies": [
           "moe_offload:link:gpu-0-1-4",
           "multi_gpu_dense:gpu-0-1-2-3-4-5"
@@ -1382,15 +1382,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 32,
+        "candidate_count": 25,
         "feasible_count": 0,
-        "unmeasured_count": 32,
+        "unmeasured_count": 25,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 8,
+        "max_parallel": 1,
         "topologies": [
           "single_gpu:link:gpu-4"
         ],
@@ -2592,15 +2592,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 32,
+        "candidate_count": 25,
         "feasible_count": 0,
-        "unmeasured_count": 32,
+        "unmeasured_count": 25,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 8,
+        "max_parallel": 1,
         "topologies": [
           "moe_offload:link",
           "single_gpu:link:gpu-0"
@@ -2873,15 +2873,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 33,
+        "candidate_count": 26,
         "feasible_count": 0,
-        "unmeasured_count": 33,
+        "unmeasured_count": 26,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 8,
+        "max_parallel": 1,
         "topologies": [
           "moe_offload:link:gpu-0-1-2",
           "multi_gpu_dense:gpu-0-1-2"
@@ -3237,15 +3237,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 33,
+        "candidate_count": 26,
         "feasible_count": 0,
-        "unmeasured_count": 33,
+        "unmeasured_count": 26,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 8,
+        "max_parallel": 1,
         "topologies": [
           "multi_gpu_dense:gpu-0-1-2-3-4-5"
         ],
@@ -6398,15 +6398,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 32,
+        "candidate_count": 25,
         "feasible_count": 0,
-        "unmeasured_count": 32,
+        "unmeasured_count": 25,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 8,
+        "max_parallel": 1,
         "topologies": [
           "single_gpu:link:gpu-4"
         ],

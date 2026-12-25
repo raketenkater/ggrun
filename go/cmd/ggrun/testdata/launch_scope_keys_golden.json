@@ -3,40 +3,40 @@
     "case": "mixed3/moe/claude-code",
     "outcome": "plan",
     "profile_policy_identity": "f64cb278c945ec5cfc2a38ba2d64dea6",
-    "verified_scope_key": "72673f904b2f2caa678ba4c761a69faca0507a9f736be74a741576792a2f640b-plan7",
+    "verified_scope_key": "d8eeffba394ab137ce6a3338911ef47a4dd790d2e9395a920f17e5d04aa7a895-plan7",
     "verified_scope_shape": "d7db1588bf46fcb163b5f363df7931a66ad32fdb6e72ba00a6b15895b377fd6e|golden-mainline-build+load-mode-v2|llama|/usr/bin/ggrun-golden-llama-server",
     "launch_profile_scope": "4785bfba666beb83ad68d893a21bed7f",
-    "launch_log_scope": "c2baea6b5d70f1cd4ca83dbb",
-    "calibration_scope_key": "0fba3081fb7b039ffa0dd7127a236182bc7ef3679a02cdf7c182241e62fb9808",
-    "argv_hash": "28c3e4d050d5da6ca2f6bc635b7465b5",
+    "launch_log_scope": "6c6fc34d5c55697d5b6d5cde",
+    "calibration_scope_key": "d63fc7bab62bd481bff36b0a7c4703b677c83439e063066c216baa1745f0dd25",
+    "argv_hash": "9e0c4f92ea6e50cca1ee1ce937d69a7f",
     "reviewer_free_candidate": {
-      "verified_scope_key": "c811df7b6ffd1e488d38705c32f243781fc6ea627a02652364113dcc3efa2f70-plan7",
+      "verified_scope_key": "bcc084e58bcc1877e3ec284a80cbae519bc097557f58d0426064c86f28f2bfbc-plan7",
       "launch_profile_scope": "091437cd697e723c9837ea735d4149c1"
     },
     "dry_run_order": {
       "profile_policy_identity": "",
-      "verified_scope_key": "72673f904b2f2caa678ba4c761a69faca0507a9f736be74a741576792a2f640b-plan7",
-      "launch_log_scope": "c2baea6b5d70f1cd4ca83dbb",
-      "calibration_scope_key": "0fba3081fb7b039ffa0dd7127a236182bc7ef3679a02cdf7c182241e62fb9808",
-      "argv_hash": "28c3e4d050d5da6ca2f6bc635b7465b5"
+      "verified_scope_key": "d8eeffba394ab137ce6a3338911ef47a4dd790d2e9395a920f17e5d04aa7a895-plan7",
+      "launch_log_scope": "6c6fc34d5c55697d5b6d5cde",
+      "calibration_scope_key": "d63fc7bab62bd481bff36b0a7c4703b677c83439e063066c216baa1745f0dd25",
+      "argv_hash": "9e0c4f92ea6e50cca1ee1ce937d69a7f"
     }
   },
   {
     "case": "mixed3/moe/claude-code+reviewer-off",
     "outcome": "plan",
     "profile_policy_identity": "f64cb278c945ec5cfc2a38ba2d64dea6",
-    "verified_scope_key": "c811df7b6ffd1e488d38705c32f243781fc6ea627a02652364113dcc3efa2f70-plan7",
+    "verified_scope_key": "bcc084e58bcc1877e3ec284a80cbae519bc097557f58d0426064c86f28f2bfbc-plan7",
     "verified_scope_shape": "d7db1588bf46fcb163b5f363df7931a66ad32fdb6e72ba00a6b15895b377fd6e|golden-mainline-build+load-mode-v2|llama|/usr/bin/ggrun-golden-llama-server",
     "launch_profile_scope": "091437cd697e723c9837ea735d4149c1",
-    "launch_log_scope": "c2baea6b5d70f1cd4ca83dbb",
-    "calibration_scope_key": "fb49b8a8fbb1ae883869c594011d7c73b4213e3ddea109a6c66712d64d29bd1e",
-    "argv_hash": "68c09f2dda2a739ce1d237b71c5f1b95",
+    "launch_log_scope": "6c6fc34d5c55697d5b6d5cde",
+    "calibration_scope_key": "5e9f7b1e042460e79bd3147b993849ee21868f434614ce3634385db59f80087a",
+    "argv_hash": "f2f5b750f84c4c85a476b101a5d752a6",
     "dry_run_order": {
       "profile_policy_identity": "",
-      "verified_scope_key": "c811df7b6ffd1e488d38705c32f243781fc6ea627a02652364113dcc3efa2f70-plan7",
-      "launch_log_scope": "c2baea6b5d70f1cd4ca83dbb",
-      "calibration_scope_key": "fb49b8a8fbb1ae883869c594011d7c73b4213e3ddea109a6c66712d64d29bd1e",
-      "argv_hash": "68c09f2dda2a739ce1d237b71c5f1b95"
+      "verified_scope_key": "bcc084e58bcc1877e3ec284a80cbae519bc097557f58d0426064c86f28f2bfbc-plan7",
+      "launch_log_scope": "6c6fc34d5c55697d5b6d5cde",
+      "calibration_scope_key": "5e9f7b1e042460e79bd3147b993849ee21868f434614ce3634385db59f80087a",
+      "argv_hash": "f2f5b750f84c4c85a476b101a5d752a6"
     }
   },
   {
@@ -97,103 +97,103 @@
     "case": "gpu24/dense-small/claude-code",
     "outcome": "plan",
     "profile_policy_identity": "f64cb278c945ec5cfc2a38ba2d64dea6",
-    "verified_scope_key": "daf52764977eff6855bd7e06e297000339e6749134d43893f26936616aa2bdf4-plan7",
+    "verified_scope_key": "f6ea46eeecb3dedfbf5c5a4c11ffa4e1cee8afbedff1e1986cf5890f66e5b2f3-plan7",
     "verified_scope_shape": "38999bb9b569016cf298727f01bb0be4d83b37d86aec42e4152d38b787f9090a|golden-mainline-build+load-mode-v2|llama|/usr/bin/ggrun-golden-llama-server",
     "launch_profile_scope": "4c7c54cbd45499c2fa9a8d2071b58ca8",
-    "launch_log_scope": "0b7d427fff06531cec29ff0c",
-    "calibration_scope_key": "cc0324da461f4fb1216b5bf9b94f550d6b4eb7c3a55c0ac3d22322d4f9ee0484",
-    "argv_hash": "119dba0b58d41624e058f689a8ffe3c8",
+    "launch_log_scope": "dc844acd101675ec86134389",
+    "calibration_scope_key": "65da7106f9cd3512a283c86984a3dd2adf4cfbd13e2f131ad9f9a609cdc60401",
+    "argv_hash": "0bff3a242ba324d4f826673346365aa9",
     "reviewer_free_candidate": {
-      "verified_scope_key": "fb9ed181db2a89870106e77f44ea191105018772439323f36ddab56b0b4ffac2-plan7",
+      "verified_scope_key": "eff9b6231f24189dace6cc46bec872cbb8c52aa51f641851d5fff9be22946dcc-plan7",
       "launch_profile_scope": "3c9d392946f43d7b2c2633cf2389300a"
     },
     "dry_run_order": {
       "profile_policy_identity": "",
-      "verified_scope_key": "daf52764977eff6855bd7e06e297000339e6749134d43893f26936616aa2bdf4-plan7",
-      "launch_log_scope": "0b7d427fff06531cec29ff0c",
-      "calibration_scope_key": "cc0324da461f4fb1216b5bf9b94f550d6b4eb7c3a55c0ac3d22322d4f9ee0484",
-      "argv_hash": "119dba0b58d41624e058f689a8ffe3c8"
+      "verified_scope_key": "f6ea46eeecb3dedfbf5c5a4c11ffa4e1cee8afbedff1e1986cf5890f66e5b2f3-plan7",
+      "launch_log_scope": "dc844acd101675ec86134389",
+      "calibration_scope_key": "65da7106f9cd3512a283c86984a3dd2adf4cfbd13e2f131ad9f9a609cdc60401",
+      "argv_hash": "0bff3a242ba324d4f826673346365aa9"
     }
   },
   {
     "case": "gpu24/dense-small/claude-code+swa-full-withdrawn",
     "outcome": "plan",
     "profile_policy_identity": "c6ca3d97c9e42a19d33ea6ea455b1d1c",
-    "verified_scope_key": "daf52764977eff6855bd7e06e297000339e6749134d43893f26936616aa2bdf4-plan7",
+    "verified_scope_key": "f6ea46eeecb3dedfbf5c5a4c11ffa4e1cee8afbedff1e1986cf5890f66e5b2f3-plan7",
     "verified_scope_shape": "38999bb9b569016cf298727f01bb0be4d83b37d86aec42e4152d38b787f9090a|golden-mainline-build+load-mode-v2|llama|/usr/bin/ggrun-golden-llama-server",
     "launch_profile_scope": "72d5716e5b53ab13e45b7580fb49e050",
-    "launch_log_scope": "0b7d427fff06531cec29ff0c",
-    "calibration_scope_key": "cc0324da461f4fb1216b5bf9b94f550d6b4eb7c3a55c0ac3d22322d4f9ee0484",
-    "argv_hash": "119dba0b58d41624e058f689a8ffe3c8",
+    "launch_log_scope": "dc844acd101675ec86134389",
+    "calibration_scope_key": "65da7106f9cd3512a283c86984a3dd2adf4cfbd13e2f131ad9f9a609cdc60401",
+    "argv_hash": "0bff3a242ba324d4f826673346365aa9",
     "reviewer_free_candidate": {
-      "verified_scope_key": "fb9ed181db2a89870106e77f44ea191105018772439323f36ddab56b0b4ffac2-plan7",
+      "verified_scope_key": "eff9b6231f24189dace6cc46bec872cbb8c52aa51f641851d5fff9be22946dcc-plan7",
       "launch_profile_scope": "769662f3737a26758c4ad303691d081e"
     },
     "dry_run_order": {
       "profile_policy_identity": "",
-      "verified_scope_key": "daf52764977eff6855bd7e06e297000339e6749134d43893f26936616aa2bdf4-plan7",
-      "launch_log_scope": "0b7d427fff06531cec29ff0c",
-      "calibration_scope_key": "cc0324da461f4fb1216b5bf9b94f550d6b4eb7c3a55c0ac3d22322d4f9ee0484",
-      "argv_hash": "119dba0b58d41624e058f689a8ffe3c8"
+      "verified_scope_key": "f6ea46eeecb3dedfbf5c5a4c11ffa4e1cee8afbedff1e1986cf5890f66e5b2f3-plan7",
+      "launch_log_scope": "dc844acd101675ec86134389",
+      "calibration_scope_key": "65da7106f9cd3512a283c86984a3dd2adf4cfbd13e2f131ad9f9a609cdc60401",
+      "argv_hash": "0bff3a242ba324d4f826673346365aa9"
     }
   },
   {
     "case": "mixed3/moe/claude-code-gpus-1,2",
     "outcome": "plan",
     "profile_policy_identity": "b5ec4d6d4d15f6834de5facb5b3be39e",
-    "verified_scope_key": "0a1ff4c847ba97c56762a57d7f6e35fa56356eb32e305966651bbffadb638300-plan7",
+    "verified_scope_key": "7904faf64ddcc0f9783239850519aff875b54447ef4b9e9f1bfc02572ec17c26-plan7",
     "verified_scope_shape": "d7db1588bf46fcb163b5f363df7931a66ad32fdb6e72ba00a6b15895b377fd6e|golden-mainline-build+load-mode-v2|llama|/usr/bin/ggrun-golden-llama-server",
     "launch_profile_scope": "41c8bdbf240618c6fda8953cad3205db",
-    "launch_log_scope": "1a3cf20b61fe47510fc91135",
-    "calibration_scope_key": "b8c3d5576cc982de83f611bee78f456b1bf49c97aa8dea6ca1d45076ffc7c1da",
-    "calibration_scope_key_runtime_view": "067b6c302bf8c760c568c93d481781725dd6698a6b039e273e9dd93b0c3e8e14",
-    "argv_hash": "06eb0194a85803ee5655ef2e2b8be2cd",
+    "launch_log_scope": "a1df16010580412d88442368",
+    "calibration_scope_key": "fb93b08d1090d324986d4d914ae3ab033981e1a1ebc335bc711007e43d2ac724",
+    "calibration_scope_key_runtime_view": "1d64df0e784b78c85c84050a54f1b987c21dbc0c9ac90e001f70803c2086c803",
+    "argv_hash": "3cee252eb543abeb263667bcb324c0af",
     "reviewer_free_candidate": {
-      "verified_scope_key": "c3a9bac40d4db435beefd0d73b9d4c9d428218d4a81c07d5a16be903270f61d1-plan7",
+      "verified_scope_key": "696051d7905283d008c8caf77345f699d7b35c29440bed228a774be30b639989-plan7",
       "launch_profile_scope": "c6ccb8ec0498b810048f0b6f0f80177f"
     },
     "dry_run_order": {
       "profile_policy_identity": "",
-      "verified_scope_key": "0a1ff4c847ba97c56762a57d7f6e35fa56356eb32e305966651bbffadb638300-plan7",
-      "launch_log_scope": "1a3cf20b61fe47510fc91135",
-      "calibration_scope_key": "b8c3d5576cc982de83f611bee78f456b1bf49c97aa8dea6ca1d45076ffc7c1da",
-      "argv_hash": "06eb0194a85803ee5655ef2e2b8be2cd"
+      "verified_scope_key": "7904faf64ddcc0f9783239850519aff875b54447ef4b9e9f1bfc02572ec17c26-plan7",
+      "launch_log_scope": "a1df16010580412d88442368",
+      "calibration_scope_key": "fb93b08d1090d324986d4d914ae3ab033981e1a1ebc335bc711007e43d2ac724",
+      "argv_hash": "3cee252eb543abeb263667bcb324c0af"
     }
   },
   {
     "case": "gpu24/dense-small/claude-code+self-review-on",
     "outcome": "plan",
     "profile_policy_identity": "f64cb278c945ec5cfc2a38ba2d64dea6",
-    "verified_scope_key": "fb9ed181db2a89870106e77f44ea191105018772439323f36ddab56b0b4ffac2-plan7",
+    "verified_scope_key": "eff9b6231f24189dace6cc46bec872cbb8c52aa51f641851d5fff9be22946dcc-plan7",
     "verified_scope_shape": "38999bb9b569016cf298727f01bb0be4d83b37d86aec42e4152d38b787f9090a|golden-mainline-build+load-mode-v2|llama|/usr/bin/ggrun-golden-llama-server",
     "launch_profile_scope": "3c9d392946f43d7b2c2633cf2389300a",
-    "launch_log_scope": "f6985062efb308cee58e4a9f",
-    "calibration_scope_key": "ba39e39113d116a3183570595cef4ff06920788f4156823a420eb46e0b48bd36",
-    "argv_hash": "b8880da7f37737adfc4016e70cbc5aae",
+    "launch_log_scope": "10353e316ca37184b981e610",
+    "calibration_scope_key": "0e23dd2e2afe22b0ab619f4f5fb1c5d34c47230f7b236033e25593b40ce52618",
+    "argv_hash": "a5d69e20b02f3f018b8b8c5d8c5b977d",
     "dry_run_order": {
       "profile_policy_identity": "",
-      "verified_scope_key": "fb9ed181db2a89870106e77f44ea191105018772439323f36ddab56b0b4ffac2-plan7",
-      "launch_log_scope": "f6985062efb308cee58e4a9f",
-      "calibration_scope_key": "ba39e39113d116a3183570595cef4ff06920788f4156823a420eb46e0b48bd36",
-      "argv_hash": "b8880da7f37737adfc4016e70cbc5aae"
+      "verified_scope_key": "eff9b6231f24189dace6cc46bec872cbb8c52aa51f641851d5fff9be22946dcc-plan7",
+      "launch_log_scope": "10353e316ca37184b981e610",
+      "calibration_scope_key": "0e23dd2e2afe22b0ab619f4f5fb1c5d34c47230f7b236033e25593b40ce52618",
+      "argv_hash": "a5d69e20b02f3f018b8b8c5d8c5b977d"
     }
   },
   {
     "case": "gpu24/dense-small/claude-code+self-review-on+reviewer-off",
     "outcome": "plan",
     "profile_policy_identity": "f64cb278c945ec5cfc2a38ba2d64dea6",
-    "verified_scope_key": "fb9ed181db2a89870106e77f44ea191105018772439323f36ddab56b0b4ffac2-plan7",
+    "verified_scope_key": "eff9b6231f24189dace6cc46bec872cbb8c52aa51f641851d5fff9be22946dcc-plan7",
     "verified_scope_shape": "38999bb9b569016cf298727f01bb0be4d83b37d86aec42e4152d38b787f9090a|golden-mainline-build+load-mode-v2|llama|/usr/bin/ggrun-golden-llama-server",
     "launch_profile_scope": "3c9d392946f43d7b2c2633cf2389300a",
-    "launch_log_scope": "f6985062efb308cee58e4a9f",
-    "calibration_scope_key": "ba39e39113d116a3183570595cef4ff06920788f4156823a420eb46e0b48bd36",
-    "argv_hash": "b8880da7f37737adfc4016e70cbc5aae",
+    "launch_log_scope": "10353e316ca37184b981e610",
+    "calibration_scope_key": "0e23dd2e2afe22b0ab619f4f5fb1c5d34c47230f7b236033e25593b40ce52618",
+    "argv_hash": "a5d69e20b02f3f018b8b8c5d8c5b977d",
     "dry_run_order": {
       "profile_policy_identity": "",
-      "verified_scope_key": "fb9ed181db2a89870106e77f44ea191105018772439323f36ddab56b0b4ffac2-plan7",
-      "launch_log_scope": "f6985062efb308cee58e4a9f",
-      "calibration_scope_key": "ba39e39113d116a3183570595cef4ff06920788f4156823a420eb46e0b48bd36",
-      "argv_hash": "b8880da7f37737adfc4016e70cbc5aae"
+      "verified_scope_key": "eff9b6231f24189dace6cc46bec872cbb8c52aa51f641851d5fff9be22946dcc-plan7",
+      "launch_log_scope": "10353e316ca37184b981e610",
+      "calibration_scope_key": "0e23dd2e2afe22b0ab619f4f5fb1c5d34c47230f7b236033e25593b40ce52618",
+      "argv_hash": "a5d69e20b02f3f018b8b8c5d8c5b977d"
     }
   }
 ]
