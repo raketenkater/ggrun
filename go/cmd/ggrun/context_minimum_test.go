@@ -249,7 +249,8 @@ func TestRecoveryKeepsATypedContextOnTheGPUs(t *testing.T) {
 }
 
 // Whatever a failed start says about the plan, it is tried without the minimum.
-// A canceled start and a file the backend cannot read say nothing about it.
+// A canceled start, a refusing safety check and a file the backend cannot read say
+// nothing about it.
 func TestOnlyPlanFailuresGiveUpTheMinimum(t *testing.T) {
 	for _, c := range []struct {
 		err  error
@@ -258,6 +259,7 @@ func TestOnlyPlanFailuresGiveUpTheMinimum(t *testing.T) {
 		{errors.New("health check timed out"), true},
 		{&preflightUnresolvedError{errors.New("memory preflight recovery failed closed")}, true},
 		{fmt.Errorf("start: %w", server.ErrStartCanceled), false},
+		{fmt.Errorf("start: %w", &server.StartRefused{Err: errors.New("a card is too hot")}), false},
 		{fmt.Errorf("start: %w", &deviceOrderMismatchError{}), false},
 		{fmt.Errorf("start: %w", &backendModelFormatError{}), false},
 	} {

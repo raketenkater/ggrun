@@ -164,13 +164,16 @@ func releaseReplacedPlan(process *server.Process, baseline *detect.Capabilities,
 }
 
 // contextFallbackApplies reports whether a failed start may be about the plan.
-// A canceled start, a memory probe nobody approved, a temperature stop, cards in
-// another order and a model file the backend cannot read are not.
+// A canceled start, a memory probe nobody approved, a safety check that stopped or
+// refused the server, cards in another order and a model file the backend cannot
+// read are not.
 func contextFallbackApplies(err error) bool {
 	var declined *liveProbeDeclinedError
+	var refused *server.StartRefused
 	var order *deviceOrderMismatchError
 	var format *backendModelFormatError
-	return !errors.Is(err, server.ErrStartCanceled) && !errors.As(err, &declined) && !errors.As(err, &order) && !errors.As(err, &format) && amdStopReason() == ""
+	return amdStopReason() == "" && !errors.Is(err, server.ErrStartCanceled) && !errors.As(err, &declined) &&
+		!errors.As(err, &refused) && !errors.As(err, &order) && !errors.As(err, &format)
 }
 
 // planContextFallback plans the launch without the rules for the context, with
