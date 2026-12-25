@@ -10053,8 +10053,8 @@ func cmdDaemon(args []string) {
 		os.Exit(1)
 	}
 	cfgDaemon := loadConfigOrExit()
-	if flags := savedFlags(cfgDaemon); len(flags) > 0 {
-		fmt.Fprintln(os.Stderr, "[daemon] set in the config, but the daemon does not use it yet: "+strings.Join(flags, ", "))
+	if keys := unusedByDaemon(cfgDaemon); len(keys) > 0 {
+		fmt.Fprintln(os.Stderr, "[daemon] set in the config, but the daemon does not use it yet: "+strings.Join(keys, ", "))
 	}
 	percent := cfgDaemon.RAMLimitPercent
 	if *ramLimitPercent != 0 {

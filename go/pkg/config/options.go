@@ -393,6 +393,17 @@ func (c *Config) Option(key string) string {
 	}
 }
 
+// SavedKeys are the options of a launch that are set here, by their keys.
+func (c *Config) SavedKeys() []string {
+	var keys []string
+	for _, o := range Options {
+		if o.Key != "" && o.Exception == "" && c.Option(o.Key) != Auto {
+			keys = append(keys, o.Key)
+		}
+	}
+	return keys
+}
+
 // SetOption checks a value for a key of Options and sets it. source says where
 // the value comes from.
 func (c *Config) SetOption(key, value, source string) error {

@@ -237,14 +237,17 @@ func mapTensorRules(args []string, change func(rules string) string) []string {
 	return out
 }
 
-// savedFlags names the options of the config that a launch reads as flags. The
-// daemon plans from the config's fields alone and leaves them out.
-func savedFlags(cfg *config.Config) []string {
-	args, passedOn, _ := cfg.MergeArgs(nil)
-	return slices.DeleteFunc(append(args, passedOn...), func(a string) bool {
-		_, isFlag := config.OptionByFlag(a)
-		return !isFlag
-	})
+// daemonKeys are the config keys the daemon plans with (computeServerArgs) or
+// watches the cards with.
+var daemonKeys = []string{
+	"CTX_SIZE", "KV_PLACEMENT", "KV_QUALITY", "SWA_FULL", "SPEC", "VISION", "HOST", "BACKEND", "LLAMA_SERVER",
+	"RAM_BUDGET", "RAM_LIMIT_PERCENT", "RAM_HEADROOM", "VRAM_HEADROOM",
+	"RESERVED_GPUS", "AMD_JUNCTION_STOP_C", "AMD_JUNCTION_CRIT_MARGIN_C", "AMD_MEM_STOP_C", "AMD_POWER_CAP_W", "AMD_FAN_SERVICE",
+}
+
+// unusedByDaemon names the saved options of a launch that the daemon leaves out.
+func unusedByDaemon(cfg *config.Config) []string {
+	return slices.DeleteFunc(cfg.SavedKeys(), func(key string) bool { return slices.Contains(daemonKeys, key) })
 }
 
 // normalizeLaunchFlagForms rewrites --flag=value for known flags without a

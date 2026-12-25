@@ -335,19 +335,24 @@ func TestFirstPositionalKnowsEveryFlag(t *testing.T) {
 }
 
 // The daemon says which saved options it does not use.
-func TestSavedFlagsAreNamedForTheDaemon(t *testing.T) {
+func TestDaemonNamesTheOptionsItLeavesOut(t *testing.T) {
 	isolateConfig(t)
 	cfg := config.Defaults()
-	if got := savedFlags(cfg); len(got) != 0 {
+	if got := unusedByDaemon(cfg); len(got) != 0 {
 		t.Errorf("nothing is set, but %v is named", got)
 	}
-	for key, value := range map[string]string{"UBATCH_SIZE": "256", "FLASH_ATTN": "off", "PORT": "9090"} {
+	for key, value := range map[string]string{"UBATCH_SIZE": "256", "FLASH_ATTN": "off", "PARALLEL": "4", "KV_QUALITY": "high", "MODEL_DIR": "/models"} {
 		if err := cfg.SetOption(key, value, "file"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got := savedFlags(cfg); !slices.Equal(got, []string{"--ubatch-size", "--flash-attn"}) {
+	if got := unusedByDaemon(cfg); !slices.Equal(got, []string{"PARALLEL", "FLASH_ATTN", "UBATCH_SIZE"}) {
 		t.Errorf("named %v", got)
+	}
+	for _, key := range daemonKeys {
+		if !slices.Contains(config.DefaultKeys, key) {
+			t.Errorf("the daemon uses %s, which is no key", key)
+		}
 	}
 }
 
