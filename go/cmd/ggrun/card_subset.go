@@ -175,10 +175,10 @@ func userPlacedLayers(req *launchRequest) bool {
 
 // replanCardSubset answers a refused card-subset plan: less context on the same
 // cards, then a larger set, then experts in RAM, more of them after each
-// refusal, then the general planner. device indexes the launch's GPUs. It never
-// returns an argv this launch refused.
+// refusal, then the general planner. shortMB is what each card lacked, by its
+// index in the launch's GPUs. It never returns an argv this launch refused.
 func replanCardSubset(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities,
-	failed *placement.Strategy, failedArgs []string, device, deficitMB int, recovery *launchMemoryRecovery,
+	failed *placement.Strategy, failedArgs []string, shortMB map[int]int, recovery *launchMemoryRecovery,
 ) (*placement.Strategy, []string, error) {
 	st := req.cardSubset
 	if st == nil {
@@ -188,7 +188,7 @@ func replanCardSubset(req *launchRequest, cfg *config.Config, model *placement.M
 		recovery.reject(failedArgs)
 	}
 	for {
-		st.refused = append(st.refused, placement.CardSubsetRefusal{Plan: failed, Device: device, DeficitMB: deficitMB})
+		st.refused = append(st.refused, placement.CardSubsetRefusal{Plan: failed, ShortMB: shortMB})
 		opts := placementOptionsFromRequest(req, model, be, cfg.CacheDir)
 		opts.SkipPlacementCache = true
 		next, err := placement.Compute(caps, model, opts)
@@ -204,7 +204,7 @@ func replanCardSubset(req *launchRequest, cfg *config.Config, model *placement.M
 		if !usesCardSubset(next) {
 			return nil, nil, errors.New("every layout was refused in this launch")
 		}
-		failed, device, deficitMB = next, -1, 0
+		failed, shortMB = next, nil
 	}
 }
 

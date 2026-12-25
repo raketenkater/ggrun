@@ -142,10 +142,29 @@ func TestHostExpertsAnswerAShortage(t *testing.T) {
 	for _, dev := range first.Devices {
 		short += first.PlanFreeVRAM[dev] - first.subsetNeedMB[dev]
 	}
-	opts.CardSubset.Refused = []CardSubsetRefusal{{Plan: first, Device: 2, DeficitMB: short}}
+	opts.CardSubset.Refused = []CardSubsetRefusal{{Plan: first, ShortMB: map[int]int{2: short}}}
 	next := mustCompute(t, caps, model, opts)
 	if next.NCPUMoE <= first.NCPUMoE || next.ContextSize != first.ContextSize {
 		t.Fatalf("%d layers in RAM with %d tokens after %d with %d", next.NCPUMoE, next.ContextSize, first.NCPUMoE, first.ContextSize)
+	}
+
+	// One refusal teaches every card it names: each gives up a layer at once.
+	every := map[int]int{}
+	for _, dev := range first.Devices {
+		every[dev] = 4300
+	}
+	opts.CardSubset.Refused = []CardSubsetRefusal{{Plan: first, ShortMB: every}}
+	next = mustCompute(t, caps, model, opts)
+	full := func(s *Strategy, dev int) float64 { // layers with their experts
+		if dev == s.Devices[0] {
+			return s.TensorSplit[dev] - float64(s.NCPUMoE)
+		}
+		return s.TensorSplit[dev]
+	}
+	for _, dev := range first.Devices {
+		if full(next, dev) > full(first, dev)-1 {
+			t.Errorf("card %d keeps %.1f of %.1f layers after a shortage of 4300 MiB", dev, full(next, dev), full(first, dev))
+		}
 	}
 }
 

@@ -565,7 +565,7 @@ func TestCardSubsetOutOfMemoryOnARotatedLayout(t *testing.T) {
 				t.Fatal(err)
 			}
 			refused := l.req.cardSubset.refused
-			if len(refused) != 1 || refused[0].Device != 4 || !slices.Equal(served.Devices, first.Devices) || served.ContextSize >= first.ContextSize {
+			if len(refused) != 1 || refused[0].ShortMB[4] <= 0 || !slices.Equal(served.Devices, first.Devices) || served.ContextSize >= first.ContextSize {
 				t.Fatalf("refused %+v, served %v at %d", refused, served.Devices, served.ContextSize)
 			}
 			if served.TensorSplit[4] >= first.TensorSplit[4] {
@@ -606,7 +606,7 @@ func TestCardSubsetGivesAdviceWhenEveryLoadFails(t *testing.T) {
 func TestCardSubsetNeverRepeatsARefusedArgv(t *testing.T) {
 	l := newSubsetLaunch(t, "", "0", "False")
 	replan := func(failed *placement.Strategy, args []string, recovery *launchMemoryRecovery) (*placement.Strategy, []string, error) {
-		return replanCardSubset(l.req, l.cfg, l.model, l.be, l.caps, failed, args, failed.Devices[0], 700, recovery)
+		return replanCardSubset(l.req, l.cfg, l.model, l.be, l.caps, failed, args, map[int]int{failed.Devices[0]: 700}, recovery)
 	}
 	first, firstArgs := l.plan(t)
 	second, secondArgs, err := replan(first, firstArgs, newLaunchMemoryRecovery())

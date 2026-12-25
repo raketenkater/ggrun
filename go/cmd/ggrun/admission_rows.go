@@ -671,7 +671,11 @@ func buildAdmissionRowsChecked(be *backendInfo, caps *detect.Capabilities, inven
 		}
 		rows.devices = append(rows.devices, d)
 	}
-	rows.chargeIndistinguishable()
+	// ROCm numbers the cards in the order the launch names them by id
+	// (selectOnROCm), so there every card is charged its own figure.
+	if prefix != "ROCm" {
+		rows.chargeIndistinguishable()
+	}
 	return rows, nil
 }
 

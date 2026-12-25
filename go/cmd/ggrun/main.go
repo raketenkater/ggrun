@@ -6031,8 +6031,8 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 		}
 
 		if usesCardSubset(strategy) {
-			next, nextArgs, replanErr := replanCardSubset(req, cfg, model, be, caps, strategy, serverArgs, device,
-				oomOvershoot(caps, physicalGPUIndex(device, visibleToPhysical), allocMB), memoryRecovery)
+			next, nextArgs, replanErr := replanCardSubset(req, cfg, model, be, caps, strategy, serverArgs,
+				map[int]int{device: oomOvershoot(caps, physicalGPUIndex(device, visibleToPhysical), allocMB)}, memoryRecovery)
 			if replanErr != nil {
 				return p, strategy, serverArgs, fmt.Errorf("out of memory on device %d and no other layout: %w: %w%s", device, replanErr, err, cardSubsetAdvice(strategy))
 			}
@@ -8480,7 +8480,7 @@ func replanServingOOM(req *launchRequest, cfg *config.Config, model *placement.M
 	failed *placement.Strategy, failedArgs []string, device, allocMB int, launchRecovery *launchMemoryRecovery,
 ) (*placement.Strategy, []string, error) {
 	if usesCardSubset(failed) {
-		return replanCardSubset(req, cfg, model, be, caps, failed, failedArgs, device, allocMB, launchRecovery)
+		return replanCardSubset(req, cfg, model, be, caps, failed, failedArgs, map[int]int{device: allocMB}, launchRecovery)
 	}
 	return replanAfterRuntimeOOM(req, cfg, model, be, caps, failedArgs, failed, launchRecovery)
 }

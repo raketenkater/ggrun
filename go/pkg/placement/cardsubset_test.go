@@ -306,11 +306,11 @@ func TestCardSubsetAnswersRefusals(t *testing.T) {
 			default:
 				cards, contexts = append(cards, len(s.Devices)), append(contexts, s.ContextSize)
 			}
-			refused := s.Devices[min(max(device, 0), len(s.Devices)-1)]
-			if device < 0 {
-				refused = -1
+			refusal := CardSubsetRefusal{Plan: s}
+			if device >= 0 {
+				refusal.ShortMB = map[int]int{s.Devices[min(device, len(s.Devices)-1)]: deficitMB}
 			}
-			opts.CardSubset.Refused = append(opts.CardSubset.Refused, CardSubsetRefusal{Plan: s, Device: refused, DeficitMB: deficitMB})
+			opts.CardSubset.Refused = append(opts.CardSubset.Refused, refusal)
 		}
 		t.Fatalf("no end: cards %v contexts %v layers in RAM %v", cards, contexts, inRAM)
 		return nil, nil, nil
@@ -357,7 +357,7 @@ func TestCardSubsetAnswersRefusals(t *testing.T) {
 		opts := subsetTestOptions(t)
 		first := mustCompute(t, caps, model, opts)
 		slack := first.PlanFreeVRAM[4] - first.subsetNeedMB[4]
-		opts.CardSubset.Refused = []CardSubsetRefusal{{Plan: first, Device: 4, DeficitMB: 700}}
+		opts.CardSubset.Refused = []CardSubsetRefusal{{Plan: first, ShortMB: map[int]int{4: 700}}}
 		next := mustCompute(t, caps, model, opts)
 		if !slices.Equal(next.Devices, first.Devices) || next.ContextSize != first.ContextSize-contextGranularity {
 			t.Fatalf("devices %v ctx %d after %v ctx %d", next.Devices, next.ContextSize, first.Devices, first.ContextSize)

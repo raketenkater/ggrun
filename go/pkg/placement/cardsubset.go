@@ -56,11 +56,11 @@ type CardSubsetOptions struct {
 	Refused []CardSubsetRefusal
 }
 
-// CardSubsetRefusal is one refused plan and the card that was short.
+// CardSubsetRefusal is one refused plan and what each card that was short
+// lacked, by its index into the selected GPUs; empty when unknown.
 type CardSubsetRefusal struct {
-	Plan      *Strategy
-	Device    int // index into the selected GPUs; negative when unknown
-	DeficitMB int
+	Plan    *Strategy
+	ShortMB map[int]int
 }
 
 // ParseCardSubsetLayout reads a "MODE:CARDS" restriction such as "layer:3".
@@ -360,11 +360,11 @@ func (p *subsetPlanner) choose() (s *Strategy, why string, err error) {
 	return p.final(s, nil), why, nil
 }
 
-// learnShortage records what a refused plan's card needs beyond its price (see
+// learnShortage records what a refused plan's cards need beyond their price (see
 // cardSubsetBudgets for which price that is). It reports whether the refusal
 // said anything the price did not.
-func (p *subsetPlanner) learnShortage(r CardSubsetRefusal) bool {
-	if r.Device < 0 || r.DeficitMB <= 0 {
+func (p *subsetPlanner) learnShortage(r CardSubsetRefusal) (learned bool) {
+	if len(r.ShortMB) == 0 {
 		return false
 	}
 	view, _ := deviceView(r.Plan, nil)
@@ -377,15 +377,16 @@ func (p *subsetPlanner) learnShortage(r CardSubsetRefusal) bool {
 	if err != nil {
 		return false
 	}
-	short := r.DeficitMB + priced.PlanFreeVRAM[r.Device] - priced.subsetNeedMB[r.Device]
-	if short <= p.shortMB[r.Device] {
-		return false
-	}
 	if p.shortMB == nil {
 		p.shortMB = map[int]int{}
 	}
-	p.shortMB[r.Device] = short
-	return true
+	for _, dev := range r.Plan.Devices {
+		short := r.ShortMB[dev] + priced.PlanFreeVRAM[dev] - priced.subsetNeedMB[dev]
+		if r.ShortMB[dev] > 0 && short > p.shortMB[dev] {
+			p.shortMB[dev], learned = short, true
+		}
+	}
+	return learned
 }
 
 // try prices one context. batch, when set, supplies the batch pair; otherwise

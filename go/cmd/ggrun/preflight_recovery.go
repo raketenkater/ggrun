@@ -576,7 +576,7 @@ func recoverPreflightOOM(
 		return nil, nil, "", fmt.Errorf("invalid preflight allocation failure")
 	}
 	if usesCardSubset(strategy) {
-		next, nextArgs, err := replanCardSubset(req, cfg, model, be, caps, strategy, serverArgs, outcome.Device, outcome.DeficitMB, recovery)
+		next, nextArgs, err := replanCardSubset(req, cfg, model, be, caps, strategy, serverArgs, outcome.ShortMB, recovery)
 		return next, nextArgs, "layout-replanned", err
 	}
 	// The plan entering this round is evidence of how far the derate ladder has

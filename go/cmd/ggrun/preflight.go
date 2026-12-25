@@ -78,6 +78,8 @@ type preflightOutcome struct {
 	// never observed — in either direction.
 	AllocMBMeasured bool
 	DeficitMB       int
+	// ShortMB is what every short GPU lacks, Device's DeficitMB among them.
+	ShortMB         map[int]int
 	IsComputeBuffer bool
 	// IsKVCache marks a failed KV-cache allocation. Like a compute buffer it
 	// shrinks with context, so automatic context is a valid recovery lever.
@@ -1518,13 +1520,15 @@ func cudaDeviceIndex(name string) (int, bool) {
 }
 
 func preflightWorstDeficit(devs []preflightDevice, gpus []detect.GPU, overheadByGPU, runtimeGrowthByGPU map[int]int) (int, int, string) {
-	return preflightWorstDeficitRows(nil, devs, gpus, overheadByGPU, runtimeGrowthByGPU)
+	dev, deficit, _, summary := preflightWorstDeficitRows(nil, devs, gpus, overheadByGPU, runtimeGrowthByGPU)
+	return dev, deficit, summary
 }
 
 // preflightWorstDeficitRows is preflightWorstDeficit with the rows matched
-// and the free memory read through rows; nil is today's CUDA matching.
-func preflightWorstDeficitRows(rows *admissionRows, devs []preflightDevice, gpus []detect.GPU, overheadByGPU, runtimeGrowthByGPU map[int]int) (int, int, string) {
-	worstDev, worstDeficit := -1, 0
+// and the free memory read through rows; nil is today's CUDA matching. shortMB
+// holds the deficit of every GPU that has one.
+func preflightWorstDeficitRows(rows *admissionRows, devs []preflightDevice, gpus []detect.GPU, overheadByGPU, runtimeGrowthByGPU map[int]int) (worstDev, worstDeficit int, shortMB map[int]int, _ string) {
+	worstDev, shortMB = -1, map[int]int{}
 	var summary []string
 	for _, d := range devs {
 		idx, ok := rows.index(d.Name)
@@ -1552,12 +1556,16 @@ func preflightWorstDeficitRows(rows *admissionRows, devs []preflightDevice, gpus
 				d.Name, need, free, fitMB,
 				d.ModelMB, d.ContextMB, d.ComputeMB, d.UnaccountedMB,
 				overheadMB, runtimeMB))
-			if deficit := need - free; deficit > worstDeficit {
+			deficit := need - free
+			if deficit > 0 {
+				shortMB[idx] = deficit
+			}
+			if deficit > worstDeficit {
 				worstDev, worstDeficit = idx, deficit
 			}
 		}
 	}
-	return worstDev, worstDeficit, strings.Join(summary, ", ")
+	return worstDev, worstDeficit, shortMB, strings.Join(summary, ", ")
 }
 
 // gatedAdmissionArgvRefusal is what the gated (non-CUDA) admission refuses
@@ -1847,9 +1855,9 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 		}
 		return outcome
 	}
-	dev, deficit, summary := preflightWorstDeficitRows(rows, devs, caps.GPUs, overheadByGPU, runtimeGrowthByGPU)
+	dev, deficit, shortMB, summary := preflightWorstDeficitRows(rows, devs, caps.GPUs, overheadByGPU, runtimeGrowthByGPU)
 	if (isEmbeddedMainlineMTP(strategy) || (!allocationProbe && isHeadOnlyMTPCompanion(strategy))) && deficit > 0 {
-		_, targetDeficit, _ := preflightWorstDeficitRows(rows, targetDevs, caps.GPUs, overheadByGPU, runtimeGrowthByGPU)
+		_, targetDeficit, _, _ := preflightWorstDeficitRows(rows, targetDevs, caps.GPUs, overheadByGPU, runtimeGrowthByGPU)
 		if targetDeficit == 0 {
 			label := "embedded MTP"
 			if isHeadOnlyMTPCompanion(strategy) {
@@ -1876,6 +1884,7 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 		}
 		outcome.Device = dev
 		outcome.DeficitMB = deficit
+		outcome.ShortMB = shortMB
 		outcome.DoesNotFit = true
 		outcome.CompanionRejected = companionRejected
 		for _, d := range devs {
@@ -1901,6 +1910,7 @@ func allocationOOMOutcome(outcome preflightOutcome, oom *ikAllocationOOMError) p
 	outcome.AllocMBMeasured = oom.AllocMB > 0
 	outcome.AllocMB = maxPreflightInt(oom.AllocMB, 1)
 	outcome.DeficitMB = maxPreflightInt(oom.DeficitMB, 1)
+	outcome.ShortMB = map[int]int{oom.Device: outcome.DeficitMB}
 	outcome.IsComputeBuffer = oom.IsComputeBuffer
 	outcome.IsKVCache = oom.IsKVCache
 	outcome.DoesNotFit = true
