@@ -1722,6 +1722,9 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 	if req.BatchSizeSet && req.UBatchSizeSet && req.BatchSize < req.UBatchSize {
 		return nil, fmt.Errorf("--batch-size (%d) must be at least --ubatch-size (%d)", req.BatchSize, req.UBatchSize)
 	}
+	if req.GPUsFlag != "" && userExplicitBackendFlag(req, "--reserved-gpus") {
+		return nil, errors.New("--reserved-gpus chooses cards for a launch without --gpus")
+	}
 	if err := validateRemoteClaude(req); err != nil {
 		return nil, err
 	}
@@ -1733,18 +1736,21 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 }
 
 // plannerSetting is what cardSubsetFromEnv reads: --planner, --planner-layout and
-// their config keys by the names of the environment. A value in the environment
-// that the config does not know is still handed over, and refused there.
+// their config keys by the names of the environment. The config has read the
+// environment as well; only a GGRUN_PLANNER it does not know is handed over from
+// there, to be refused.
 func plannerSetting(req *launchRequest) func(string) string {
 	return func(name string) string {
 		key := strings.TrimPrefix(name, "GGRUN_")
 		if v := req.config.Option(key); v != config.Auto {
 			return v
 		}
-		if userExplicitBackendFlag(req, "--"+strings.ToLower(strings.ReplaceAll(key, "_", "-"))) {
-			return "" // a typed auto
+		flag := "--" + strings.ToLower(strings.ReplaceAll(key, "_", "-"))
+		o, _ := config.OptionByFlag(flag)
+		if _, err := o.Normalize(os.Getenv(name)); err != nil && !userExplicitBackendFlag(req, flag) {
+			return os.Getenv(name)
 		}
-		return os.Getenv(name)
+		return ""
 	}
 }
 

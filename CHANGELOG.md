@@ -50,7 +50,7 @@
 - A launch and a dry run name the `llama-server` flags they pass on without planning with them, for example `--tensor-split`.
 - A `llama-server` flag you set takes the place of ggrun's own, so none is given twice. `-ot` rules now stand in front of ggrun's and `--n-cpu-moe` or `--cpu-moe` replaces them; before, neither had an effect on a model ggrun placed.
 - A typed flag also wins over a saved value of another option that contradicts it, for example `-b 512` over `UBATCH_SIZE=1024`; the launch says which saved value gave way.
-- A saved `PARALLEL` of 2 or 3 is kept in Claude Code mode, where the command made it 4, and the speed search leaves a saved number alone. The TUI no longer turns it into a typed one: as from the command line, ggrun lowers it, with a line, where several requests break a model or leave each too little context.
+- Claude Code mode starts from a saved `PARALLEL` above 1, where the command always started from 4, and the speed search leaves a saved number alone. The TUI no longer turns it into a typed one: as from the command line, ggrun lowers it, with a line, where several requests break a model or leave each too little context.
 - `--flash-attn off` and `FLASH_ATTN=off` plan with an uncompressed cache; before, the server refused to start with ggrun's compressed one.
 - `ggrun daemon` names the saved options it leaves out, and refuses to start with `CPU_ONLY`, which it cannot keep.
 - `ggrun config show` lists settings by topic: your value and where it comes from, or `auto` with what ggrun does.

@@ -595,7 +595,7 @@ func TestCardSubsetGivesAdviceWhenEveryLoadFails(t *testing.T) {
 		t.Fatal("the launch succeeded")
 	}
 	lines := strings.Split(err.Error(), "\n")
-	want := fmt.Sprintf("[planner] the last layout was layer:3 at %d tokens; try a smaller --ctx-size, GGRUN_PLANNER_LAYOUT=layer:4, or GGRUN_PLANNER=general for the general planner", last.ContextSize)
+	want := fmt.Sprintf("[planner] the last layout was layer:3 at %d tokens; try a smaller --ctx-size, --planner-layout layer:4, or --planner general", last.ContextSize)
 	if lines[len(lines)-1] != want {
 		t.Fatalf("last line %q, want %q", lines[len(lines)-1], want)
 	}
@@ -603,7 +603,7 @@ func TestCardSubsetGivesAdviceWhenEveryLoadFails(t *testing.T) {
 		t.Fatalf("loads %v", loads)
 	}
 	all := &placement.Strategy{SplitMode: "layer", Devices: []int{0, 1}, TensorSplit: []float64{1, 1}}
-	if advice := cardSubsetAdvice(all); strings.Contains(advice, "layer:3") || !strings.Contains(advice, "GGRUN_PLANNER=general") {
+	if advice := cardSubsetAdvice(all); strings.Contains(advice, "layer:3") || !strings.Contains(advice, "--planner general") {
 		t.Fatalf("advice with no free card: %q", advice)
 	}
 	if advice := cardSubsetAdvice(&placement.Strategy{TensorSplit: []float64{1, 1}}); advice != "" {

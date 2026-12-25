@@ -568,6 +568,13 @@ func TestTypedPortAutoLetsATypedPortMove(t *testing.T) {
 // environment; a layout typed for a launch wins over a saved general planner.
 func TestPlannerFromEveryPlace(t *testing.T) {
 	isolateConfig(t)
+	environment := func(set string) {
+		t.Helper()
+		key, value, _ := strings.Cut(set, "=")
+		for _, name := range []string{"PLANNER", "PLANNER_LAYOUT"} {
+			t.Setenv("GGRUN_"+name, map[string]string{key: value}[name])
+		}
+	}
 	for _, c := range []struct {
 		file, env, args string
 		want            string // "" is the general planner
@@ -580,11 +587,18 @@ func TestPlannerFromEveryPlace(t *testing.T) {
 		{"PLANNER_LAYOUT=layer:3", "", "", "layer:3"},
 		{"PLANNER_LAYOUT=layer:3", "", "--planner-layout=layer:4", "layer:4"},
 		{"PLANNER_LAYOUT=layer:3", "", "--planner general", ""},
-		{"PLANNER_LAYOUT=layer:3", "layer:5", "", "layer:5"},
-		{"", "layer:5", "--planner-layout auto", ":0"},
+		{"PLANNER_LAYOUT=layer:3", "PLANNER_LAYOUT=layer:5", "", "layer:5"},
+		{"PLANNER_LAYOUT=layer:3", "PLANNER=general", "", ""},
+		{"", "PLANNER_LAYOUT=layer:5", "--planner-layout auto", ":0"},
+		{"", "PLANNER_LAYOUT=layer:5", "--planner general", ""},
+		{"", "PLANNER=general", "", ""},
+		{"", "PLANNER=general", "--planner auto", ":0"},
+		{"", "PLANNER=general", "--planner-layout layer:3", "layer:3"},
+		{"", "PLANNER=fast", "--planner subset", ":0"},
+		{"", "PLANNER=fast", "--planner auto", ":0"},
 	} {
 		optionConfigFile(t, c.file)
-		t.Setenv("GGRUN_PLANNER_LAYOUT", c.env)
+		environment(c.env)
 		req, err := parseLaunchArgs(append([]string{"m.gguf"}, strings.Fields(c.args)...))
 		if err != nil {
 			t.Fatal(err)
@@ -597,9 +611,17 @@ func TestPlannerFromEveryPlace(t *testing.T) {
 			t.Errorf("%q, environment %q, %q: planner %q, want %q", c.file, c.env, c.args, got, c.want)
 		}
 	}
-	t.Setenv("GGRUN_PLANNER_LAYOUT", "")
-	if _, err := parseLaunchArgs([]string{"m.gguf", "--planner-layout", "layer:many"}); err == nil {
-		t.Error("a layout that is none was accepted")
+	optionConfigFile(t)
+	for _, c := range [][3]string{ // refused, naming what the user wrote
+		{"", "--planner-layout layer:many", `--planner-layout (or PLANNER_LAYOUT, GGRUN_PLANNER_LAYOUT): "layer:many" is not a layout`},
+		{"PLANNER=fast", "", `GGRUN_PLANNER) "fast": use general, or subset`},
+		{"", "--planner fast", "--planner: must be one of auto, subset, general"},
+		{"", "--gpus 0 --reserved-gpus pci:0000:01:00.0", "--reserved-gpus chooses cards for a launch without --gpus"},
+	} {
+		environment(c[0])
+		if _, err := parseLaunchArgs(append([]string{"m.gguf"}, strings.Fields(c[1])...)); err == nil || !strings.Contains(err.Error(), c[2]) {
+			t.Errorf("%q: %v, want %s", c[:2], err, c[2])
+		}
 	}
 }
 

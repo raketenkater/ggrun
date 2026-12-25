@@ -132,6 +132,7 @@ func TestTypedFlagWinsOverContradictingSavedValue(t *testing.T) {
 		{"typed layout", "PLANNER=general", "", "--planner-layout layer:3", "", "PLANNER=general gives way to --planner-layout layer:3"},
 		{"typed planner", "PLANNER_LAYOUT=layer:3", "", "--planner general", "", "PLANNER_LAYOUT=layer:3 gives way to --planner general"},
 		{"typed stop", "AMD_JUNCTION_CRIT_MARGIN_C=20", "", "--amd-junction-stop 95", "", "AMD_JUNCTION_CRIT_MARGIN_C=20 gives way to --amd-junction-stop 95"},
+		{"no typed stop", "AMD_JUNCTION_CRIT_MARGIN_C=20", "", "--amd-junction-stop 0", "", ""},
 		{"typed margin", "AMD_JUNCTION_STOP_C=80", "", "--amd-junction-margin 15", "", "AMD_JUNCTION_STOP_C=80 gives way to --amd-junction-margin 15"},
 		{"typed search address", "SEARCH_BACKEND=ddg", "", "--search-searxng-url http://s", "", "SEARCH_BACKEND=ddg gives way to --search-searxng-url http://s"},
 		{"the same search", "SEARCH_BACKEND=searxng", "", "--search-searxng-url http://s", "", ""},
@@ -186,6 +187,46 @@ func TestTypedFlagWinsOverContradictingSavedValue(t *testing.T) {
 		}
 		if o, _ := findOption(func(o Option) bool { return o.Name == pair.first }); o.Key == "" {
 			t.Errorf("%s cannot be saved, so it never gives way", pair.first)
+		}
+	}
+}
+
+// Of two typed options one is never left without effect in silence. The pairs
+// that are not refused here are read by others, who name or refuse them.
+func TestTypedOptionsThatExcludeEachOther(t *testing.T) {
+	refused := map[string]string{
+		"planner-layout planner":            "--planner-layout layer:3 and --planner general exclude each other",
+		"search-backend search-searxng-url": "--search-backend ddg and --search-searxng-url http://s exclude each other",
+	}
+	for _, pair := range clashes {
+		want := refused[pair.first+" "+pair.second]
+		if pair.refused != (want != "") {
+			t.Errorf("no case for a typed %s beside a typed %s", pair.first, pair.second)
+		}
+		if want == "" {
+			continue
+		}
+		first, second, _ := strings.Cut(strings.TrimSuffix(want, " exclude each other"), " and ")
+		optionFile(t)
+		for _, typed := range []string{first + " " + second, second + " " + first} {
+			if _, _, err := mustLoad(t).MergeArgs(strings.Fields(typed)); err == nil || err.Error() != want {
+				t.Errorf("%s: %v, want %s", typed, err, want)
+			}
+		}
+	}
+}
+
+// Old versions wrote keys that do nothing with their default. Only a value that
+// somebody changed gets a line.
+func TestUselessKeysOfOldVersions(t *testing.T) {
+	for file, want := range map[string]string{
+		"MAX_RESTARTS=5 KEEP_ALIVE=0 TUNE_ROUNDS=5": "", // v3.0.0
+		"MAX_RESTARTS=5 KEEP_ALIVE=0 TUNE_ROUNDS=8": "",
+		"MAX_RESTARTS=9 KEEP_ALIVE=0 TUNE_ROUNDS=8": "MAX_RESTARTS=9 has no effect; RESTARTS_PER_HOUR does",
+	} {
+		optionFile(t, strings.Fields(file)...)
+		if got := strings.Join(mustLoad(t).Notes(), "\n"); got != want {
+			t.Errorf("%s: %q, want %q", file, got, want)
 		}
 	}
 }

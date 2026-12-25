@@ -471,12 +471,13 @@ const (
 
 // clashes are pairs of options that cannot both hold. The one from the lower
 // place gives way, the first of two from the same place. Two typed ones are
-// left to the parser.
+// left to whoever reads them, unless nobody would say that one has no effect.
 var clashes = []struct {
 	first, second string
 	when          func(first, second string) bool // of the two values
 	typedOnly     bool                            // two saved ones can both hold
 	firstOnly     bool                            // the second never gives way
+	refused       bool                            // when both are typed
 }{
 	// The server would lower the step to the batch.
 	{first: "ubatch-size", second: "batch-size", when: func(ubatch, batch string) bool {
@@ -503,10 +504,10 @@ var clashes = []struct {
 	{first: "cpu", second: "split-mode", when: func(cpu, split string) bool { return cpu == "on" && split != "none" }},
 	{first: "cpu", second: "gpu-layers", when: func(cpu, layers string) bool { return cpu == "on" && layers != "0" }},
 	{first: "cpu", second: "kv-placement", when: func(cpu, place string) bool { return cpu == "on" && place == "gpu" }, typedOnly: true},
-	{first: "planner-layout", second: "planner", when: func(_, planner string) bool { return planner == "general" }}, // it has no layouts
-	// Of two saved ones the lower stop holds; a typed one is meant alone.
-	{first: "amd-junction-margin", second: "amd-junction-stop", when: always, typedOnly: true},
-	{first: "search-backend", second: "search-searxng-url", when: func(backend, _ string) bool { return backend != "searxng" }, typedOnly: true, firstOnly: true},
+	{first: "planner-layout", second: "planner", when: func(_, planner string) bool { return planner == "general" }, refused: true}, // it has no layouts
+	// Of two saved ones the lower stop holds; a typed one is meant alone. 0 is no stop.
+	{first: "amd-junction-margin", second: "amd-junction-stop", when: func(_, stop string) bool { return stop != "0" }, typedOnly: true},
+	{first: "search-backend", second: "search-searxng-url", when: func(backend, _ string) bool { return backend != "searxng" }, typedOnly: true, firstOnly: true, refused: true},
 }
 
 func always(_, _ string) bool { return true }
@@ -548,6 +549,9 @@ func (c *Config) settle(given map[string]setting) error {
 			}
 			loser, winner = winner, loser
 		}
+		if loser.place == onCommandLine && pair.refused {
+			return fmt.Errorf("%s and %s exclude each other", loser.text, winner.text)
+		}
 		if loser.place == onCommandLine || pair.typedOnly && winner.place != onCommandLine {
 			continue
 		}
@@ -572,9 +576,9 @@ func (c *Config) reset(o Option) error {
 // way to a typed flag, and the keys that do nothing.
 func (c *Config) Notes() []string {
 	notes := slices.Clone(c.notes)
-	for _, o := range Options { // old versions wrote these keys with their default
-		if strings.HasPrefix(o.Help, "has no effect") && c.isSet(o.Key) {
-			notes = append(notes, fmt.Sprintf("%s=%s %s", o.Key, c.value(o.Key), o.Help))
+	for _, o := range Options { // old versions wrote these keys with their default, v3.0.0 TUNE_ROUNDS=5
+		if value := c.value(o.Key); strings.HasPrefix(o.Help, "has no effect") && c.isSet(o.Key) && o.Key+value != "TUNE_ROUNDS5" {
+			notes = append(notes, fmt.Sprintf("%s=%s %s", o.Key, value, o.Help))
 		}
 	}
 	if len(c.leftover) > 0 {

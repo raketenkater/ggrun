@@ -41,13 +41,13 @@ func cardSubsetFromEnv(getenv func(string) string) (*cardSubsetState, error) {
 	case "general":
 		return nil, nil
 	default:
-		return nil, fmt.Errorf("GGRUN_PLANNER=%q: use general, or subset (the default)", planner)
+		return nil, fmt.Errorf("--planner (or GGRUN_PLANNER) %q: use general, or subset (the default)", planner)
 	}
 	st := &cardSubsetState{}
 	if layout := getenv("GGRUN_PLANNER_LAYOUT"); layout != "" {
 		var err error
 		if st.mode, st.cards, err = placement.ParseCardSubsetLayout(layout); err != nil {
-			return nil, fmt.Errorf("GGRUN_PLANNER_LAYOUT: %w", err)
+			return nil, fmt.Errorf("--planner-layout (or PLANNER_LAYOUT, GGRUN_PLANNER_LAYOUT): %w", err)
 		}
 	}
 	return st, nil
@@ -241,9 +241,9 @@ func cardSubsetAdvice(strategy *placement.Strategy) string {
 	}
 	cards, more := len(strategy.Devices), ""
 	if cards < len(strategy.TensorSplit) {
-		more = fmt.Sprintf(" GGRUN_PLANNER_LAYOUT=%s:%d,", strategy.SplitMode, cards+1)
+		more = fmt.Sprintf(" --planner-layout %s:%d,", strategy.SplitMode, cards+1)
 	}
-	return fmt.Sprintf("\n[planner] the last layout was %s:%d at %d tokens; try a smaller --ctx-size,%s or GGRUN_PLANNER=general for the general planner",
+	return fmt.Sprintf("\n[planner] the last layout was %s:%d at %d tokens; try a smaller --ctx-size,%s or --planner general",
 		strategy.SplitMode, cards, strategy.ContextSize, more)
 }
 

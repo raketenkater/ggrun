@@ -3485,8 +3485,8 @@ type settingRow struct {
 	kind    string
 	options []string
 	get     func(*config.Config) string
-	set     func(*config.Config, string)
-	option  *config.Option // on the Advanced screen
+	key     string         // of the config file; empty for one launch
+	option  *config.Option // on a screen that is built from the list
 }
 
 // advancedRows returns the rows of the Advanced screen: the options that no
@@ -3500,9 +3500,8 @@ func optionRows(screen config.Screen) []settingRow {
 		if o.Screen != screen {
 			continue
 		}
-		row := settingRow{label: o.Label, kind: "text", options: o.Choices(), option: &o,
-			get: func(c *config.Config) string { return c.Option(o.Key) },
-			set: func(c *config.Config, v string) { _ = c.SetOption(o.Key, v, "file") }}
+		row := settingRow{label: o.Label, kind: "text", options: o.Choices(), key: o.Key, option: &o,
+			get: func(c *config.Config) string { return c.Option(o.Key) }}
 		if row.options != nil {
 			row.kind = "enum"
 		}
@@ -3576,194 +3575,125 @@ func (m Model) launchOptionsLabel() string {
 
 // settingRows returns every setting shown on the Settings screen, in order.
 func settingRows() []settingRow {
-	atoiSet := func(assign func(*config.Config, int)) func(*config.Config, string) {
-		return func(c *config.Config, v string) {
-			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-				assign(c, n)
-			}
-		}
-	}
 	return []settingRow{
-		{label: "Backend", kind: "enum", options: backendOptions(),
-			get: func(c *config.Config) string { return c.Backend },
-			set: func(c *config.Config, v string) { c.Backend = v }},
-		{label: "Model directory", kind: "text",
-			get: func(c *config.Config) string { return c.ModelDir },
-			set: func(c *config.Config, v string) { c.ModelDir = v }},
-		{label: "Context", kind: "enum", options: []string{"fit", "max"},
-			get: func(c *config.Config) string { return c.CtxValue() },
-			set: func(c *config.Config, v string) {
-				_ = c.SetCtxValue(v)
-			}},
-		{label: "KV placement", kind: "enum", options: []string{"auto", "gpu", "cpu"},
-			get: func(c *config.Config) string { return c.KVPlacement },
-			set: func(c *config.Config, v string) { c.KVPlacement = v }},
-		{label: "KV quality", kind: "enum", options: kvQualityOptions(),
-			get: func(c *config.Config) string { return c.KVQuality },
-			set: func(c *config.Config, v string) { c.KVQuality = v }},
-		{label: "Full SWA cache", kind: "bool",
-			get: func(c *config.Config) string { return boolLabel(c.SWAFull) },
-			set: func(c *config.Config, v string) { c.SWAFull = v == "on" }},
-		{label: "Remember live probes", kind: "bool",
-			get: func(c *config.Config) string { return boolLabel(c.AllowLiveMemoryProbe) },
-			set: func(c *config.Config, v string) { c.AllowLiveMemoryProbe = v == "on" }},
-		{label: "Support expert / optimizer", kind: "enum", options: []string{"auto", "on", "off"},
-			get: func(c *config.Config) string { return c.SupportExpert },
-			set: func(c *config.Config, v string) { c.SupportExpert = v }},
-		{label: "Claude penalties", kind: "enum", options: []string{"off", "late", "full"},
-			get: func(c *config.Config) string { return c.ClaudePenalties },
-			set: func(c *config.Config, v string) { c.ClaudePenalties = v }},
-		{label: "Support online research", kind: "bool",
-			get: func(c *config.Config) string { return boolLabel(c.SupportOnline) },
-			set: func(c *config.Config, v string) { c.SupportOnline = v == "on" }},
-		{label: "VRAM headroom", kind: "text",
-			get: func(c *config.Config) string {
-				if strings.TrimSpace(c.VRAMHeadroom) == "" {
-					return "0"
-				}
-				return c.VRAMHeadroom
-			},
-			set: func(c *config.Config, v string) { c.VRAMHeadroom = strings.TrimSpace(v) }},
-		{label: "RAM headroom", kind: "text",
-			get: func(c *config.Config) string {
-				if strings.TrimSpace(c.RAMHeadroom) == "" {
-					return "0"
-				}
-				return c.RAMHeadroom
-			},
-			set: func(c *config.Config, v string) { c.RAMHeadroom = strings.TrimSpace(v) }},
-		{label: "RAM limit percent", kind: "text",
-			get: func(c *config.Config) string { return strconv.Itoa(c.RAMLimitPercent) },
-			set: atoiSet(func(c *config.Config, n int) { c.RAMLimitPercent = n })},
-		{label: "Speculative", kind: "enum",
+		{label: "Backend", key: "BACKEND", kind: "enum", options: backendOptions(),
+			get: func(c *config.Config) string { return c.Backend }},
+		{label: "Model directory", key: "MODEL_DIR", kind: "text",
+			get: func(c *config.Config) string { return c.ModelDir }},
+		{label: "Context", key: "CTX_SIZE", kind: "text", options: []string{"fit", "max"},
+			get: func(c *config.Config) string { return c.CtxValue() }},
+		{label: "KV placement", key: "KV_PLACEMENT", kind: "enum", options: []string{"auto", "gpu", "cpu"},
+			get: func(c *config.Config) string { return c.KVPlacement }},
+		{label: "KV quality", key: "KV_QUALITY", kind: "enum", options: kvQualityOptions(),
+			get: func(c *config.Config) string { return c.KVQuality }},
+		{label: "Full SWA cache", key: "SWA_FULL", kind: "bool",
+			get: func(c *config.Config) string { return boolLabel(c.SWAFull) }},
+		{label: "Remember live probes", key: "ALLOW_LIVE_MEMORY_PROBE", kind: "bool",
+			get: func(c *config.Config) string { return boolLabel(c.AllowLiveMemoryProbe) }},
+		{label: "Support expert / optimizer", key: "SUPPORT_EXPERT", kind: "enum", options: []string{"auto", "on", "off"},
+			get: func(c *config.Config) string { return c.SupportExpert }},
+		{label: "Claude penalties", key: "CLAUDE_PENALTIES", kind: "enum", options: []string{"off", "late", "full"},
+			get: func(c *config.Config) string { return c.ClaudePenalties }},
+		{label: "Support online research", key: "SUPPORT_ONLINE", kind: "bool",
+			get: func(c *config.Config) string { return boolLabel(c.SupportOnline) }},
+		{label: "VRAM headroom", key: "VRAM_HEADROOM", kind: "text",
+			get: func(c *config.Config) string { return cmp.Or(strings.TrimSpace(c.VRAMHeadroom), "0") }},
+		{label: "RAM headroom", key: "RAM_HEADROOM", kind: "text",
+			get: func(c *config.Config) string { return cmp.Or(strings.TrimSpace(c.RAMHeadroom), "0") }},
+		{label: "RAM limit percent", key: "RAM_LIMIT_PERCENT", kind: "text",
+			get: func(c *config.Config) string { return strconv.Itoa(c.RAMLimitPercent) }},
+		{label: "Speculative", key: "SPEC", kind: "enum",
 			options: []string{"off", "auto", "draft", "eagle3", "dflash", "ngram", "ngram-mod", "ngram-k4v", "mtp"},
-			get:     func(c *config.Config) string { return c.Spec },
-			set:     func(c *config.Config, v string) { c.Spec = v }},
-		{label: "Vision", kind: "bool",
-			get: func(c *config.Config) string { return boolLabel(c.Vision) },
-			set: func(c *config.Config, v string) { c.Vision = v == "on" }},
-		{label: "Port", kind: "text",
-			get: func(c *config.Config) string { return strconv.Itoa(c.Port) },
-			set: atoiSet(func(c *config.Config, n int) { c.Port = n })},
-		{label: "Next free port", kind: "bool",
-			get: func(c *config.Config) string { return boolLabel(c.PortAuto) },
-			set: func(c *config.Config, v string) { c.PortAuto = v == "on" }},
-		{label: "Host", kind: "text",
-			get: func(c *config.Config) string { return c.Host },
-			set: func(c *config.Config, v string) { c.Host = strings.TrimSpace(v) }},
-		{label: "Parallel", kind: "text",
-			get: func(c *config.Config) string { return strconv.Itoa(c.Parallel) },
-			set: atoiSet(func(c *config.Config, n int) { c.Parallel = n })},
+			get:     func(c *config.Config) string { return c.Spec }},
+		{label: "Vision", key: "VISION", kind: "bool",
+			get: func(c *config.Config) string { return boolLabel(c.Vision) }},
+		{label: "Port", key: "PORT", kind: "text",
+			get: func(c *config.Config) string { return strconv.Itoa(c.Port) }},
+		{label: "Next free port", key: "PORT_AUTO", kind: "bool",
+			get: func(c *config.Config) string { return boolLabel(c.PortAuto) }},
+		{label: "Host", key: "HOST", kind: "text",
+			get: func(c *config.Config) string { return c.Host }},
+		{label: "Parallel", key: "PARALLEL", kind: "text",
+			get: func(c *config.Config) string { return strconv.Itoa(c.Parallel) }},
 	}
 }
 
 // applySetting mutates the in-memory config, persists it to disk, and applies
 // any side effects (re-scan models, refresh tuned counts) for the given row.
 func (m *Model) applySetting(row settingRow, val string) {
-	if row.option != nil && row.option.Key == "" {
+	if row.key == "" {
 		m.chooseOption(*row.option, val)
 		return
 	}
-	err := validateSettingValue(row.label, val)
-	if row.option != nil {
-		err = config.Defaults().SetOption(row.option.Key, val, "file")
-	}
-	if err != nil {
+	set := func(c *config.Config) { _ = c.SetOption(row.key, val, "file") }
+	if err := config.Defaults().SetOption(row.key, val, "file"); err != nil {
 		m.message = fmt.Sprintf("Warning: %s was not changed: %v", row.label, err)
 		m.messageType = "warning"
 		return
 	}
-	row.set(m.settingsCfg, val)
+	set(m.settingsCfg)
 	if m.startCfg != nil {
-		row.set(m.startCfg, val)
+		set(m.startCfg)
 	}
-	if err := persistConfig(func(c *config.Config) { row.set(c, val) }); err != nil {
+	if err := persistConfig(set); err != nil {
 		m.message = fmt.Sprintf("Warning: %s set to %s for this session — save failed: %v", row.label, val, err)
 		m.messageType = "warning"
 	} else {
 		m.message = fmt.Sprintf("Saved: %s = %s", row.label, val)
 		m.messageType = "info"
 	}
-	key := ""
-	if row.option != nil {
-		key = row.option.Key
-	}
-	switch key { // fits and recommendations change
+	// The session goes on with the new value, and fits and recommendations change.
+	cfg := m.settingsCfg
+	switch row.key {
 	case "CPU_ONLY", "RESERVED_GPUS", "AMD_LLAMA_SERVER":
 		m.caps = detectHardware()
 		m.models = loadRecognizedModels(m.modelDir, m.cacheDir, m.backend, m.caps)
 		m.rebuildMainList()
 		m.refreshRecommendations()
 	case "RAM_BUDGET":
-		m.ramBudgetMB = config.ParseBudgetMB(m.settingsCfg.RamBudget)
+		m.ramBudgetMB = config.ParseBudgetMB(cfg.RamBudget)
 		m.refreshRecommendations()
-	}
-	switch row.label {
-	case "Context":
-		m.setCtx(m.settingsCfg.CtxValue())
-	case "KV placement":
-		m.kvPlacement = val
-	case "KV quality":
-		// Sync the live session too — otherwise the saved value only applies
-		// after a TUI restart while the current session keeps launching with
-		// the startup-time quality.
-		m.kvQuality = val
-	case "Full SWA cache":
-		m.swaFull = m.settingsCfg.SWAFull
-	case "Support expert / optimizer":
-		m.supportExpert = m.settingsCfg.SupportExpert
-	case "Support online research":
-		m.supportOnline = m.settingsCfg.SupportOnline
-	case "VRAM headroom":
-		m.vramHeadroomMB = config.ParseBudgetMB(val)
+	case "CTX_SIZE":
+		m.setCtx(cfg.CtxValue())
+	case "KV_PLACEMENT":
+		m.kvPlacement = cfg.KVPlacement
+	case "KV_QUALITY":
+		m.kvQuality = cfg.KVQuality
+	case "SWA_FULL":
+		m.swaFull = cfg.SWAFull
+	case "SUPPORT_EXPERT":
+		m.supportExpert = cfg.SupportExpert
+	case "SUPPORT_ONLINE":
+		m.supportOnline = cfg.SupportOnline
+	case "VRAM_HEADROOM":
+		m.vramHeadroomMB = config.ParseBudgetMB(cfg.VRAMHeadroom)
 		m.refreshRecommendations()
-	case "RAM headroom":
-		m.ramHeadroomMB = config.ParseBudgetMB(val)
+	case "RAM_HEADROOM":
+		m.ramHeadroomMB = config.ParseBudgetMB(cfg.RAMHeadroom)
 		m.refreshRecommendations()
-	case "RAM limit percent":
-		m.ramLimitPercent = m.settingsCfg.RAMLimitPercent
+	case "RAM_LIMIT_PERCENT":
+		m.ramLimitPercent = cfg.RAMLimitPercent
 		m.refreshRecommendations()
-	case "Backend":
-		m.backend = val
+	case "BACKEND":
+		m.backend = cfg.Backend
 		m.rebuildMainList()
-	case "Model directory":
-		m.modelDir = val
-		m.models = loadRecognizedModels(val, m.cacheDir, m.backend, m.caps)
+	case "MODEL_DIR":
+		m.modelDir = cfg.ModelDir
+		m.models = loadRecognizedModels(m.modelDir, m.cacheDir, m.backend, m.caps)
 		m.rebuildMainList()
 		if m.messageType != "warning" {
-			m.message = fmt.Sprintf("Saved: Model directory = %s (%d models)", val, len(m.models))
+			m.message = fmt.Sprintf("Saved: Model directory = %s (%d models)", m.modelDir, len(m.models))
 		}
-	case "Vision":
-		m.vision = m.settingsCfg.Vision
-	case "Port":
-		m.port = m.settingsCfg.Port
-	case "Parallel":
-		m.parallel = ""
-		m.parallelSet = m.settingsCfg.Parallel > 0
-		if m.settingsCfg.Parallel > 0 {
-			m.parallel = strconv.Itoa(m.settingsCfg.Parallel)
+	case "VISION":
+		m.vision = cfg.Vision
+	case "PORT":
+		m.port = cfg.Port
+	case "PARALLEL":
+		m.parallel, m.parallelSet = "", !strings.EqualFold(val, config.Auto)
+		if m.parallelSet {
+			m.parallel = strconv.Itoa(cfg.Parallel)
 		}
 	}
-}
-
-func validateSettingValue(label, val string) error {
-	switch label {
-	case "Port":
-		_, err := config.ParsePort(val)
-		return err
-	case "Parallel":
-		n, err := strconv.Atoi(strings.TrimSpace(val))
-		if err != nil || n < 0 {
-			return fmt.Errorf("must be a non-negative integer")
-		}
-	case "VRAM headroom", "RAM headroom":
-		_, err := config.ParseBudgetMBStrict(val)
-		return err
-	case "RAM limit percent":
-		_, err := config.ParseRAMLimitPercent(val)
-		return err
-	}
-	return nil
 }
 
 // openChoice configures and shows the generic arrow-select screen.
@@ -4160,13 +4090,13 @@ func (m Model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.input.Focus()
 		}
 	case "right", "l":
-		if row.kind == "enum" {
+		if len(row.options) > 0 {
 			m.applySetting(row, nextOption(row.options, row.get(m.settingsCfg)))
 		} else if row.kind == "bool" {
 			m.applySetting(row, toggleBool(row.get(m.settingsCfg)))
 		}
 	case "left", "h":
-		if row.kind == "enum" {
+		if len(row.options) > 0 {
 			m.applySetting(row, prevOption(row.options, row.get(m.settingsCfg)))
 		} else if row.kind == "bool" {
 			m.applySetting(row, toggleBool(row.get(m.settingsCfg)))

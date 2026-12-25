@@ -33,6 +33,9 @@ func TestRowsAreOptions(t *testing.T) {
 			if !ok {
 				t.Errorf("%s: no row %q on the Settings screen", o.Name, o.Label)
 			}
+			if row.key != o.Key {
+				t.Errorf("%s: the row %q saves %s, not %s", o.Name, o.Label, row.key, o.Key)
+			}
 			delete(rows, o.Label)
 			for _, v := range o.Values {
 				if o.Kind == config.Choice && !slices.Contains(row.options, v) {
@@ -331,6 +334,50 @@ func TestOneLaunchScreenByKeys(t *testing.T) {
 	}
 	if _, err := os.Stat(config.Path()); err == nil {
 		t.Error("the page wrote the config file")
+	}
+}
+
+// A row of the Settings screen saves what is chosen, and auto gives the value
+// back to ggrun.
+func TestSettingsRowsSaveAndGoBackToAuto(t *testing.T) {
+	t.Setenv("LLM_CONFIG", filepath.Join(t.TempDir(), "config"))
+	m := sessionModel()
+	m.settingsCfg = config.Defaults()
+	typed := map[string]string{
+		"MODEL_DIR": t.TempDir(), "CTX_SIZE": "131072", "VRAM_HEADROOM": "2G", "RAM_HEADROOM": "3G",
+		"RAM_LIMIT_PERCENT": "80", "PORT": "9000", "HOST": "0.0.0.0", "PARALLEL": "3",
+	}
+	saved := func(row settingRow) (string, string) {
+		t.Helper()
+		cfg, err := config.LoadPersisted()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row.get(cfg), cfg.Option(row.key)
+	}
+	for _, row := range settingRows() {
+		before := row.get(m.settingsCfg)
+		value := typed[row.key]
+		if value == "" && row.kind == "bool" {
+			value = toggleBool(before)
+		}
+		if value == "" {
+			value = nextOption(row.options, before)
+		}
+		m.applySetting(row, value)
+		if got, _ := saved(row); got != value || row.get(m.settingsCfg) != value || row.get(m.startCfg) != value {
+			t.Errorf("%s: %s was saved as %q (%s)", row.label, value, got, m.message)
+		}
+		if slices.Contains(row.options, config.Auto) && before != config.Auto {
+			continue // auto is a mode of its own here
+		}
+		m.applySetting(row, config.Auto)
+		if got, option := saved(row); got != before || row.get(m.settingsCfg) != before || option != config.Auto && option != before {
+			t.Errorf("%s: auto was saved as %q (%s), want %q (%s)", row.label, got, option, before, m.message)
+		}
+	}
+	if m.port != 8081 || m.parallelSet || m.ctxMode != "fit" {
+		t.Errorf("after auto the session has port %d, parallel %q (set: %v), context %s", m.port, m.parallel, m.parallelSet, m.ctxMode)
 	}
 }
 
