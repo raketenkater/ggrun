@@ -323,6 +323,51 @@ func saveMinimumTestPlan(t *testing.T, opts Options, s *Strategy) {
 	}
 }
 
+// A context saved below the minimum on a day with little free RAM is planned
+// anew when clearly more is free. What RAM cannot help is reused, and a launch
+// that went without the minimum stays with the plan that served it.
+func TestSavedShortContextIsPlannedAnew(t *testing.T) {
+	experts := func() *ModelProfile { return minimumTestMoE(40, 400) }
+	dense := func() *ModelProfile { return minimumTestDense(6000, 262144) }
+	for _, tc := range []struct {
+		name          string
+		model         func() *ModelProfile
+		cards         []int
+		ram, ramLater int
+		givenUp       bool
+		reused        bool
+	}{
+		{"the RAM is back", experts, []int{10000}, 20000, 60000, false, false},
+		{"about the same RAM", experts, []int{10000}, 20000, 21000, false, true},
+		{"less RAM", experts, []int{10000}, 24000, 20000, false, true},
+		{"the minimum was there", experts, []int{12000}, 20000, 60000, false, true},
+		{"the launch went without it", experts, []int{10000}, 20000, 60000, true, true},
+		{"a dense model that stays on its card", dense, []int{12000}, 20000, 60000, false, true},
+		{"no card", dense, nil, 12000, 60000, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := minimumTestOptions(t)
+			opts.VerifiedConfigScopeKey, opts.PlanFallback = "scope", tc.givenUp
+			first, err := Compute(minimumTestCaps(tc.ram, tc.cards...), tc.model(), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts.PlanFallback = false
+			saveMinimumTestPlan(t, opts, first)
+			later, err := Compute(minimumTestCaps(tc.ramLater, tc.cards...), tc.model(), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if later.VerifiedConfigReused != tc.reused {
+				t.Fatalf("reused = %v with %d tokens, saved were %d", later.VerifiedConfigReused, later.ContextSize, first.ContextSize)
+			}
+			if !tc.reused && later.ContextSize < AgentContextMinimum {
+				t.Errorf("planned anew: %d tokens, want %d", later.ContextSize, AgentContextMinimum)
+			}
+		})
+	}
+}
+
 // CacheInRAM answers for the start the launch names to the user: the typed
 // context with --kv-placement cpu, every layer of a dense model on the GPUs.
 func TestCacheInRAM(t *testing.T) {

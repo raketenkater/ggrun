@@ -74,6 +74,9 @@ func raiseToAgentMinimum(caps *detect.Capabilities, model *ModelProfile, opts Op
 	}
 	raised := minimumWithCacheInRAM(caps, model, opts, qualities, found.Parallel, tier)
 	if raised == nil {
+		if found.ContextSize < minimum {
+			found.PlanFreeRAMMB = found.freeRAMMB // more could raise it
+		}
 		return found
 	}
 	raised.Fallback = contextFitOf(found)

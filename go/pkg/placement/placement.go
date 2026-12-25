@@ -276,9 +276,12 @@ type Strategy struct {
 	// under transiently tight VRAM -- a previous server mid-teardown -- is
 	// recomputed once the VRAM is back, instead of replaying its pessimism.
 	PlanFreeVRAM map[int]int `json:"plan_free_vram,omitempty"`
-	// PlanFreeRAMMB is the same for the RAM, of a card plan with experts there
-	// whose step more RAM could raise.
+	// PlanFreeRAMMB is the same for the RAM, of a plan that more RAM could
+	// better: a card plan with experts there and less than the largest step, an
+	// automatic context below the minimum per agent.
 	PlanFreeRAMMB int `json:"-"`
+	// freeRAMMB is the RAM every plan had, with the limits on it taken off.
+	freeRAMMB int
 	// MeasuredPromptCacheBPT and PromptCacheTypicalTokens carry a measured
 	// prompt-cache cost into CRAM sizing. Zero means nothing was measured, and
 	// the derived budget stands.
@@ -2057,6 +2060,7 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 	// The stale-plan guard and support output describe the exact post-companion
 	// inventory the target placement is about to consume.
 	s.PlanFreeVRAM = snapshotPlanFreeVRAM(caps)
+	s.freeRAMMB = caps.RAM.FreeMB
 	// Prompt-cache evidence also carries the exact per-checkpoint allocation.
 	// Load it before any strategy builder derives PlannedHostFootprintMB; loading
 	// it only after placement meant CRAM saw the measurement while the cgroup

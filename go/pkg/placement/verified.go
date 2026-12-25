@@ -448,8 +448,11 @@ func rebuildOTStringFromAssignments(vc *VerifiedConfig, caps *detect.Capabilitie
 // stale) when the config carries no reading, mirroring the placement cache's
 // grandfathering of entries without the field. PlanFreeRAMMB guards the RAM alike.
 func verifiedConfigFreeVRAMStale(vc *VerifiedConfig, caps *detect.Capabilities) (string, bool) {
-	if vc == nil || caps == nil || len(vc.PlanFreeVRAM) == 0 {
+	if vc == nil || caps == nil {
 		return "", false
+	}
+	if vc.PlanFreeRAMMB > 0 && caps.RAM.FreeMB > vc.PlanFreeRAMMB+planFreeVRAMSlackMB {
+		return fmt.Sprintf("verified config is stale: %dMB of RAM are free now but the config was verified against %dMB", caps.RAM.FreeMB, vc.PlanFreeRAMMB), true
 	}
 	for idx, plannedFree := range vc.PlanFreeVRAM {
 		// A card left free by choice does not count. With experts in RAM a plan
@@ -464,9 +467,6 @@ func verifiedConfigFreeVRAMStale(vc *VerifiedConfig, caps *detect.Capabilities) 
 					idx, g.VRAMFreeMB(), plannedFree), true
 			}
 		}
-	}
-	if vc.PlanFreeRAMMB > 0 && caps.RAM.FreeMB > vc.PlanFreeRAMMB+planFreeVRAMSlackMB {
-		return fmt.Sprintf("verified config is stale: %dMB of RAM are free now but the config was verified against %dMB", caps.RAM.FreeMB, vc.PlanFreeRAMMB), true
 	}
 	return "", false
 }

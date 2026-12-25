@@ -37,6 +37,7 @@
 - An automatic context with one slot has at least 204,800 tokens, or the model's own limit, where the machine holds them: with a smaller cache type or more experts in RAM, then with the cache in RAM. A dense model that fits on the GPUs stays there with the longest context they hold. One line says when a context is shorter or needs RAM, and names the start that changes it.
 - A typed `--ctx-size` keeps the cache on the GPUs if they hold it, with a smaller cache type or more experts in RAM, instead of moving the cache of every MoE model larger than the GPUs to RAM; `--kv-placement` still decides when typed.
 - Automatic tuning no longer tries contexts below 204,800 tokens per agent, and a larger microbatch no longer shrinks an automatic context below that.
+- A saved plan with a context below that minimum is planned anew when clearly more RAM is free than when it was saved.
 - A launch whose configured or default port is taken by another server uses the next free one (up to 20 further) and says so; a port given with `--port` is still refused, and `LLM_PORT_AUTO=false` keeps the configured one too.
 - A numeric `--gpus` is refused while `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` driver, or is installed at all when `RESERVED_GPUS` is set: the number could name an AMD card.
 - A launch on selected cards (`--gpus`, `RESERVED_GPUS`, `--cpu`) no longer waits for or fails on memory in use on the other cards.
