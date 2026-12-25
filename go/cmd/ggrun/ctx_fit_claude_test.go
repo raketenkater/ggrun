@@ -35,11 +35,11 @@ func fitTestCaps(vramMB int) *detect.Capabilities {
 
 // Claude Code's default context used to be the model's native window outright,
 // so "fit" meant "max" and a KV cache far too large for VRAM was planned and
-// then offloaded to the host. The default is bounded: host RAM helps up to the
-// minimum per agent and no further, and a plan without that minimum takes what
-// VRAM holds.
+// then offloaded to the host. The default is bounded: a dense model takes what
+// VRAM holds, with the rules for the minimum per agent and without them.
 func TestClaudeCodeDefaultContextIsBoundedByVRAM(t *testing.T) {
 	caps := fitTestCaps(12282) // no room for a 262144 KV alongside 7 GB of weights
+	contexts := map[bool]int{}
 	for _, fallback := range []bool{false, true} {
 		model := fitTestModel(262144, 7000)
 		req := &launchRequest{ClaudeCode: true, CtxFlag: "fit", contextFallback: fallback}
@@ -55,12 +55,13 @@ func TestClaudeCodeDefaultContextIsBoundedByVRAM(t *testing.T) {
 		if !strategy.ContextAuto || strategy.ContextSize <= 0 {
 			t.Fatalf("no context chosen: %+v", strategy)
 		}
-		if fallback && (strategy.ContextFitTier != "gpu-resident" || strategy.ContextSize >= placement.AgentContextMinimum) {
-			t.Errorf("without the minimum the fit is not a GPU-resident boundary: %d tokens, %s", strategy.ContextSize, strategy.ContextFitTier)
+		if strategy.ContextFitTier != "gpu-resident" || strategy.ContextSize >= placement.AgentContextMinimum || strategy.Parallel != 1 {
+			t.Errorf("the fit is not a GPU-resident boundary on one slot: %d tokens, %s, %d slots", strategy.ContextSize, strategy.ContextFitTier, strategy.Parallel)
 		}
-		if !fallback && strategy.ContextSize != placement.AgentContextMinimum {
-			t.Errorf("Claude Code fit chose %d (native %d), want the minimum per agent", strategy.ContextSize, model.CTXTrain)
-		}
+		contexts[fallback] = strategy.ContextSize
+	}
+	if contexts[false] <= contexts[true] {
+		t.Errorf("the smaller cache type holds %d tokens, the usual one %d", contexts[false], contexts[true])
 	}
 }
 

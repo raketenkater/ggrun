@@ -74,6 +74,13 @@ func planAndFallback(t *testing.T, caps *detect.Capabilities, model func() *Mode
 	return got, fallback
 }
 
+// samePlan compares two plans but for the RAM that a plan below the minimum notes.
+func samePlan(got, want *Strategy) bool {
+	same := *got
+	same.PlanFreeRAMMB = want.PlanFreeRAMMB
+	return reflect.DeepEqual(&same, want)
+}
+
 // planPerCacheType is what the automatic search finds for each allowed cache
 // type alone, in the order of preference and without the minimum per agent.
 func planPerCacheType(t *testing.T, caps *detect.Capabilities, model func() *ModelProfile, opts Options) []*Strategy {
@@ -224,7 +231,7 @@ func TestCacheStaysOnTheGPUsWhenRAMCannotTakeIt(t *testing.T) {
 				if got.KVPlacement != "cpu" || got.ContextSize != AgentContextMinimum || got.PlannedHostFootprintMB != needs {
 					t.Errorf("%d tokens on %s, host plan %d MiB; want the minimum in RAM with %d", got.ContextSize, got.KVPlacement, got.PlannedHostFootprintMB, needs)
 				}
-			} else if !reflect.DeepEqual(got, fallback) {
+			} else if !samePlan(got, fallback) {
 				t.Errorf("the plan changed although the cache cannot move:\n got %+v\nwant %+v", got, fallback)
 			}
 		})
@@ -266,7 +273,7 @@ func TestMinimumPerAgentNeverCostsAPlan(t *testing.T) {
 					minimum := MinimumContext(model())
 					switch {
 					case got.Fallback == nil:
-						if !reflect.DeepEqual(got, before) {
+						if !samePlan(got, before) {
 							t.Errorf("%s: the plan changed and names no other:\n got %+v\nwant %+v", at, got, before)
 						}
 					case before.ContextSize >= minimum:

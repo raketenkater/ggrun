@@ -88,10 +88,9 @@ func newContextMinimumNote(req *launchRequest, cfg *config.Config, model *placem
 }
 
 // startWithContextFallback starts a plan. When it does not start, and the rules
-// for the context made it (Strategy.Fallback) or kept recovery from a smaller
-// context (heldContext), the launch is planned once more without them, with a
-// fresh recovery record and a fresh window: the rules may cost a try, never the
-// launch.
+// for the context had a part in that (launchRequest.contextRuled), the launch is
+// planned once more without them, with a fresh recovery record and a fresh
+// window: the rules may cost a try, never the launch.
 func startWithContextFallback(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, strategy *placement.Strategy, be *backendInfo, caps *detect.Capabilities, serverArgs []string, timeout time.Duration, memoryRecovery *launchMemoryRecovery) (*server.Process, *placement.Strategy, []string, error) {
 	if memoryRecovery == nil {
 		memoryRecovery = newLaunchMemoryRecovery()
@@ -117,14 +116,17 @@ func startWithContextFallback(req *launchRequest, cfg *config.Config, model *pla
 		return start(strategy, serverArgs)
 	}
 	// Recovery changes the plan in place.
-	rule, ruled := contextRule(strategy), strategy.Fallback != nil
-	req.contextHeld = false
+	rule := contextRule(strategy)
+	req.contextRuled = strategy.Fallback != nil
 	var baseline *detect.Capabilities
 	if !dry {
 		baseline = captureLaunchResourceBaseline(req, caps)
 	}
 	p, last, lastArgs, err := start(strategy, serverArgs)
-	if err == nil || !ruled && !req.contextHeld || !contextFallbackApplies(err) {
+	if last != nil && last.Fallback != nil {
+		req.contextRuled = true
+	}
+	if err == nil || !req.contextRuled || !contextFallbackApplies(err) {
 		return p, last, lastArgs, err
 	}
 	if releaseErr := releaseReplacedPlan(p, baseline, failedStartReleaseWait); releaseErr != nil {

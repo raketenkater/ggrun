@@ -871,10 +871,11 @@ type launchRequest struct {
 	// launch (card_subset.go); nil when it is off.
 	cardSubset *cardSubsetState
 	// contextFallback plans what Strategy.Fallback names, without the rules for
-	// the context (context_minimum.go). contextHeld says that they kept recovery
-	// from a smaller one; contextNote is the last line about it.
+	// the context (context_minimum.go). contextRuled says that they changed a plan
+	// of this start or kept its recovery from a smaller context; contextNote is
+	// the last line about them.
 	contextFallback bool
-	contextHeld     bool
+	contextRuled    bool
 	contextNote     string
 	// verifiedScopeKey is this launch's verified-config key, fixed at the
 	// first computation so lookup and save agree.

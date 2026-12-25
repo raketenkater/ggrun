@@ -427,7 +427,7 @@ func TestRecoveryKeepsTheMinimumPerAgent(t *testing.T) {
 			if err == nil && next != nil && next.ContextSize < placement.AgentContextMinimum || tc.raised && (next != nil || err != nil) {
 				t.Errorf("the context is cut to %+v, %v", next, err)
 			}
-			if tc.raised && !req.contextHeld {
+			if tc.raised && !req.contextRuled {
 				t.Error("the launch does not know that a smaller context is left to try")
 			}
 			req.contextFallback = true

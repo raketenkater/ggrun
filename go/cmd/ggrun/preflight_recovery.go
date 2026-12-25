@@ -608,6 +608,9 @@ func recoverPreflightOOM(
 	if recovery != nil {
 		recovery.lastRecoveryMethod = method
 	}
+	if req != nil && next != nil && next.Fallback != nil {
+		req.contextRuled = true
+	}
 	return next, nextArgs, method, err
 }
 
@@ -670,7 +673,7 @@ func recoverPreflightOOMOnce(
 	}
 
 	if candidate != nil && candidate.ContextSize < heldContext(req, model, strategy) {
-		candidate, req.contextHeld = nil, true
+		candidate, req.contextRuled = nil, true
 	}
 
 	var candidateArgs []string
@@ -1357,7 +1360,7 @@ func recomputeAutomaticContextRecovery(req *launchRequest, cfg *config.Config, m
 		return nil, nil, nil
 	}
 	if held := heldContext(req, model, current); target < held {
-		target, req.contextHeld = held, true
+		target, req.contextRuled = held, true
 		if target >= current.ContextSize {
 			return nil, nil, nil
 		}
