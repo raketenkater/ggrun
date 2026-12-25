@@ -34,7 +34,8 @@
 
 ### Changed
 
-- An automatic context with one slot has at least 204,800 tokens, or the model's own limit, where the machine holds them: with a smaller cache type or more experts in RAM, then with the cache in RAM. A dense model that fits on the GPUs stays there with the longest context they hold. One line says when a context is shorter or needs RAM, and names the start that changes it.
+- An automatic context has at least 204,800 tokens for every slot, or the model's own limit, where the machine holds them: with a smaller cache type or more experts in RAM, then with the cache in RAM. A dense model that fits on the GPUs stays there with the longest context they hold. One line says when a context is shorter or needs RAM, and names the start that changes it.
+- `--claude-code` starts only as many slots, up to four, as can have that context each (64k each before). Subagents may wait for each other more often; `--parallel N` keeps the number.
 - A typed `--ctx-size` keeps the cache on the GPUs if they hold it, with a smaller cache type or more experts in RAM, instead of moving the cache of every MoE model larger than the GPUs to RAM; a typed `--kv-placement`, or the backend's own `--no-kv-offload`, still decides.
 - Automatic tuning no longer tries contexts below 204,800 tokens per agent, and a larger microbatch no longer shrinks an automatic context below that.
 - A saved plan with a context below that minimum is planned anew when clearly more RAM is free than when it was saved.

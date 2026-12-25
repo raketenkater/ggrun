@@ -249,6 +249,7 @@ func VerifiedToStrategy(vc *VerifiedConfig, opts Options, caps *detect.Capabilit
 		ModelBasename:            vc.ModelBasename,
 		PlanFreeVRAM:             vc.PlanFreeVRAM,
 		PlanFreeRAMMB:            vc.PlanFreeRAMMB,
+		ContextMinimum:           opts.ContextMinimum,
 		PlannedHostFootprintMB:   vc.PlannedHostFootprintMB,
 	}
 	if vc.TensorSplit != nil {

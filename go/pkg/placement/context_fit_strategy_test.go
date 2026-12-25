@@ -150,7 +150,7 @@ func TestAutomaticContextFitAccountsFinalParallelRuntimePolicy(t *testing.T) {
 	opts.AutoContextMax = 131072
 	opts.Parallel = 4
 	opts.AutoParallel = true
-	opts.ParallelSlotTarget = 65536
+	opts.ContextMinimum = 65536
 	opts.RuntimePolicy = func(s *Strategy) {
 		if s.Parallel > 1 {
 			s.BatchSize = 128
@@ -171,7 +171,7 @@ func TestAutomaticContextFitAccountsFinalParallelRuntimePolicy(t *testing.T) {
 			got.BatchSize, got.UBatchSize)
 	}
 	if got.ContextSize/got.Parallel < 65536 {
-		t.Fatalf("automatic slots violate their context target: %d per slot",
+		t.Fatalf("automatic slots violate their minimum context: %d per slot",
 			got.ContextSize/got.Parallel)
 	}
 }

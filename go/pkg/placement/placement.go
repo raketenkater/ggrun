@@ -280,6 +280,8 @@ type Strategy struct {
 	// better: a card plan with experts there and less than the largest step, an
 	// automatic context below the minimum per agent.
 	PlanFreeRAMMB int `json:"-"`
+	// ContextMinimum is Options.ContextMinimum, for the rules that follow the plan.
+	ContextMinimum int `json:"-"`
 	// freeRAMMB is the RAM every plan had, with the limits on it taken off.
 	freeRAMMB int
 	// MeasuredPromptCacheBPT and PromptCacheTypicalTokens carry a measured
@@ -837,11 +839,13 @@ type Options struct {
 	ForceMMap              bool
 	Parallel               int
 	// AutoParallel lets automatic context fit lower an automatically-selected
-	// slot count when the requested count cannot retain ParallelSlotTarget tokens
-	// per slot in the selected residency class. Explicit --parallel leaves this
+	// slot count when the requested count cannot retain the minimum context per
+	// slot in the selected residency class. Explicit --parallel leaves this
 	// false and is therefore preserved exactly.
-	AutoParallel       bool
-	ParallelSlotTarget int
+	AutoParallel bool
+	// ContextMinimum is the context an automatic plan gives every slot at least
+	// if the machine holds it (MinimumContext); 0 means AgentContextMinimum.
+	ContextMinimum int
 	// ParallelExplicit protects a user-owned slot count from performance
 	// candidate generation. AutoParallel describes fit-time slot selection;
 	// this bit separately records whether --parallel itself was explicit.
@@ -1301,6 +1305,7 @@ func computeAutomaticContextStrategy(caps *detect.Capabilities, model *ModelProf
 		return nil, err
 	}
 	placements := autoContextPlacementCandidates(caps, opts)
+	opts.ContextMinimum = MinimumContext(model, opts.ContextMinimum)
 	shapes := autoContextParallelShapes(opts, floorContext, capContext)
 	tiers := autoContextTiers(caps, opts)
 
@@ -1477,13 +1482,10 @@ func autoContextParallelShapes(opts Options, floorContext, capContext int) []aut
 		return []autoContextParallelShape{{value: value, slots: slots, minContext: floorContext}}
 	}
 
-	target := opts.ParallelSlotTarget
-	if target <= 0 {
-		target = AgentContextMinimum
-	}
+	perSlot := MinimumContext(nil, opts.ContextMinimum)
 	out := make([]autoContextParallelShape, 0, slots+1)
 	for n := slots; n >= 1; n-- {
-		minContext := n * target
+		minContext := n * perSlot
 		if minContext < floorContext {
 			minContext = floorContext
 		}
@@ -1491,9 +1493,9 @@ func autoContextParallelShapes(opts Options, floorContext, capContext int) []aut
 			out = append(out, autoContextParallelShape{value: n, slots: n, minContext: minContext})
 		}
 	}
-	// If even one target-sized slot cannot fit, retain a final useful-context
-	// attempt at one slot. The caller's existing warning reports a sub-target
-	// result; silently creating several unusably small slots is never attempted.
+	// If not even one slot can have the minimum, retain a final useful-context
+	// attempt at one slot. The launcher says so (contextMinimumNote); silently
+	// creating several unusably small slots is never attempted.
 	if len(out) == 0 || out[len(out)-1].minContext != floorContext {
 		out = append(out, autoContextParallelShape{value: 1, slots: 1, minContext: floorContext})
 	}
@@ -1793,6 +1795,7 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 
 	s := &Strategy{
 		ContextSize:             opts.ContextSize,
+		ContextMinimum:          opts.ContextMinimum,
 		SWAFull:                 opts.SWAFull,
 		PlanFreeVRAM:            snapshotPlanFreeVRAM(caps),
 		KVPlacement:             opts.KVPlacement,

@@ -24,22 +24,35 @@ const denseMinimumMayUseRAM = false
 const cacheInRAMReserveMB = 4096
 
 // MinimumContext is what an automatic context gives one agent (server slot) at
-// least: AgentContextMinimum, or the model's own limit when that is smaller.
-func MinimumContext(model *ModelProfile) int {
-	return min(AgentContextMinimum, autoContextCapForSlots(model, Options{}, 1))
+// least: want, or the model's own limit when that is smaller. A want of 0 is
+// AgentContextMinimum.
+func MinimumContext(model *ModelProfile, want int) int {
+	if want <= 0 {
+		want = AgentContextMinimum
+	}
+	want = (want + contextGranularity - 1) / contextGranularity * contextGranularity
+	return min(want, ContextLimit(model, 1))
 }
 
-// raiseToAgentMinimum gives a one-slot automatic plan the minimum context per
-// agent when the search settled for less. First every allowed cache type gets
-// the place of the plan found, which costs no speed: the first that holds the
-// minimum wins, else the longest context. Then RAM may hold the cache. Only a
+// ContextLimit is the longest context this many slots can use together: the
+// model's own limit counts for each of them.
+func ContextLimit(model *ModelProfile, slots int) int {
+	return autoContextCapForSlots(model, Options{}, slots)
+}
+
+// raiseToAgentMinimum gives an automatic plan the minimum context per agent, on
+// every slot, when the search settled for less. (An automatic number of slots is
+// down to one by then: autoContextParallelShapes.) First every allowed cache type
+// gets the place of the plan found, which costs no speed: the first that holds
+// the minimum wins, else the longest context. Then RAM may hold the cache. Only a
 // dense model on the GPUs takes more than the minimum: elsewhere each further
 // token costs experts on the GPUs or RAM. Nothing is refused, because the plan
 // found stays when nothing holds more.
 func raiseToAgentMinimum(caps *detect.Capabilities, model *ModelProfile, opts Options, qualities []string, found *Strategy) *Strategy {
-	minimum, capContext := MinimumContext(model), autoContextCapForSlots(model, opts, 1)
+	slots := strategySlots(found)
+	minimum, capContext := slots*MinimumContext(model, opts.ContextMinimum), autoContextCapForSlots(model, opts, slots)
 	enough := min(minimum, capContext)
-	if opts.PlanFallback || strategySlots(found) > 1 || found.ContextSize >= enough {
+	if opts.PlanFallback || found.ContextSize >= enough {
 		return found
 	}
 	settled := found
@@ -47,7 +60,7 @@ func raiseToAgentMinimum(caps *detect.Capabilities, model *ModelProfile, opts Op
 	if found.ContextFitTier == "gpu-resident" && !model.IsMoE {
 		limit = capContext
 	}
-	shape := autoContextParallelShape{value: found.Parallel, slots: 1, minContext: found.ContextSize}
+	shape := autoContextParallelShape{value: found.Parallel, slots: slots, minContext: found.ContextSize}
 	tier := autoContextTierNamed(caps, opts, found.ContextFitTier)
 	for _, quality := range qualities {
 		longer, err := fitAutomaticContext(caps, model, opts, quality, found.KVPlacement, shape, tier, limit)
@@ -72,7 +85,8 @@ func raiseToAgentMinimum(caps *detect.Capabilities, model *ModelProfile, opts Op
 	if tier.name == "gpu-resident" {
 		tier = autoContextTierNamed(caps, opts, "memory-resident")
 	}
-	raised := minimumWithCacheInRAM(caps, model, opts, qualities, found.Parallel, tier)
+	shape.minContext = minimum
+	raised := minimumWithCacheInRAM(caps, model, opts, qualities, shape, tier)
 	if raised == nil {
 		if found.ContextSize < minimum {
 			found.PlanFreeRAMMB = found.freeRAMMB // more could raise it
@@ -91,10 +105,10 @@ func (o Options) replacedPlan(s *Strategy) *ContextFit {
 	return &ContextFit{ContextSize: s.ContextSize, KVType: s.KVType, KVPlacement: s.KVPlacement}
 }
 
-// minimumWithCacheInRAM plans the minimum context for one slot with the cache in
-// host RAM, for a dense model in its smallest type. It returns nil when the
-// cache must stay on the GPUs or RAM does not hold it.
-func minimumWithCacheInRAM(caps *detect.Capabilities, model *ModelProfile, opts Options, qualities []string, parallel int, tier autoContextTier) *Strategy {
+// minimumWithCacheInRAM plans the shape's minimum context with the cache in host
+// RAM, for a dense model in its smallest type. It returns nil when the cache must
+// stay on the GPUs or RAM does not hold it.
+func minimumWithCacheInRAM(caps *detect.Capabilities, model *ModelProfile, opts Options, qualities []string, shape autoContextParallelShape, tier autoContextTier) *Strategy {
 	placements := autoContextPlacementCandidates(caps, opts)
 	if !slices.Contains(placements, "cpu") || len(placements) > 1 && !kvMayLeaveGPU(model) || gpuSharesHostRAM(caps, opts) {
 		return nil
@@ -103,11 +117,9 @@ func minimumWithCacheInRAM(caps *detect.Capabilities, model *ModelProfile, opts 
 		qualities = slices.Clone(qualities)
 		slices.Reverse(qualities)
 	}
-	minimum := MinimumContext(model)
-	shape := autoContextParallelShape{value: parallel, slots: 1, minContext: minimum}
 	opts.minimumInRAM = true
 	for _, quality := range qualities {
-		plan, err := fitAutomaticContext(caps, model, opts, quality, "cpu", shape, tier, minimum)
+		plan, err := fitAutomaticContext(caps, model, opts, quality, "cpu", shape, tier, shape.minContext)
 		if err == nil && plan != nil {
 			plan.ContextFitEvidence = "the minimum per agent, with the cache in RAM"
 			return plan

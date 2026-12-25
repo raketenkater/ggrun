@@ -104,15 +104,19 @@ a GPU short prints "plan does not fit as estimated" and exits non-zero. The
 chosen automatic context takes the same batch rule as a typed context, and an
 automatic logical batch never exceeds the context.
 
+An automatic number of slots is the largest one that leaves every slot the
+minimum context per agent (`MinimumContext`: 204,800 tokens, or the model's own
+limit); only a single slot may have less.
+
 The search prefers the largest context that stays on the GPUs over a longer one
-that does not. That alone can leave one agent with less than a long session
-needs, so a one-slot plan below `AgentContextMinimum` (204,800 tokens, or the
-model's own limit) is planned further (`raiseToAgentMinimum`). First every
-allowed cache type gets the place of the plan found, which costs no speed. Then
-the cache moves to RAM, which must hold it beside the launcher's reserve. Models
-paged from disk stay paged; no other plan starts paging for the minimum. A dense
-model that runs completely on the GPUs does not take the second step
-(`denseMinimumMayUseRAM`): it keeps the longest context they hold.
+that does not. That alone can leave an agent with less than a long session
+needs, so a plan below the minimum per slot is planned further
+(`raiseToAgentMinimum`). First every allowed cache type gets the place of the
+plan found, which costs no speed. Then the cache moves to RAM, which must hold
+it beside the launcher's reserve. Models paged from disk stay paged; no other
+plan starts paging for the minimum. A dense model that runs completely on the
+GPUs does not take the second step (`denseMinimumMayUseRAM`): it keeps the
+longest context they hold.
 
 A plan that changed this way names the one it replaced (`Strategy.Fallback`).
 Recovery after a refused memory check does not cut an automatic context below

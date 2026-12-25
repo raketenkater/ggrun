@@ -75,8 +75,9 @@ without wrapper changes.
 
 ## Context size
 
-Without `--ctx-size`, a launch with one slot aims for at least 204,800 tokens, or the
-model's own limit if that is lower. ggrun looks for them in this order:
+Without `--ctx-size`, a launch aims for at least 204,800 tokens for every slot
+(`--parallel`), or the model's own limit if that is lower. ggrun looks for them in this
+order:
 
 1. with the cache on the GPUs, in every allowed cache type and with more experts in RAM;
 2. with the cache in RAM, which is slower. A dense model that fits on the GPUs skips this
@@ -86,6 +87,8 @@ model's own limit if that is lower. ggrun looks for them in this order:
 One line of the launch and of `ggrun dry-run` says when the context is below the minimum or
 needs RAM, and names the start that changes that. If the memory check refuses a plan, more
 experts go to RAM and the microbatch shrinks before the context goes below the minimum.
+Where ggrun chooses the number of slots (`--claude-code`), it takes fewer slots before one
+of them gets less than the minimum. A typed `--parallel` is kept.
 
 A typed `--ctx-size` is used as it is. Its cache follows the same order: on the GPUs if
 any allowed cache type fits there, with experts in RAM as needed, otherwise in RAM. A
@@ -604,11 +607,11 @@ Two deliberate restrictions:
 - **Thinking is on** — a normal launch never passes `--reasoning off` (measurement-only:
   benchmark and the deterministic core `spec-test` matrix).
 - **Context fits the slot.** `--parallel` splits `--ctx-size` across sequence slots,
-  so each request only sees `ctx ÷ parallel`. Claude mode requests four main-model
-  slots: a native 1M model gets about 256k per slot. ggrun automatically lowers the
-  slot count if the selected total context would provide less than about 64k per
-  slot, so the portable 128k-total fallback uses two slots. Explicit `--ctx-size`
-  and `--parallel` values always win.
+  so each request only sees `ctx ÷ parallel`. Claude mode uses up to four main-model
+  slots, as many as can have the [minimum context](#context-size) each: four slots of
+  about 256k for a native 1M model whose cache fits, one slot where only one has the
+  minimum. With fewer slots, subagents wait for each other more often. Explicit
+  `--ctx-size` and `--parallel` values always win.
   Claude Code's assumed context has changed across releases and model aliases, which
   can make percentage-only overrides miss the real backend limit. ggrun exports the
   actual per-slot capacity as `CLAUDE_CODE_AUTO_COMPACT_WINDOW` and compacts at 75%,

@@ -887,7 +887,8 @@ type launchRequest struct {
 	amdProfile *amdProfilePlan
 	// cardSubset is the card-subset planner's state for this
 	// launch (card_subset.go); nil when it is off.
-	cardSubset *cardSubsetState
+	cardSubset     *cardSubsetState
+	contextMinimum int // the chosen minimum context per agent; 0: placement.AgentContextMinimum
 	// contextFallback plans what Strategy.Fallback names, without the rules for
 	// the context (context_minimum.go). contextRuled says that they changed a plan
 	// of this start or kept its recovery from a smaller context; contextNote is
@@ -3256,6 +3257,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		RAMHeadroomMB:           req.RAMHeadroomMB + req.PlacementHostReserveMB,
 		HostGrowthReserveMB:     hostGrowthReserveMB(req),
 		SkipVerifiedConfig:      req.PlacementHostReserveMB > 0,
+		ContextMinimum:          req.contextMinimum,
 		PlanFallback:            req.contextFallback,
 		ContextRuled:            &req.contextRuled,
 		RequireMeasuredBuffers:  true,
@@ -3330,13 +3332,22 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 	opts.DenseCPUOffloadPrompt = req.DenseOffloadPrompt
 	requestedParallel := claudeCodeParallel(opts.Parallel, req.ClaudeCode, req.ParallelSet, req.ClaudeProfile)
 	requestedParallel = claudeHybridSSMSlots(requestedParallel, model, req.ClaudeCode, req.ParallelSet, req.ClaudeProfile)
+	if automaticSlots(req) && opts.ContextMinimum > 0 {
+		opts.ContextMinimum = max(opts.ContextMinimum, claudeSlotMin)
+	}
+	minimum := placement.MinimumContext(model, opts.ContextMinimum)
 	opts.Parallel = claudeCodeSlotsForPlacement(
 		requestedParallel,
-		opts.ContextSize, req.ClaudeCode, req.ParallelSet,
+		opts.ContextSize, minimum, req.ClaudeCode, req.ParallelSet,
 	)
 	opts.AutoParallel = req.ClaudeCode && !req.ParallelSet && opts.ContextSize <= 0 && requestedParallel > 1
-	if opts.AutoParallel {
-		opts.ParallelSlotTarget = claudeSlotTarget
+	if opts.AutoContextMax > 0 {
+		// The workload ceiling leaves one automatic slot, or every typed one, the minimum.
+		held := minimum
+		if !opts.AutoParallel {
+			held *= max(1, opts.Parallel)
+		}
+		opts.AutoContextMax = max(opts.AutoContextMax, held)
 	}
 	if req.ClaudeCode {
 		opts.RuntimePolicy = func(strategy *placement.Strategy) {
@@ -3377,18 +3388,17 @@ func attachVerifiedScopeKey(opts *placement.Options, req *launchRequest, model *
 // buffer sat on disk and was never read. The planner charged 0 MiB for compute,
 // over-packed CUDA0, and the load died asking for 9307 MiB. Evidence that is
 // written under one key and read under another is evidence that does not exist.
-func claudeCodeSlotsForPlacement(parallel, contextSize int, claudeCode, parallelExplicit bool) int {
+func claudeCodeSlotsForPlacement(parallel, contextSize, minimum int, claudeCode, parallelExplicit bool) int {
 	if !claudeCode || parallelExplicit || contextSize <= 0 || parallel <= 1 {
 		return parallel
 	}
-	slots := contextSize / claudeSlotTarget
-	if slots < 1 {
-		slots = 1
-	}
-	if slots < parallel {
-		return slots
-	}
-	return parallel
+	return slotsWithMinimum(parallel, contextSize, minimum)
+}
+
+// slotsWithMinimum is how many of an automatic number of slots a context gives
+// the minimum per agent to, and at least one.
+func slotsWithMinimum(slots, contextSize, minimum int) int {
+	return min(slots, max(1, contextSize/minimum))
 }
 
 func requestSamplingProfile(req *launchRequest, model *placement.ModelProfile) string {
@@ -3475,12 +3485,10 @@ var claudeHybridSSMWarn = func(parallel int) {
 	fmt.Fprintf(os.Stderr, "[claude-code] warning: %d slots on an SSM-layout model; multi-slot output on this model family was corrupted on the bundled backend\n", parallel)
 }
 
-// claudeSlotTarget is the per-slot context Claude Code comfortably works in.
 // claudeSlotMin is the floor below which a session can't even hold the system
 // prompt (~15-20k tokens) and requests truncate or fail outright.
 const (
-	claudeSlotTarget = 65536
-	claudeSlotMin    = 24576
+	claudeSlotMin = 24576
 	// Live parallel-2 testing on an offloaded DeepSeek V4 showed a 512-token
 	// prompt chunk holding the scheduler for about 22 seconds and reducing a
 	// concurrent worker to 0.05-0.15 tok/s. Keep concurrent hybrid workloads at
@@ -3491,8 +3499,8 @@ const (
 	claudeHybridBatch = 128
 )
 
-// claudeCodeSlotAdjust caps the computed --parallel so each slot keeps a workable
-// context window. claudeCodeParallel floors parallel at 4 BEFORE placement, which
+// claudeCodeSlotAdjust caps the computed --parallel so each slot keeps the minimum
+// context per agent. claudeCodeParallel floors parallel at 4 BEFORE placement, which
 // is right for large contexts, but 131072/4 is only 32k and "fit" mode can select
 // even less (e.g. 32768/4 = 8k). Fewer, bigger slots beat undersized slots:
 // more, broken ones: concurrent requests then queue (API_TIMEOUT_MS covers the
@@ -3506,10 +3514,7 @@ func claudeCodeSlotAdjust(strategy *placement.Strategy, model *placement.ModelPr
 	if strategy.ContextSize > 0 && strategy.Parallel > 1 {
 		// A user-chosen --parallel is a deliberate slot layout — keep it, warn below if tight.
 		if !parallelExplicit {
-			p := strategy.ContextSize / claudeSlotTarget
-			if p < 1 {
-				p = 1
-			}
+			p := slotsWithMinimum(strategy.Parallel, strategy.ContextSize, placement.MinimumContext(model, strategy.ContextMinimum))
 			if p < strategy.Parallel {
 				fmt.Printf("[claude-code] context %d is too small for %d slots — lowering --parallel to %d (~%dk per slot)\n",
 					strategy.ContextSize, strategy.Parallel, p, strategy.ContextSize/p/1000)

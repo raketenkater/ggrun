@@ -1952,9 +1952,9 @@ func measureUBatchCandidates(fitBin string, serverArgs []string, cfg *configForP
 //
 // The microbatch is reserved before context (user policy, 2026-09-30): when a
 // rung is short only because an automatic context filled the cards, context
-// is fitted to what remains, never below minRaiseContext. The fit reads only
-// oracle answers. GLM-5.3-Flash's compute buffers grow with ubatch x context,
-// so its KV rows alone priced every rung as unaffordable at any context.
+// is fitted to what remains, never below the minimum per agent. The fit reads
+// only oracle answers. GLM-5.3-Flash's compute buffers grow with ubatch x
+// context, so its KV rows alone priced every rung as unaffordable at any context.
 func stagedPrefillUBatchRaise(fitBin string, serverArgs []string, current []preflightDevice, cfg *configForPreflight, caps *detect.Capabilities,
 	model *placement.ModelProfile, strategy *placement.Strategy, backendTag string, candidates []int, contextAuto bool) (int, int) {
 	if fitBin == "" || model == nil || strategy == nil || caps == nil || len(candidates) == 0 {
@@ -2005,14 +2005,15 @@ func stagedPrefillUBatchRaise(fitBin string, serverArgs []string, current []pref
 			relatedGrowth(ub), activePreflightGPUs(devs, caps.GPUs), raiseUnmeasuredGrowthMB)
 		return raiseProbe{ctx: ctx, devs: devs, slack: preflightDeviceSlack(devs, caps.GPUs, overheadByGPU, growth)}, true
 	}
+	minimum := placement.MinimumContext(model, strategy.ContextMinimum) // only plans with one slot get here
 	for _, ub := range candidates {
 		p, ok := check(ub, strategy.ContextSize)
-		if ok && !p.fits() && contextAuto && strategy.ContextSize > minRaiseContext {
-			p, ok = largestFittingContext(p, func(ctx int) (raiseProbe, bool) { return check(ub, ctx) })
+		if ok && !p.fits() && contextAuto && strategy.ContextSize > minimum {
+			p, ok = largestFittingContext(minimum, p, func(ctx int) (raiseProbe, bool) { return check(ub, ctx) })
 		}
 		if !ok || !p.fits() {
 			if contextAuto {
-				fmt.Fprintf(os.Stderr, "[launch] ubatch %d not admitted by backend accounting with at least %d tokens of automatic context\n", ub, minRaiseContext)
+				fmt.Fprintf(os.Stderr, "[launch] ubatch %d not admitted by backend accounting with at least %d tokens of automatic context\n", ub, minimum)
 			} else {
 				fmt.Fprintf(os.Stderr, "[launch] ubatch %d not admitted by backend accounting at the explicit context\n", ub)
 			}
@@ -2048,12 +2049,12 @@ func (p raiseProbe) fits() bool {
 	return true
 }
 
-// largestFittingContext searches automatic context between minRaiseContext
-// and hi, an oracle answer that is short. Every row is close to linear in
-// context, compute included, so each step interpolates the nearest fitting and
-// short answers. Only a context the oracle admitted is returned.
-func largestFittingContext(hi raiseProbe, check func(int) (raiseProbe, bool)) (raiseProbe, bool) {
-	lo, ok := check(minRaiseContext)
+// largestFittingContext searches automatic context between minimum and hi, an
+// oracle answer that is short. Every row is close to linear in context, compute
+// included, so each step interpolates the nearest fitting and short answers.
+// Only a context the oracle admitted is returned.
+func largestFittingContext(minimum int, hi raiseProbe, check func(int) (raiseProbe, bool)) (raiseProbe, bool) {
+	lo, ok := check(minimum)
 	if !ok || !lo.fits() {
 		return lo, false
 	}
@@ -2153,10 +2154,6 @@ func chooseStagedPrefillPlan(fitBin string, plans []admittedPlan, cfg *configFor
 func placementKey(s *placement.Strategy) string {
 	return fmt.Sprintf("%d|%v|%s", s.NCPUMoE, s.TensorSplit, s.OTString)
 }
-
-// minRaiseContext keeps a microbatch raise from shrinking an automatic context
-// below the minimum per agent.
-const minRaiseContext = placement.AgentContextMinimum
 
 // raiseUnmeasuredGrowthMB is kept free on each device for a raised rung whose
 // runtime growth has not been measured: CUDA pool temporaries and lazily

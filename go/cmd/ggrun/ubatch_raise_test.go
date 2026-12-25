@@ -130,7 +130,7 @@ func TestClaudeCodeLaunchGetsStagedPrefillRaise(t *testing.T) {
 }
 
 // With an automatic context the microbatch is reserved first and context is
-// fitted to what remains, never below minRaiseContext. The fixture is
+// fitted to what remains, never below the minimum per agent. The fixture is
 // GLM-5.3-Flash-shaped: compute grows with ubatch x context, so its context
 // rows alone (200 MiB at 262k) cannot pay the deficit at any context, yet the
 // oracle admits ubatch 512 below 262k. An explicit context never shrinks.
@@ -158,7 +158,7 @@ func TestStagedPrefillUBatchRaiseReservesMicrobatchBeforeAutoContext(t *testing.
 	if ub, ctx := stagedPrefillUBatchRaise(fit, args, current, cfg, caps, model, s, "llama", []int{512, 256}, false); ub != 256 || ctx != 262144 {
 		t.Fatalf("explicit context shrank: ubatch %d at %d", ub, ctx)
 	}
-	// Short even at minRaiseContext: fall back to a smaller rung.
+	// Short even at the minimum: fall back to a smaller rung.
 	floor := fakeUBatchOracle(t, map[string]string{
 		"512:262144": `CUDA0 4000 200 9000\nCUDA1 10000 5100 2400\n`,
 		"512:204800": `CUDA0 4000 156 7000\nCUDA1 10000 3984 1875\n`,
@@ -166,6 +166,16 @@ func TestStagedPrefillUBatchRaiseReservesMicrobatchBeforeAutoContext(t *testing.
 	})
 	if ub, _ := stagedPrefillUBatchRaise(floor, args, current, cfg, caps, model, s, "llama", []int{512, 256}, true); ub != 256 {
 		t.Fatalf("ubatch %d taken below the minimum automatic context", ub)
+	}
+	// A smaller chosen minimum leaves the microbatch more.
+	s.ContextMinimum = 131072
+	chosen := fakeUBatchOracle(t, map[string]string{
+		"512:262144": `CUDA0 4000 200 9000\nCUDA1 10000 5100 2400\n`,
+		"512:131072": `CUDA0 4000 100 5000\nCUDA1 10000 2550 1350\n`,
+		"512:190464": `CUDA0 4000 145 6812\nCUDA1 10000 3706 1826\n`,
+	})
+	if ub, ctx := stagedPrefillUBatchRaise(chosen, args, current, cfg, caps, model, s, "llama", []int{512}, true); ub != 512 || ctx != 190464 {
+		t.Fatalf("minimum 131072: ubatch %d at %d, want 512 at 190464", ub, ctx)
 	}
 }
 
@@ -336,8 +346,8 @@ func TestPreflightCarriesRelatedGrowthPerUnmeasuredGPU(t *testing.T) {
 }
 
 // A relaunch replays the raised plan. A larger rung was rejected because it is
-// short even at minRaiseContext, which does not depend on the context a launch
-// starts from, so the relaunch keeps the same argv.
+// short even at the minimum per agent, which does not depend on the context a
+// launch starts from, so the relaunch keeps the same argv.
 func TestStagedPrefillUBatchRaiseIsStableAcrossRelaunches(t *testing.T) {
 	caps, model, s, _, current, cfg := ubatchRaiseFixture(t)
 	for i := range caps.GPUs {

@@ -17,46 +17,63 @@ import (
 const contextFallbackEnv = "GGRUN_CONTEXT_FALLBACK"
 
 // contextMinimumNote is the launch's one line about the minimum context per
-// agent: the plan has less, or it needs host RAM to have it. "" when there is
-// nothing to say. It speaks of an automatic context on one slot. cacheInRAM
-// answers for the start that the line names (placement.CacheInRAM).
-func contextMinimumNote(model *placement.ModelProfile, s *placement.Strategy, cacheInRAM func() (quality string, ok bool)) string {
-	if model == nil || s == nil || !s.ContextAuto || s.Parallel > 1 {
+// agent (server slot): an automatic context has less, or it needs host RAM to
+// have it. "" when there is nothing to say. cacheInRAM answers for the start that
+// the line names, with this context (placement.CacheInRAM).
+func contextMinimumNote(model *placement.ModelProfile, s *placement.Strategy, cacheInRAM func(context int) (quality string, ok bool)) string {
+	if model == nil || s == nil || !s.ContextAuto {
 		return ""
 	}
-	minimum := placement.MinimumContext(model)
-	if s.ContextSize >= minimum {
+	slots := maxPreflightInt(s.Parallel, 1)
+	minimum := placement.MinimumContext(model, s.ContextMinimum)
+	context, fewer := fmt.Sprintf("context: %d tokens", s.ContextSize), ""
+	if slots > 1 {
+		context += fmt.Sprintf(", %d for each of %d slots", s.ContextSize/slots, slots)
+		fewer = "fewer slots (--parallel), "
+	}
+	if s.ContextSize >= slots*minimum {
 		if model.IsMoE && s.KVPlacement == "cpu" && s.Fallback != nil && s.Fallback.KVPlacement == "gpu" {
-			return fmt.Sprintf("context: %d tokens, the minimum per agent, with its cache in host RAM, which is slower. --ctx-size %d keeps the cache on the GPUs.",
-				s.ContextSize, s.Fallback.ContextSize)
+			return fmt.Sprintf("%s, the minimum per agent, with its cache in host RAM, which is slower. --ctx-size %d keeps the cache on the GPUs.",
+				context, s.Fallback.ContextSize)
 		}
 		return ""
 	}
 	full, memory := "This computer has", "memory"
 	if !model.IsMoE && (s.Type == placement.SingleGPU || s.Type == placement.MultiGPUDense) {
-		if quality, ok := cacheInRAM(); ok {
+		if quality, ok := cacheInRAM(slots * minimum); ok {
 			if quality != "" {
 				quality = " --kv-quality " + quality
 			}
-			return fmt.Sprintf("context: %d tokens, the most that stays on the GPUs. The minimum of %d per agent needs its cache in host RAM, which is slower: --ctx-size %d --kv-placement cpu%s",
-				s.ContextSize, minimum, minimum, quality)
+			return fmt.Sprintf("%s, the most that stays on the GPUs. The minimum of %d per agent needs its cache in host RAM, which is slower: --ctx-size %d --kv-placement cpu%s",
+				context, minimum, slots*minimum, quality)
 		}
 		full, memory = "The GPUs have", "GPU memory"
 	}
-	return fmt.Sprintf("context: %d tokens, below the minimum of %d per agent. %s no room for more with these settings; a smaller quantization or more free %s gives more.",
-		s.ContextSize, minimum, full, memory)
+	return fmt.Sprintf("%s, below the minimum of %d per agent. %s no room for more with these settings; %sa smaller quantization or more free %s gives more.",
+		context, minimum, full, fewer, memory)
+}
+
+// automaticSlots reports a number of slots that ggrun chose itself. It goes down
+// before the context of one slot goes below the minimum per agent.
+func automaticSlots(req *launchRequest) bool {
+	return req != nil && req.ClaudeCode && !req.ParallelSet
 }
 
 // heldContext is the context that recovery does not cut an automatic plan below:
-// the minimum per agent, or, in a plan that has less, what the plan had that it
-// took the place of. Experts leave the GPUs and the microbatch shrinks instead.
-// When that is not enough, the launch is planned once more without the rules
-// (startWithContextFallback). 0 is no such limit.
+// the minimum per agent on every typed slot or on one automatic slot, or, in a
+// plan that has less, what the plan had that it took the place of. Experts leave
+// the GPUs and the microbatch shrinks instead. When that is not enough, the
+// launch is planned once more without the rules (startWithContextFallback). 0 is
+// no such limit.
 func heldContext(req *launchRequest, model *placement.ModelProfile, s *placement.Strategy) int {
 	if req == nil || req.contextFallback || !s.ContextAuto {
 		return 0
 	}
-	if minimum := maxPreflightInt(s.Parallel, 1) * placement.MinimumContext(model); s.ContextSize >= minimum {
+	minimum := placement.MinimumContext(model, s.ContextMinimum)
+	if !automaticSlots(req) {
+		minimum *= maxPreflightInt(s.Parallel, 1)
+	}
+	if s.ContextSize >= minimum {
 		return minimum
 	}
 	if s.Fallback != nil {
@@ -77,8 +94,10 @@ func contextRule(s *placement.Strategy) string {
 // newContextMinimumNote is contextMinimumNote unless this launch gave that line
 // already.
 func newContextMinimumNote(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, s *placement.Strategy) string {
-	note := contextMinimumNote(model, s, func() (string, bool) {
-		return placement.CacheInRAM(caps, model, placementOptionsFromRequest(req, model, be, cfg.CacheDir), placement.MinimumContext(model))
+	note := contextMinimumNote(model, s, func(context int) (string, bool) {
+		opts := placementOptionsFromRequest(req, model, be, cfg.CacheDir)
+		opts.Parallel = s.Parallel
+		return placement.CacheInRAM(caps, model, opts, context)
 	})
 	if note == req.contextNote {
 		return ""

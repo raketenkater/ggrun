@@ -136,7 +136,7 @@ func TestAutomaticContextReachesTheMinimumPerAgent(t *testing.T) {
 			opts := minimumTestOptions(t)
 			opts.KVQuality = tc.quality
 			got, fallback := planAndFallback(t, tc.caps, tc.model, opts)
-			perType, minimum := planPerCacheType(t, tc.caps, tc.model, opts), MinimumContext(tc.model())
+			perType, minimum := planPerCacheType(t, tc.caps, tc.model, opts), MinimumContext(tc.model(), 0)
 			if perType[0].ContextSize >= minimum {
 				t.Fatalf("the case needs a preferred cache type below the minimum, got %d", perType[0].ContextSize)
 			}
@@ -170,6 +170,86 @@ func TestAutomaticContextReachesTheMinimumPerAgent(t *testing.T) {
 				t.Errorf("fallback = %+v, want %+v", got.Fallback, replaced)
 			}
 		})
+	}
+}
+
+// Every slot gets the minimum. An automatic number of slots goes down for it, on
+// the GPUs and before the cache leaves them; a typed number is kept.
+func TestEverySlotGetsTheMinimum(t *testing.T) {
+	const more, less = 1, -1
+	experts := func() *ModelProfile { return minimumTestMoE(40, 400) }
+	dense := func() *ModelProfile { return minimumTestDense(6000, 262144) }
+	for _, tc := range []struct {
+		name      string
+		model     func() *ModelProfile
+		cardMB    int
+		automatic int // slots asked for, 0 with typed ones
+		typed     int
+		slots     int
+		context   int // of each slot, compared with the minimum: 0 is exactly it
+		kv, at    string
+	}{
+		{"two of four automatic slots", experts, 28000, 4, 0, 2, more, "q8_0", "gpu"},
+		{"one of four automatic slots", experts, 18000, 4, 0, 1, more, "q8_0", "gpu"},
+		{"one automatic slot in the smaller cache type", experts, 12000, 4, 0, 1, 0, "q4_0", "gpu"},
+		{"one automatic slot with its cache in RAM", experts, 10000, 4, 0, 1, 0, "q8_0", "cpu"},
+		{"one automatic slot, dense model on a small card", dense, 12000, 4, 0, 1, less, "q4_0", "gpu"},
+		{"two typed slots", experts, 28000, 0, 2, 2, more, "q8_0", "gpu"},
+		{"two typed slots in the smaller cache type", experts, 18000, 0, 2, 2, 0, "q4_0", "gpu"},
+		{"two typed slots with their cache in RAM", experts, 12000, 0, 2, 2, 0, "q8_0", "cpu"},
+		{"two typed slots, dense model on its card", dense, 16000, 0, 2, 2, less, "q4_0", "gpu"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := minimumTestOptions(t)
+			opts.Parallel, opts.AutoParallel, opts.ParallelExplicit = max(tc.automatic, tc.typed), tc.automatic > 0, tc.typed > 0
+			got, fallback := planAndFallback(t, minimumTestCaps(60000, tc.cardMB), tc.model, opts)
+			slots := strategySlots(got)
+			if compare := cmp.Compare(got.ContextSize, slots*MinimumContext(tc.model(), 0)); slots != tc.slots || compare != tc.context {
+				t.Errorf("%d tokens on %d slots, want %d slots and %d against the minimum", got.ContextSize, slots, tc.slots, tc.context)
+			}
+			if got.KVType != tc.kv || got.KVPlacement != tc.at {
+				t.Errorf("cache %s on %s, want %s on %s", got.KVType, got.KVPlacement, tc.kv, tc.at)
+			}
+			if got.ContextSize < fallback.ContextSize || strategySlots(fallback) != slots {
+				t.Errorf("without the minimum %d tokens on %d slots, with it %d on %d", fallback.ContextSize, strategySlots(fallback), got.ContextSize, slots)
+			}
+		})
+	}
+}
+
+// The minimum itself can be chosen, smaller and larger.
+func TestChosenMinimum(t *testing.T) {
+	model := func() *ModelProfile { return minimumTestMoE(40, 400) }
+	for _, tc := range []struct {
+		native, want, minimum int
+	}{
+		{262144, 0, AgentContextMinimum},
+		{262144, -1, AgentContextMinimum},
+		{0, 0, AgentContextMinimum},
+		{131072, 0, 131072},
+		{100000, 0, 99328},
+		{262144, 100000, 100352},
+		{262144, 1, 1024},
+		{262144, 300000, 262144},
+	} {
+		if got := MinimumContext(&ModelProfile{CTXTrain: tc.native}, tc.want); got != tc.minimum {
+			t.Errorf("model limit %d, chosen %d: minimum %d, want %d", tc.native, tc.want, got, tc.minimum)
+		}
+	}
+	caps, opts := minimumTestCaps(60000, 12000), minimumTestOptions(t)
+	plan, before := planAndFallback(t, caps, model, opts)
+	if before.ContextSize >= AgentContextMinimum || plan.ContextSize != AgentContextMinimum {
+		t.Fatalf("the case needs a plan that is raised to the minimum: %d tokens, %d without it", plan.ContextSize, before.ContextSize)
+	}
+	for _, chosen := range []int{before.ContextSize, 230000, 262144} {
+		opts.ContextMinimum = chosen
+		got, _ := planAndFallback(t, caps, model, opts)
+		if minimum := MinimumContext(model(), chosen); got.ContextMinimum != minimum || got.ContextSize != minimum {
+			t.Errorf("chosen %d: %d tokens and minimum %d, want %d", chosen, got.ContextSize, got.ContextMinimum, minimum)
+		}
+		if chosen == before.ContextSize && got.Fallback != nil {
+			t.Errorf("a plan that has the chosen minimum changed: %+v", got)
+		}
 	}
 }
 
@@ -270,7 +350,7 @@ func TestMinimumPerAgentNeverCostsAPlan(t *testing.T) {
 					if err != nil || beforeErr != nil {
 						continue
 					}
-					minimum := MinimumContext(model())
+					minimum := MinimumContext(model(), 0)
 					switch {
 					case got.Fallback == nil:
 						if !samePlan(got, before) {

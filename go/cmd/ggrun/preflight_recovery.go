@@ -1362,10 +1362,15 @@ func recomputeAutomaticContextRecovery(req *launchRequest, cfg *config.Config, m
 			return nil, nil, nil
 		}
 	}
+	slots := maxPreflightInt(current.Parallel, 1)
+	if automaticSlots(req) {
+		slots = slotsWithMinimum(slots, target, placement.MinimumContext(model, current.ContextMinimum))
+		target = min(target, placement.ContextLimit(model, slots))
+	}
 	opts := placementOptionsFromRequest(req, model, be, cfg.CacheDir)
 	opts.ContextSize = target
 	opts.AutoContextMax = 0
-	opts.Parallel = maxPreflightInt(current.Parallel, 1)
+	opts.Parallel = slots
 	opts.AutoParallel = false
 	opts = holdRaisedCache(opts, current)
 	opts.BatchSize = current.BatchSize

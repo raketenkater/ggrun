@@ -540,9 +540,8 @@ func TestClaudeCodeParallelIsFeaturePolicyForDeepseek4(t *testing.T) {
 		t.Fatalf("claude-code fit should remain unresolved under a 1M cap, got ctx=%d cap=%d",
 			opts.ContextSize, opts.AutoContextMax)
 	}
-	if !opts.AutoParallel || opts.ParallelSlotTarget != claudeSlotTarget {
-		t.Fatalf("automatic Claude slots were not delegated to fit: auto=%t target=%d",
-			opts.AutoParallel, opts.ParallelSlotTarget)
+	if !opts.AutoParallel {
+		t.Fatal("automatic Claude slots were not delegated to fit")
 	}
 	explicit := &launchRequest{ClaudeCode: true, CtxFlag: "262144"}
 	if got := placementOptionsFromRequest(explicit, model, be, t.TempDir()).ContextSize; got != 262144 {
@@ -560,6 +559,39 @@ func TestClaudeCodeParallelIsFeaturePolicyForDeepseek4(t *testing.T) {
 	if opts.ContextSize != 0 || opts.AutoContextMax != placement.AgentContextMinimum {
 		t.Fatalf("unknown model fit should remain unresolved under the portable %d cap, got ctx=%d cap=%d",
 			placement.AgentContextMinimum, opts.ContextSize, opts.AutoContextMax)
+	}
+}
+
+// An automatic number of slots shares a context only as far as every slot keeps
+// the minimum per agent. A typed number is kept, and the workload ceiling leaves
+// each of them the minimum.
+func TestSlotsKeepTheMinimumPerAgent(t *testing.T) {
+	for _, tc := range []struct {
+		args            string
+		native, minimum int // the model's limit and the chosen minimum
+		slots, ceiling  int
+	}{
+		{"--claude-code", 262144, 0, 4, 1048576},
+		{"--claude-code", 4194304, 2000000, 4, 2000896},
+		{"--claude-code --ctx-size 262144", 1048576, 0, 1, 0},
+		{"--claude-code --ctx-size 500000", 1048576, 0, 2, 0},
+		{"--claude-code --ctx-size 1000000", 1048576, 0, 4, 0},
+		{"--claude-code --ctx-size 1000000", 1048576, 400000, 2, 0},
+		{"--claude-code --ctx-size 60000", 1048576, 1000, 2, 0}, // Claude Code itself needs claudeSlotMin
+		{"--claude-code --ctx-size 262144 --parallel 3", 1048576, 0, 3, 0},
+		{"--claude-code --parallel 8", 262144, 0, 8, 8 * placement.AgentContextMinimum},
+		{"--claude-code --parallel 2", 262144, 0, 2, 1048576},
+		{"--parallel 3", 262144, 0, 3, 0},
+	} {
+		req, err := parseLaunchArgs(append([]string{"model.gguf"}, strings.Fields(tc.args)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.contextMinimum = tc.minimum
+		opts := placementOptionsFromRequest(req, &placement.ModelProfile{CTXTrain: tc.native}, &backendInfo{Tag: "llama"}, t.TempDir())
+		if opts.Parallel != tc.slots || opts.AutoContextMax != tc.ceiling {
+			t.Errorf("%s, minimum %d: %d slots under %d tokens, want %d under %d", tc.args, tc.minimum, opts.Parallel, opts.AutoContextMax, tc.slots, tc.ceiling)
+		}
 	}
 }
 
@@ -3266,9 +3298,10 @@ func TestClaudeCodeSlotAdjust(t *testing.T) {
 		explicit     bool
 		wantParallel int
 	}{
-		{"large_ctx_keeps_4", 262144, 4, true, false, 4},
+		{"four_minimums_keep_4", 819200, 4, true, false, 4},
 		{"fit_32k_drops_to_1", 32768, 4, true, false, 1}, // the MiniMax-M3 regression: 8k slots
-		{"128k_drops_to_2", 131072, 4, true, false, 2},   // 65k slots
+		{"600k_drops_to_2", 600000, 4, true, false, 2},
+		{"one_minimum_drops_to_1", 262144, 4, true, false, 1},
 		{"tiny_ctx_floors_at_1", 8192, 4, true, false, 1},
 		{"not_claude_mode_untouched", 32768, 4, false, false, 4},
 		{"parallel_1_untouched", 32768, 1, true, false, 1},
