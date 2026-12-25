@@ -7113,6 +7113,15 @@ func cacheCanaryGate(canary *benchmark.CacheCanaryResult, canaryErr error) (cont
 	return controller.StateFunctionalVerified, ""
 }
 
+// keepPlacement saves the plan of an MoE model for the next launches. A plan
+// beside a placement the user typed is not theirs: a retry may have lowered it.
+func keepPlacement(req *launchRequest, strategy *placement.Strategy) error {
+	if strategy.Type != placement.MoEOffload || strategy.PlacementCachePath == "" || userPlacedLayers(req) {
+		return nil
+	}
+	return placement.SavePlacementCache(strategy.PlacementCachePath, placement.StrategyToCacheEntry(strategy))
+}
+
 // verifyAndActivateLaunch is the promotion boundary between "the HTTP listener
 // came up" and "this profile may be reused automatically". A cache regression
 // leaves the server available in a clearly reported degraded state, but it does
@@ -7129,8 +7138,8 @@ func verifyAndActivateLaunch(req *launchRequest, cfg *config.Config, model *plac
 	scope := launchProfileScope(req, model, be, caps)
 	store := controller.Store{CacheDir: cfg.CacheDir}
 	if store.IsActiveBuild(scope, argsHash, be.Identity) {
-		if !req.CalibrationScreened && !req.CalibrationPending && strategy.Type == placement.MoEOffload && strategy.PlacementCachePath != "" {
-			_ = placement.SavePlacementCache(strategy.PlacementCachePath, placement.StrategyToCacheEntry(strategy))
+		if !req.CalibrationScreened && !req.CalibrationPending {
+			_ = keepPlacement(req, strategy)
 		}
 		// The already-active fast path is a re-validation of the same profile: the
 		// config was already promoted, so refresh the verified config record too.
@@ -7286,8 +7295,8 @@ func verifyAndActivateLaunch(req *launchRequest, cfg *config.Config, model *plac
 		"all required launch checks passed", "profile-controller"); err != nil {
 		return err
 	}
-	if !req.CalibrationScreened && !req.CalibrationPending && strategy.Type == placement.MoEOffload && strategy.PlacementCachePath != "" {
-		if err := placement.SavePlacementCache(strategy.PlacementCachePath, placement.StrategyToCacheEntry(strategy)); err != nil {
+	if !req.CalibrationScreened && !req.CalibrationPending {
+		if err := keepPlacement(req, strategy); err != nil {
 			return fmt.Errorf("persist verified placement: %w", err)
 		}
 	}
@@ -7976,10 +7985,8 @@ func cmdLaunch(args []string) {
 					strategy.PerformanceTuned = performanceEvidence
 					req.CalibrationPending = false
 					saveVerifiedConfigForLaunch(cfg, req, model, be, runtimeCaps, strategy, serverArgs)
-					if strategy.Type == placement.MoEOffload && strategy.PlacementCachePath != "" {
-						if placeErr := placement.SavePlacementCache(strategy.PlacementCachePath, placement.StrategyToCacheEntry(strategy)); placeErr != nil {
-							fmt.Fprintf(os.Stderr, "[optimize] verified placement cache write failed (launch unaffected): %v\n", placeErr)
-						}
+					if placeErr := keepPlacement(req, strategy); placeErr != nil {
+						fmt.Fprintf(os.Stderr, "[optimize] verified placement cache write failed (launch unaffected): %v\n", placeErr)
 					}
 					if performanceEvidence {
 						fmt.Printf("[optimize] workflow winner %s passed clean relaunch, agent, cache, and lifecycle gates; cached at %s\n",
@@ -8905,12 +8912,19 @@ func tuiLaunchArgs(req *tui.LaunchRequest, cfg *config.Config) []string {
 		return nil
 	}
 	args := req.LaunchArgs()
-	// The TUI always fills in the configured port. Passed on as --port it would
-	// count as typed, and a taken port would be refused instead of moved.
-	if cfg != nil && req.Port == cfg.Port {
-		if i := slices.Index(args, "--port"); i >= 0 && i+1 < len(args) {
+	drop := func(flag string) {
+		if i := slices.Index(args, flag); i >= 0 && i+1 < len(args) {
 			args = slices.Delete(args, i, i+2)
 		}
+	}
+	// The TUI always fills in the configured port. Passed on as --port it would
+	// count as typed, and a taken port would be refused instead of moved. A
+	// configured number of requests would win over the Claude profile.
+	if cfg != nil && req.Port == cfg.Port {
+		drop("--port")
+	}
+	if cfg != nil && req.Parallel == cfg.Parallel && cfg.ParallelChosen() {
+		drop("--parallel")
 	}
 	return args
 }

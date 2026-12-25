@@ -14,6 +14,7 @@ import (
 
 	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/placement"
+	"github.com/raketenkater/ggrun/pkg/tui"
 )
 
 // optionConfigFile points the config at a file with these lines.
@@ -517,6 +518,49 @@ func TestSavedServerOptionsFitTheBackend(t *testing.T) {
 		slices.Sort(c.leftOut)
 		if !slices.Equal(leftOut, c.leftOut) {
 			t.Errorf("%s, typed %q: named as left out %v, want %v", c.saved, c.typed, leftOut, c.leftOut)
+		}
+	}
+}
+
+// The page of a launch fills in the saved number of requests. It gives the same
+// launch as the command: a Claude profile for one agent wins over that number.
+func TestPageLeavesSavedRequestsToTheConfig(t *testing.T) {
+	isolateConfig(t)
+	optionConfigFile(t, "PARALLEL=4")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		profile      string
+		onPage, want int
+	}{{"", 4, 4}, {"agent-interactive", 4, 1}, {"agent-interactive", 3, 3}} {
+		req, err := parseLaunchArgs(tuiLaunchArgs(&tui.LaunchRequest{ModelPath: "m.gguf", ClaudeCode: true, ClaudeProfile: c.profile, Parallel: c.onPage, ParallelSet: true}, cfg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := requestWorkloadConcurrency(req); got != c.want {
+			t.Errorf("profile %q, %d on the page: %d at once, want %d", c.profile, c.onPage, got, c.want)
+		}
+	}
+}
+
+// A launch that ran out of memory lowers its plan. Beside a typed placement that
+// plan stays out of the store the next launches start from.
+func TestPlanBesideATypedPlacementIsNotKept(t *testing.T) {
+	isolateConfig(t)
+	for _, typed := range []string{"", "--cache-reuse 64", "--tensor-split 3,1", "-ot exps=CPU", "--n-cpu-moe 4", "-ngl 20"} {
+		req, err := parseLaunchArgs(append([]string{"m.gguf"}, strings.Fields(typed)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "m.place")
+		if err := keepPlacement(req, &placement.Strategy{Type: placement.MoEOffload, ContextSize: 4096, PlacementCachePath: path}); err != nil {
+			t.Fatal(err)
+		}
+		_, err = os.Stat(path)
+		if kept := err == nil; kept != !userPlacedLayers(req) || kept != (typed == "" || typed == "--cache-reuse 64") {
+			t.Errorf("%q: kept %v", typed, kept)
 		}
 	}
 }

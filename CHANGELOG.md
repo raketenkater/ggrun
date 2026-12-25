@@ -81,6 +81,7 @@
 - After an engine update the first-start check runs again, also when the server command is unchanged.
 - A flag with a value in front of the model, such as `ggrun --calibrate off model.gguf`, no longer fails as an unknown command.
 - `--flag=value` works for the `llama-server` flags ggrun knows, such as `--flash-attn=off`; the server refuses that form.
+- A launch with a typed placement, such as `--tensor-split`, no longer saves its lowered plan for launches without it.
 - Saving the approval of a live memory probe no longer writes environment overrides into the config file.
 - Backends loaded through the library hub find the rocBLAS and hipBLASLt kernel folders that lie beside their libraries.
 - An out-of-memory failure of a ROCm (HIP) backend at the start, during warm-up or while serving is recognized like a CUDA one and starts the same recovery.
