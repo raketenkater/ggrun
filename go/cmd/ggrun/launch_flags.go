@@ -130,7 +130,7 @@ func withUserFlags(own, user []string) []string {
 			} else {
 				out = append(out, "-ot", rules)
 			}
-		case g[0] == "--cpu-range-batch" && len(last["cpu-range"]) == 2:
+		case g[0] == "--cpu-range-batch" && set == nil && len(last["cpu-range"]) == 2:
 			g = []string{g[0], last["cpu-range"][1]}
 		case set != nil && !experts && name != "--override-kv": // that one adds up
 			g, done[name] = inPlaceOf(g, set), true
@@ -205,6 +205,10 @@ func savedWords(o config.Option, set []string, model *placement.ModelProfile, be
 	case "verbosity":
 		if be.IsIK {
 			return nil, "at a log level ik_llama writes every request into its log"
+		}
+	case "mlock":
+		if backendParsesLoadMode(be.Help) { // the start turns it into --load-mode
+			return set, ""
 		}
 	}
 	if strings.TrimSpace(be.Help) == "" { // unknown, not unsupported

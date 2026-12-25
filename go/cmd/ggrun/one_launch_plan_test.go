@@ -87,7 +87,6 @@ exit 0
 const oneLaunchMoreHelp = `
 --version                               print the version
 -tb,   --threads-batch N                number of threads to use during batch and prompt processing (default: same as --threads)
---mlock                                 DEPRECATED in favor of --load-mode: force system to keep model in RAM
 --spec-draft-n-max N                    number of tokens to draft for speculative decoding (default: 3)
 --spec-draft-ngl, -ngld, --gpu-layers-draft, --n-gpu-layers-draft N  max. number of draft model layers to store in VRAM
 `

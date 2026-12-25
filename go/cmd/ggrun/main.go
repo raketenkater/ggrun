@@ -3866,7 +3866,8 @@ func backendArgumentDiagnostic(output string) string {
 			strings.Contains(lower, "unrecognized argument") ||
 			strings.Contains(lower, "invalid argument") ||
 			strings.Contains(lower, "unrecognized option") ||
-			strings.Contains(lower, "invalid option") {
+			strings.Contains(lower, "invalid option") ||
+			strings.Contains(lower, "while handling argument") {
 			return trimmed
 		}
 	}

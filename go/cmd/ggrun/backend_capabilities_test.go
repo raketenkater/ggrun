@@ -131,7 +131,7 @@ func TestRefusedSavedOptionIsLeftOut(t *testing.T) {
 	cfg := req.config
 	cfg.CacheDir = t.TempDir()
 	model := &placement.ModelProfile{Path: "m.gguf", Basename: "m", NumLayers: 2, ModelArch: "test"}
-	be := &backendInfo{Path: bin, Help: goldenPlanMainlineHelp, Identity: "test-build", Tag: "llama"}
+	be := &backendInfo{Path: bin, Help: goldenPlanMainlineHelp + "\n--version\n", Identity: "test-build", Tag: "llama"}
 	strategy := &placement.Strategy{Type: placement.CPUOnly, ContextSize: 4096, BatchSize: 128, UBatchSize: 64, Parallel: 1, KVType: "f16"}
 	_, args, err := validateAndRepairBackendArgs(req, cfg, model, be, nil, strategy, buildLaunchServerArgs(req, cfg, be, nil, model, strategy))
 	if err != nil {
@@ -142,6 +142,16 @@ func TestRefusedSavedOptionIsLeftOut(t *testing.T) {
 	}
 	if _, err := os.Stat(backendCapabilityPath(cfg.CacheDir, model, be)); err == nil {
 		t.Error("a wrong setting was saved as a finding about the backend")
+	}
+
+	// The same value from the command line is refused.
+	optionConfigFile(t)
+	if req, err = parseLaunchArgs([]string{"m.gguf", "--cpu-range", "99-98"}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = validateAndRepairBackendArgs(req, cfg, model, be, nil, strategy, buildLaunchServerArgs(req, cfg, be, nil, model, strategy))
+	if err == nil || !strings.Contains(err.Error(), "--cpu-range") {
+		t.Errorf("a typed value the server cannot read: %v", err)
 	}
 }
 

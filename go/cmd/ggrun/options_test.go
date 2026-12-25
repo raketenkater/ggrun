@@ -416,6 +416,7 @@ func TestUserFlagsReplaceOwn(t *testing.T) {
 		{"--flash-attn off -fa auto", "--flash-attn on", "--flash-attn auto"},
 		{"-tb 4", "--threads-batch 8", "--threads-batch 4"},
 		{"-Cr 0-3", "--cpu-range 0-7 --cpu-range-batch 0-7", "--cpu-range 0-3 --cpu-range-batch 0-3"},
+		{"--cpu-range 0-3 --cpu-range-batch 4-7", "--cpu-range 0-7 --cpu-range-batch 0-7", "--cpu-range 0-3 --cpu-range-batch 4-7"},
 		{"-kvo", "", ""},
 		{"-nkvo", "--kv-offload", "--no-kv-offload"},
 		{"-mg -1", "-mg 0", "-mg -1"},
@@ -482,26 +483,36 @@ func TestSavedServerOptionsFitTheBackend(t *testing.T) {
 		{mainline, table, "LAZY_MODE=off", "", "", "off", nil},
 		{mainline, table, "LAZY_MODE=off", "--lazy-mode on", "", "on", nil},
 		{mainline, nil, "LAZY_MODE=on", "", "", "on", nil},
+		{mainline, nil, "MLOCK=on", "", "--mlock", "", nil}, // it has only --load-mode; the start translates
+		{ik, nil, "MLOCK=on", "", "--mlock", "", nil},
+		{mainline, nil, "VERBOSITY=5", "--claude-code --headless", "", "", []string{"VERBOSITY"}},
+		{mainline, nil, "VERBOSITY=4", "--claude-code --headless", "--verbosity 4", "", nil},
 	} {
 		optionConfigFile(t, strings.Fields(c.saved)...)
-		configNotes.Clear()
+		// named are the keys left out since the last call.
+		named := func() (keys []string) {
+			configNotes.Range(func(note, _ any) bool {
+				key, _, _ := strings.Cut(note.(string), " is left out: ")
+				keys = append(keys, key)
+				return true
+			})
+			configNotes.Clear()
+			return keys
+		}
+		named()
 		req, err := parseLaunchArgs(append([]string{"m.gguf"}, strings.Fields(c.typed)...))
 		if err != nil {
 			t.Fatal(err)
 		}
+		leftOut := named()
 		fitSavedFlags(req, nil, ik) // a launch can change its backend
 		fitSavedFlags(req, nil, mainline)
-		configNotes.Clear()
+		named()
 		fitSavedFlags(req, c.model, c.be)
 		if got := strings.Join(req.ExtraArgs, " "); got != c.want || req.SparseLookupLazy != c.lazy {
 			t.Errorf("%s, typed %q: the server gets %q, lookup table %q; want %q, %q", c.saved, c.typed, got, req.SparseLookupLazy, c.want, c.lazy)
 		}
-		var leftOut []string
-		configNotes.Range(func(note, _ any) bool {
-			key, _, _ := strings.Cut(note.(string), " is left out: ")
-			leftOut = append(leftOut, key)
-			return true
-		})
+		leftOut = append(leftOut, named()...)
 		slices.Sort(leftOut)
 		slices.Sort(c.leftOut)
 		if !slices.Equal(leftOut, c.leftOut) {

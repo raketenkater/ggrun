@@ -126,6 +126,9 @@ func validateRemoteClaude(req *launchRequest) error {
 			return fmt.Errorf("headless mode keeps the backend private; set --gateway-host instead of a backend --host passthrough")
 		}
 	}
+	if level, _ := strconv.Atoi(userValue(req.savedFlags, "verbosity")); level > headlessMaxLogVerbosity {
+		dropSavedFlag(req, "--verbosity", fmt.Sprintf("--headless keeps requests out of the log, with level %d or lower", headlessMaxLogVerbosity))
+	}
 	if err := validateHeadlessLogVerbosity(req.ExtraArgs); err != nil {
 		return err
 	}

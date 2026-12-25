@@ -89,6 +89,23 @@ func serverSwitch(t *testing.T, argv []string, o config.Option) string {
 	return strings.Join(found, " ")
 }
 
+// withoutRecurrentState is a model that can drop a part of its context.
+func withoutRecurrentState() *placement.ModelProfile {
+	m := amdPlanDense27B()
+	m.HasSSM, m.RecurrentState = 0, 0
+	return m
+}
+
+// smallLookupTable is a model whose table also fits in RAM.
+func smallLookupTable() *placement.ModelProfile {
+	const table = 1 << 30
+	m := amdPlanMoELookup()
+	m.SizeBytes -= m.SparseLookupBytes - table
+	m.TotalSizeMB = int(m.SizeBytes >> 20)
+	m.SparseLookupBytes, m.SparseLookupRanges[0].Bytes = table, table
+	return m
+}
+
 // serverOptions are the options that reach the server's command as a flag of
 // their own.
 var serverOptions = []struct {
@@ -102,12 +119,12 @@ var serverOptions = []struct {
 	{"flash-attn", "off", "auto", "auto", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"op-offload", "off", "on", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"cpu-range", "0-1", "0-3", "", oneLaunchNVIDIA24, amdPlanDense27B},
-	{"context-shift", "on", "off", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"context-shift", "on", "off", "", oneLaunchNVIDIA24, withoutRecurrentState},
 	{"threads-batch", "3", "5", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"spec-draft-n-max", "5", "7", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"spec-draft-ngl", "5", "7", "auto", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"mlock", "on", "off", "", oneLaunchNVIDIA24, amdPlanDense27B},
-	{"lazy-mode", "off", "on", "", oneLaunchNVIDIA3, amdPlanMoELookup},
+	{"lazy-mode", "off", "on", "", oneLaunchNVIDIA3, smallLookupTable},
 	{"checkpoint-min-step", "300", "700", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"cache-reuse", "64", "128", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"verbosity", "3", "2", "", oneLaunchNVIDIA24, amdPlanDense27B},
