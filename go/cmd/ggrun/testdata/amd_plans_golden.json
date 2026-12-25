@@ -4381,12 +4381,12 @@
         "--split-mode",
         "layer",
         "--n-cpu-moe",
-        "6",
+        "7",
         "--no-mmap",
         "--lazy-mode",
         "on",
         "-cram",
-        "20992",
+        "20480",
         "--ctx-checkpoints",
         "16",
         "--checkpoint-min-step",
@@ -4406,11 +4406,11 @@
             "gpu": 0,
             "role": "main/layers",
             "free_mb": 32752,
-            "model_mb": 27240,
+            "model_mb": 26077,
             "context_mb": 1488,
             "graph_mb": 1024,
-            "required_mb": 29752,
-            "slack_mb": 3000,
+            "required_mb": 28589,
+            "slack_mb": 4163,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 7880
@@ -4431,10 +4431,10 @@
         ],
         "host": {
           "free_mb": 235520,
-          "runtime_mb": 13080,
-          "required_mb": 13080,
-          "slack_mb": 222440,
-          "reclaimable_mb": 7450,
+          "runtime_mb": 14243,
+          "required_mb": 14243,
+          "slack_mb": 221277,
+          "reclaimable_mb": 8613,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
@@ -4460,10 +4460,10 @@
           "moe_offload:gpu-0-1"
         ],
         "device_slack_mb": {
-          "0": 3000,
+          "0": 4163,
           "1": 3819
         },
-        "host_slack_mb": 222440,
+        "host_slack_mb": 221277,
         "evidence": "incomplete-compute-evidence"
       }
     },
@@ -4472,7 +4472,7 @@
       "HIP_VISIBLE_DEVICES",
       "GPU_DEVICE_ORDINAL"
     ],
-    "layout": "layout: layer split on 2 of 2 cards (ROCm0, ROCm1), 204800 tokens, ubatch 512; by estimate the cards do not hold every expert with this context, so those of the first 6 of 48 layers (7 GiB) stay in RAM"
+    "layout": "layout: layer split on 2 of 2 cards (ROCm0, ROCm1), 204800 tokens, ubatch 512; by estimate the cards do not hold every expert with this context, so those of the first 7 of 48 layers (8 GiB) stay in RAM"
   },
   {
     "case": "subset/amd2/moe-ngram/ctx-204800",
@@ -4534,12 +4534,12 @@
         "--split-mode",
         "layer",
         "--n-cpu-moe",
-        "6",
+        "7",
         "--no-mmap",
         "--lazy-mode",
         "on",
         "-cram",
-        "20992",
+        "20480",
         "--ctx-checkpoints",
         "16",
         "--checkpoint-min-step",
@@ -4559,11 +4559,11 @@
             "gpu": 0,
             "role": "main/layers",
             "free_mb": 32752,
-            "model_mb": 27240,
+            "model_mb": 26077,
             "context_mb": 1488,
             "graph_mb": 1024,
-            "required_mb": 29752,
-            "slack_mb": 3000,
+            "required_mb": 28589,
+            "slack_mb": 4163,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 7880
@@ -4584,10 +4584,10 @@
         ],
         "host": {
           "free_mb": 235520,
-          "runtime_mb": 13080,
-          "required_mb": 13080,
-          "slack_mb": 222440,
-          "reclaimable_mb": 7450,
+          "runtime_mb": 14243,
+          "required_mb": 14243,
+          "slack_mb": 221277,
+          "reclaimable_mb": 8613,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
@@ -4613,10 +4613,10 @@
           "moe_offload:gpu-0-1"
         ],
         "device_slack_mb": {
-          "0": 3000,
+          "0": 4163,
           "1": 3819
         },
-        "host_slack_mb": 222440,
+        "host_slack_mb": 221277,
         "evidence": "incomplete-compute-evidence"
       }
     },
@@ -4625,7 +4625,7 @@
       "HIP_VISIBLE_DEVICES",
       "GPU_DEVICE_ORDINAL"
     ],
-    "layout": "layout: layer split on 2 of 2 cards (ROCm0, ROCm1), 204800 tokens, ubatch 512; by estimate the cards do not hold every expert with this context, so those of the first 6 of 48 layers (7 GiB) stay in RAM"
+    "layout": "layout: layer split on 2 of 2 cards (ROCm0, ROCm1), 204800 tokens, ubatch 512; by estimate the cards do not hold every expert with this context, so those of the first 7 of 48 layers (8 GiB) stay in RAM"
   },
   {
     "case": "subset/amd6/moe-ngram/other-links",
@@ -6593,7 +6593,7 @@
         "--split-mode",
         "layer",
         "--n-cpu-moe",
-        "5",
+        "6",
         "--no-mmap",
         "-cram",
         "21504",
@@ -6610,11 +6610,11 @@
             "gpu": 0,
             "role": "main/layers",
             "free_mb": 32752,
-            "model_mb": 16240,
+            "model_mb": 15910,
             "context_mb": 13056,
             "graph_mb": 1024,
-            "required_mb": 30320,
-            "slack_mb": 2432,
+            "required_mb": 29990,
+            "slack_mb": 2762,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 7880
@@ -6622,10 +6622,10 @@
         ],
         "host": {
           "free_mb": 235520,
-          "runtime_mb": 5433,
-          "required_mb": 5433,
-          "slack_mb": 230087,
-          "reclaimable_mb": 1650,
+          "runtime_mb": 5763,
+          "required_mb": 5763,
+          "slack_mb": 229757,
+          "reclaimable_mb": 1980,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
@@ -6650,9 +6650,9 @@
           "moe_offload:gpu-0"
         ],
         "device_slack_mb": {
-          "0": 2432
+          "0": 2762
         },
-        "host_slack_mb": 230087,
+        "host_slack_mb": 229757,
         "evidence": "incomplete-compute-evidence"
       }
     },
@@ -6661,7 +6661,7 @@
       "HIP_VISIBLE_DEVICES",
       "GPU_DEVICE_ORDINAL"
     ],
-    "layout": "layout: layer split on 1 of 1 cards (ROCm0), 262144 tokens, ubatch 512; by estimate the cards do not hold every expert with this context, so those of the first 5 of 48 layers (2 GiB) stay in RAM; 234496 tokens is the largest context that stays fully in card memory"
+    "layout": "layout: layer split on 1 of 1 cards (ROCm0), 262144 tokens, ubatch 512; by estimate the cards do not hold every expert with this context, so those of the first 6 of 48 layers (2 GiB) stay in RAM; 234496 tokens is the largest context that stays fully in card memory"
   },
   {
     "case": "subset/amd6/moe-small/auto",

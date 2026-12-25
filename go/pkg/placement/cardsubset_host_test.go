@@ -18,7 +18,7 @@ func hostSubsetTest(t *testing.T, widths ...int) (*detect.Capabilities, *ModelPr
 }
 
 // recordHostSteps stores buffers measured under plans with experts in RAM, by
-// ubatch. The first card's is larger: it copies the experts in.
+// ubatch. The first card's also holds the experts of a layer, which it copies in.
 func recordHostSteps(t *testing.T, caps *detect.Capabilities, model *ModelProfile, opts Options, s *Strategy, ownerMB map[int]int) {
 	t.Helper()
 	for step, mb := range ownerMB {
@@ -26,7 +26,7 @@ func recordHostSteps(t *testing.T, caps *detect.Capabilities, model *ModelProfil
 		for _, dev := range s.Devices {
 			buffers[dev] = mb
 		}
-		buffers[s.Devices[0]] += 3500
+		buffers[s.Devices[0]] += bytesToMiBCeil(routedLayerBytes(model, 0))
 		if err := RecordMeasuredComputeBuffers(opts.CacheDir, model, s.ContextSize, step, s.KVQuality, s.KVPlacement,
 			cardLayoutScopedTag(ScopedBackendCacheTag("rocm", ""), s.NCPUMoE), caps.GPUs, s.Parallel, buffers); err != nil {
 			t.Fatal(err)
@@ -100,6 +100,19 @@ func TestHostExpertsWeighTheSteps(t *testing.T) {
 				t.Fatalf("steps %v count as unmeasured", left)
 			}
 		})
+	}
+}
+
+// An estimated buffer does not know the layer of experts that the first card
+// copies in: it is added to that card's price, once, and not to a measured one.
+func TestHostExpertsLeaveRoomForTheCopy(t *testing.T) {
+	caps, model, opts := hostSubsetTest(t, 8, 8, 4, 4, 16, 8)
+	opts.UBatchSize, opts.UBatchSizeExplicit = 128, true
+	cold := mustCompute(t, caps, model, opts)
+	recordHostSteps(t, caps, model, opts, cold, map[int]int{128: firstLaunchComputeBufMB(model, 128)})
+	measured := mustCompute(t, caps, model, opts)
+	if cold.NCPUMoE == 0 || !slices.Equal(cold.Args("m.gguf", 8081), measured.Args("m.gguf", 8081)) {
+		t.Fatalf("estimated\n%v\nmeasured\n%v", cold.Args("m.gguf", 8081), measured.Args("m.gguf", 8081))
 	}
 }
 

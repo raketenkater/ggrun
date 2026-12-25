@@ -605,7 +605,7 @@ func planCardSubsetLayout(s *Strategy, caps *detect.Capabilities, model *ModelPr
 		slotMB[i] += float64(b) / 1048576
 		totalMB += slotMB[i]
 	}
-	cards := cardSubsetBudgets(s, caps, model, opts)
+	cards, measured := cardSubsetBudgets(s, caps, model, opts)
 
 	var devices, bounds []int
 	take := func(set []int) bool {
@@ -631,7 +631,7 @@ func planCardSubsetLayout(s *Strategy, caps *detect.Capabilities, model *ModelPr
 	}
 	hostLayers := 0
 	if req.hostLayers > 0 {
-		devices, bounds, hostLayers = hostExpertCut(req, model, caps.GPUs, slotMB, cards)
+		devices, bounds, hostLayers = hostExpertCut(req, model, caps.GPUs, slotMB, cards, measured)
 	} else if req.devices != nil {
 		take(req.devices)
 	} else {
@@ -686,7 +686,8 @@ func planCardSubsetLayout(s *Strategy, caps *detect.Capabilities, model *ModelPr
 // larger measured peer; never less than the cold price plus a refused plan's
 // shortage. With experts in RAM the shortage is learnt against, and added to,
 // the measured price: at those batch sizes the cold one is several times as high.
-func cardSubsetBudgets(s *Strategy, caps *detect.Capabilities, model *ModelProfile, opts Options) []residentCard {
+// measured is false when every buffer is an estimate.
+func cardSubsetBudgets(s *Strategy, caps *detect.Capabilities, model *ModelProfile, opts Options) (cards []residentCard, measured bool) {
 	overhead := PlanningCUDAOverheadByGPU(opts.CacheDir, caps.GPUs)
 	pc := opts.loadProbeCacheForStrategy(model, s, caps.GPUs)
 	var related, newer map[int]int
@@ -698,7 +699,7 @@ func cardSubsetBudgets(s *Strategy, caps *detect.Capabilities, model *ModelProfi
 		}
 	}
 	order := orderGPUsByBandwidth(caps.GPUs)
-	cards := make([]residentCard, len(caps.GPUs))
+	cards = make([]residentCard, len(caps.GPUs))
 	for i, g := range caps.GPUs {
 		compute := firstLaunchComputeBufMBForGPUParallelAtContext(model, s.UBatchSize, max(1, s.Parallel), s.ContextSize, i, order)
 		growth := related[g.Index]
@@ -721,7 +722,7 @@ func cardSubsetBudgets(s *Strategy, caps *detect.Capabilities, model *ModelProfi
 		}
 		cards[i] = residentCard{FreeMB: g.VRAMFreeMB(), FixedMB: overhead[g.Index] + need + 1} // 1: weights and KV round up
 	}
-	return cards
+	return cards, pc != nil && pc.ComputeBufMB > 0
 }
 
 // cardLink is the narrowest link between a card and the root complex, or the

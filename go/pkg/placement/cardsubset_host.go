@@ -2,6 +2,7 @@ package placement
 
 import (
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/raketenkater/ggrun/pkg/detect"
@@ -126,13 +127,20 @@ func (p *subsetPlanner) hostExpertsNote(s *Strategy, largest int) string {
 
 // hostExpertCut leaves the experts of the first layers in RAM, of as few layers
 // as the cards need but at least req.hostLayers, and takes them out of slotMB.
-// The first of the returned devices owns all of these layers.
-func hostExpertCut(req *subsetRequest, model *ModelProfile, gpus []detect.GPU, slotMB []float64, cards []residentCard) (devices, bounds []int, layers int) {
+// The first of the returned devices owns all of these layers. measured is false
+// when the cards' buffers are estimates: those do not know the experts it copies
+// in, one layer at a time, so they are added to its price.
+func hostExpertCut(req *subsetRequest, model *ModelProfile, gpus []detect.GPU, slotMB []float64, cards []residentCard, measured bool) (devices, bounds []int, layers int) {
 	routedMB := func(il int) float64 {
 		// A block the backend does not load has no size.
 		return min(slotMB[il], float64(routedLayerBytes(model, il))/1048576)
 	}
+	copyMB := 0
+	for il := 0; il < model.NumLayers && !measured; il++ {
+		copyMB = max(copyMB, int(math.Ceil(routedMB(il))))
+	}
 	if req.priceOnly {
+		cards[req.devices[0]].FixedMB += copyMB
 		for il := range req.hostLayers {
 			slotMB[il] -= routedMB(il)
 		}
@@ -142,7 +150,11 @@ func hostExpertCut(req *subsetRequest, model *ModelProfile, gpus []detect.GPU, s
 	// whole layer stays free.
 	layer := slices.Max(slotMB)
 	for _, dev := range rankCards(gpus) {
-		if len(devices) < req.maxCards && float64(cards[dev].FreeMB-cards[dev].FixedMB) >= layer {
+		room := cards[dev].FreeMB - cards[dev].FixedMB
+		if len(devices) == 0 {
+			room -= copyMB
+		}
+		if len(devices) < req.maxCards && float64(room) >= layer {
 			devices = append(devices, dev)
 		}
 	}
@@ -150,6 +162,7 @@ func hostExpertCut(req *subsetRequest, model *ModelProfile, gpus []detect.GPU, s
 		return nil, nil, 0
 	}
 	slices.Sort(devices[1:])
+	cards[devices[0]].FixedMB += copyMB
 	budgets := make([]residentCard, len(devices))
 	for i, dev := range devices {
 		budgets[i] = cards[dev]

@@ -45,8 +45,9 @@ func amdPlanMoELarge() *placement.ModelProfile {
 // moeLargeOracle prices an argv of that model as a memory tool would: whole
 // layers by the split, the experts of the first --n-cpu-moe layers on the host,
 // KV and work memory by context and ubatch. The first card's work memory also
-// holds the experts it copies in. EXTRA is Python over i, the card's place in
-// the split: MiB of weights the plan does not know of.
+// holds the experts of one layer, which it copies in; the last card's is never
+// below the output of a whole batch. EXTRA is Python over i, the card's place
+// in the split: MiB of weights the plan does not know of.
 const moeLargeOracle = `
 import sys
 a = sys.argv[1:]
@@ -61,11 +62,13 @@ for i, card in enumerate(cards):
     mine = [il for il in range(48) if owner[il] == i]
     model = sum(90 + (0 if il < host else 4160 if il < 40 else 5400) for il in mine) + (730 if owner[48] == i else 0) + (EXTRA)
     kv = sum(2176 * (ctx if il % 6 == 5 else 1024 + ub) for il in mine) >> 20
-    work = 950 * ub // 2048 + 6 * ctx * ub // 2**20
+    work = 6 * ctx * ub // 2**20 + (800 + 40 * i) * ub // 2048
     if i == 0 and host > 0:
-        work += 2000 + 1500 * ub // 2048
+        work += 4160 - 500 * ub // 2048
+    if owner[48] == i:
+        work = max(work, 3200 * ub // 2048)
     print(card, model, kv, work)
-print("Host", 730 + sum(4160 if il < 40 else 5400 for il in range(host)), 0, 300)
+print("Host", 730 + sum(4160 if il < 40 else 5400 for il in range(host)), 0, 6 * ctx * ub // 2**20 + 100 * ub // 2048)
 `
 
 // moeLargeDryRun is a dry run of the large model on the six cards. asked are the
@@ -113,8 +116,10 @@ func TestDryRunKeepsExpertsInRAM(t *testing.T) {
 	}{
 		// The first plan, two other steps, the final plan.
 		{"auto", nil, "0", map[string]string{"--ctx-size": "204800", "-ub": "2048", "--n-cpu-moe": "16"}, 4},
-		{"typed context", []string{"--ctx-size", "65536"}, "0", map[string]string{"--ctx-size": "65536", "-ub": "2048", "--n-cpu-moe": "13"}, 4},
-		{"typed ubatch", []string{"-ub", "512"}, "0", map[string]string{"--ctx-size": "204800", "-ub": "512", "--n-cpu-moe": "10"}, 2},
+		// 11 layers fit by the driver's reading of the free memory, not by the
+		// lower one of the backend's device list: refused once.
+		{"typed context", []string{"--ctx-size", "65536"}, "0", map[string]string{"--ctx-size": "65536", "-ub": "2048", "--n-cpu-moe": "12"}, 5},
+		{"typed ubatch", []string{"-ub", "512"}, "0", map[string]string{"--ctx-size": "204800", "-ub": "512", "--n-cpu-moe": "11"}, 2},
 		// One card needs more than planned: one more layer in RAM, no less context.
 		{"refused", nil, "1000 if i == 0 else 0", map[string]string{"--ctx-size": "204800", "-ub": "2048", "--n-cpu-moe": "17"}, 5},
 	} {
