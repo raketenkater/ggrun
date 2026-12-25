@@ -57,6 +57,9 @@ func TestCacheCanaryPassesAppendBranchAndReplay(t *testing.T) {
 	if !result.Passed || !result.Supported || !result.Functional || !result.Deterministic {
 		t.Fatalf("unexpected result: %+v", result)
 	}
+	if !result.Complete {
+		t.Fatalf("all four requests ran with room to prove reuse: %+v", result)
+	}
 }
 
 func TestCacheCanaryRejectsOneCheckpointBranchMiss(t *testing.T) {
@@ -324,6 +327,9 @@ func TestCacheCanaryReportsUnprovableReuseInsteadOfFailing(t *testing.T) {
 	if result.Passed {
 		t.Fatalf("a context too small for two checkpoints cannot claim verified reuse: %+v", result)
 	}
+	if result.Complete {
+		t.Fatalf("an endpoint-only test is not a complete one: %+v", result)
+	}
 	if !strings.Contains(result.Reason, "too small to prove prefix reuse") {
 		t.Fatalf("reason must say what was not proven, got %q", result.Reason)
 	}
@@ -347,5 +353,19 @@ func TestCacheCanaryPrefersTheServedContextOverThePlanned(t *testing.T) {
 	}
 	if result.Passed {
 		t.Fatalf("128 tokens cannot hold two checkpoints, so reuse is unprovable: %+v", result)
+	}
+}
+
+// Four requests that run without room to prove reuse are not a complete test.
+func TestCacheCanaryWithoutRoomForProofIsNotComplete(t *testing.T) {
+	server := contextBoundServer(t, 1500, 1)
+	defer server.Close()
+
+	result, err := (&Runner{BaseURL: server.URL, Model: "local", ContextTokens: 1500}).RunCacheCanary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ColdPromptTokens == 0 || result.AppendPromptTPS < 0 || result.Passed || result.Complete {
+		t.Fatalf("want an unproven, incomplete result: %+v", result)
 	}
 }

@@ -102,6 +102,28 @@ func TestFileDigestsAreKeptBetweenStarts(t *testing.T) {
 	sum(true, 1)
 }
 
+// A file written while it was read has no digest worth keeping.
+func TestFileDigestOfAFileChangedWhileReadIsNotKept(t *testing.T) {
+	store, file := t.TempDir(), filepath.Join(t.TempDir(), "lib.so")
+	if err := os.WriteFile(file, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digestProcess(t, store, true)
+	hashFile = func(path string) (string, error) {
+		sum, err := hashFileContent(path)
+		if err == nil {
+			err = os.WriteFile(path, []byte("longer than before"), 0o600)
+		}
+		return sum, err
+	}
+	if _, err := fileSHA256Cached(file); err != nil {
+		t.Fatal(err)
+	}
+	if len(fileDigests) != 0 || len(readFileDigests(store)) != 0 {
+		t.Fatalf("the digest was kept: %v", fileDigests)
+	}
+}
+
 // Planning names the store: a launch writes it, a dry run does not.
 func TestPlanLaunchSetsTheFileDigestStore(t *testing.T) {
 	digestProcess(t, "", false)

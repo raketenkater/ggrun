@@ -199,6 +199,46 @@ func (s Store) IsActiveBuild(scope, argsHash, backendIdentity string) bool {
 	return err == nil && s.IsActive(scope, argsHash) && record.Active.BackendIdentity == backendIdentity
 }
 
+// sameLaunch compares what a test result belongs to.
+func sameLaunch(p *Profile, want Profile) bool {
+	return p != nil && p.ArgsHash == want.ArgsHash && p.BackendIdentity == want.BackendIdentity &&
+		p.ModelIdentity == want.ModelIdentity && p.HardwareIdentity == want.HardwareIdentity
+}
+
+// Latest returns the newest recorded profile with the argv, engine build, model
+// and hardware of want: the candidate, else history.
+func (s Store) Latest(scope string, want Profile) (Profile, bool) {
+	record, err := s.Load(scope)
+	if err != nil {
+		return Profile{}, false
+	}
+	if sameLaunch(record.Candidate, want) {
+		return cloneProfile(*record.Candidate), true
+	}
+	for i := len(record.History) - 1; i >= 0; i-- {
+		if sameLaunch(record.History[i], want) {
+			return cloneProfile(*record.History[i]), true
+		}
+	}
+	return Profile{}, false
+}
+
+// RejectDegradedIfMatch revokes the degraded results of an argv that has since
+// proved unsafe at runtime, so that it is tested again.
+func (s Store) RejectDegradedIfMatch(scope, argsHash, reason, evidence string) error {
+	return s.update(scope, func(record *Record) error {
+		now := s.now()
+		for _, p := range append([]*Profile{record.Candidate}, record.History...) {
+			if p == nil || p.ArgsHash != argsHash || p.State != StateDegraded {
+				continue
+			}
+			p.State, p.UpdatedAt = StateRejected, now
+			p.Events = append(p.Events, Event{State: StateRejected, At: now, Reason: reason, Evidence: evidence})
+		}
+		return nil
+	})
+}
+
 // RejectActiveIfMatch revokes an LKG only when the exact active argv has since
 // proved unsafe at runtime. Ordinary candidate failures must keep the LKG, but
 // a post-health OOM is evidence about the active profile itself.

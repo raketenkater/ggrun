@@ -387,7 +387,8 @@ when it was verified; with less free memory it is tried and admission decides.
 the verified config, the saved calibration winner and this launch's own probe
 records. It still uses the per-GPU overhead and memory-growth figures that
 earlier launches measured, and it still writes its own probe records; it saves
-no verified config. It deletes nothing, so it is not a reset.
+no verified config. It deletes nothing, so it is not a reset. It also repeats a
+launch test that ended degraded, which is otherwise not repeated for the same launch.
 
 ggrun's placement planner computes where a model's weights, experts, KV cache,
 and runtime graph live from the GGUF and measured memory — but more than one

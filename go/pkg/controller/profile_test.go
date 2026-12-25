@@ -145,3 +145,25 @@ func TestUnreadableOrOtherSchemaRecordIsSetAside(t *testing.T) {
 		})
 	}
 }
+
+// A test result belongs to one argv, engine build, model and hardware.
+func TestLatestMatchesAllOfTheLaunch(t *testing.T) {
+	store := Store{CacheDir: t.TempDir()}
+	want := Profile{Scope: "scope", ArgsHash: "args", BackendIdentity: "build", ModelIdentity: "model", HardwareIdentity: "host"}
+	if _, err := store.Begin(want); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := store.Latest("scope", want); !ok {
+		t.Fatal("the launch's own result was not found")
+	}
+	for _, other := range []Profile{
+		{ArgsHash: "x", BackendIdentity: "build", ModelIdentity: "model", HardwareIdentity: "host"},
+		{ArgsHash: "args", BackendIdentity: "x", ModelIdentity: "model", HardwareIdentity: "host"},
+		{ArgsHash: "args", BackendIdentity: "build", ModelIdentity: "x", HardwareIdentity: "host"},
+		{ArgsHash: "args", BackendIdentity: "build", ModelIdentity: "model", HardwareIdentity: "x"},
+	} {
+		if _, ok := store.Latest("scope", other); ok {
+			t.Fatalf("matched %+v", other)
+		}
+	}
+}
