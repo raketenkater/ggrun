@@ -264,13 +264,13 @@ var planOptions = []struct {
 	{"mmproj", "DIR/mmproj.gguf", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"ram-budget", "24G", "--cpu", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"ram-limit-percent", "25", "--cpu", oneLaunchNVIDIA24, amdPlanDense27B},
-	{"ram-headroom", "96G", "--cpu", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"ram-headroom", "86G", "--cpu", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"vram-headroom", "4G", "", oneLaunchNVIDIA24, amdPlanDense27B},
-	{"cgroup-headroom", "80000", "--cpu --no-mmap", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"cgroup-headroom", "92000", "--cpu --no-mmap", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"port", "1234", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"host", "127.0.0.2", "", oneLaunchNVIDIA24, amdPlanDense27B},
 	{"chat-template", "chatml", "", oneLaunchNVIDIA24, amdPlanDense27B},
-	{"claude-profile", claudeProfileInteractive, "--claude-code", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"claude-profile", claudeProfileInteractive, "--claude-code", oneLaunchNVIDIA3, amdPlanMoESmall},
 	{"claude-penalties", "full", "--claude-code", oneLaunchNVIDIA24, amdPlanDense27B},
 }
 
@@ -328,31 +328,36 @@ func TestOneLaunchPlanWithSettings(t *testing.T) {
 			model, port := c.model(), oneLaunchFreePort(t)
 			plain := []string{model.Path, "--port", strconv.Itoa(port)}
 			typed := append(slices.Clone(plain), "--ctx-size", "32768", "--kv-quality", "low", "--parallel", "2", "--ubatch-size", "256", "--threads", "5")
-			optionConfigFile(t)
-			auto, _ := oneLaunchArgv(t, c.host, model, 600, false, plain)
-			want, _ := oneLaunchArgv(t, c.host, model, 600, false, typed)
+			argv := func(launch bool, args []string, settings ...string) []string {
+				t.Helper()
+				optionConfigFile(t, settings...)
+				got, _ := oneLaunchArgv(t, c.host, model, 600, launch, args)
+				return got
+			}
+			auto, want := argv(false, plain), argv(false, typed)
 			if slices.Equal(auto, want) {
 				t.Fatalf("the settings change nothing: %q", want)
 			}
-			check := func(from string, launch bool, args []string) {
+			check := func(from string, launch bool, args []string, settings ...string) {
 				t.Helper()
-				if got, _ := oneLaunchArgv(t, c.host, model, 600, launch, args); !slices.Equal(got, want) {
+				if got := argv(launch, args, settings...); !slices.Equal(got, want) {
 					t.Errorf("%s:\n%q\nwant\n%q", from, got, want)
 				}
 			}
 			check("typed, launch", true, typed)
 
-			optionConfigFile(t, "UBATCH_SIZE=256", "THREADS=5") // the Advanced screen saves them
+			advanced := []string{"UBATCH_SIZE=256", "THREADS=5"} // the Advanced screen saves them
+			optionConfigFile(t, advanced...)
 			cfg, err := config.Load()
 			if err != nil {
 				t.Fatal(err)
 			}
 			check("terminal interface", true, tuiLaunchArgs(&tui.LaunchRequest{ModelPath: model.Path, Port: port, CtxFlag: "32768", KVPlacement: "auto",
-				KVQuality: "low", KVQualitySet: true, Parallel: 2, ParallelSet: true, SupportExpert: "auto"}, cfg))
+				KVQuality: "low", KVQualitySet: true, Parallel: 2, ParallelSet: true, SupportExpert: "auto"}, cfg), advanced...)
 
-			optionConfigFile(t, "CTX_SIZE=32768", "KV_QUALITY=low", "PARALLEL=2", "UBATCH_SIZE=256", "THREADS=5")
-			check("config file", false, plain)
-			check("config file, launch", true, plain)
+			all := append(advanced, "CTX_SIZE=32768", "KV_QUALITY=low", "PARALLEL=2")
+			check("config file", false, plain, all...)
+			check("config file, launch", true, plain, all...)
 		})
 	}
 }

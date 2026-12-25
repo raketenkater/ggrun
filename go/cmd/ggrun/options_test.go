@@ -459,8 +459,9 @@ func TestSavedServerOptionsFitTheBackend(t *testing.T) {
 		// named are the keys left out since the last call.
 		named := func() (keys []string) {
 			configNotes.Range(func(note, _ any) bool {
-				key, _, _ := strings.Cut(note.(string), " is left out: ")
-				keys = append(keys, key)
+				if key, _, leftOut := strings.Cut(note.(string), " is left out: "); leftOut {
+					keys = append(keys, key)
+				}
 				return true
 			})
 			configNotes.Clear()

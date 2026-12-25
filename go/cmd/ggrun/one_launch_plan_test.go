@@ -87,6 +87,7 @@ exit 0
 const oneLaunchMoreHelp = `
 --version                               print the version
 -tb,   --threads-batch N                number of threads to use during batch and prompt processing (default: same as --threads)
+--spec-type none,draft-simple,ngram-simple,ngram-map-k,ngram-mod  comma-separated list of types of speculative decoding to use (default: none)
 --spec-draft-n-max N                    number of tokens to draft for speculative decoding (default: 3)
 --spec-draft-ngl, -ngld, --gpu-layers-draft, --n-gpu-layers-draft N  max. number of draft model layers to store in VRAM
 `
@@ -131,7 +132,11 @@ func oneLaunchInputs(t *testing.T, host oneLaunchHost, model *placement.ModelPro
 	}
 	be, started := oneLaunchBackend(t, model.ModelArch, host.devices, computeMB, hostMB)
 	if host.contract {
-		amdPlanWriteContract(t, filepath.Dir(started))
+		settings, err := os.ReadFile(os.Getenv("LLM_CONFIG"))
+		amdPlanWriteContract(t, filepath.Dir(started)) // beside a config file in this folder
+		if err == nil {
+			amdPlanWrite(t, filepath.Join("config", "config"), string(settings), 0o600)
+		}
 	}
 	if host.cardsOnly {
 		if err := os.WriteFile(filepath.Join(filepath.Dir(started), "cards-only"), nil, 0o600); err != nil {

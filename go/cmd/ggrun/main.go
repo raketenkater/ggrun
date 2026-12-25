@@ -786,7 +786,7 @@ type launchRequest struct {
 	ParallelSet      bool // --parallel given explicitly; claude-code mode must not override it
 	Threads          int  // --threads; 0 keeps the physical-core default
 	CacheRAMMB       int  // --cache-ram
-	CacheRAMSet      bool // unset, the prompt-cache budget is derived; a set 0 means none
+	cacheRAMSet      bool // unset, the prompt-cache budget is derived; a set 0 means none
 	// MaxCheckpoints overrides the derived --ctx-checkpoints cap. -1 (the zero
 	// value of "unset" is 0, so the setter uses a bool) keeps the derived value;
 	// the field exists because leaving the flag unparsed let it fall through to
@@ -1199,7 +1199,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 				if err != nil {
 					return nil, err
 				}
-				req.CacheRAMMB, req.CacheRAMSet = cram, true
+				req.CacheRAMMB, req.cacheRAMSet = cram, true
 				continue
 			case "--ctx-checkpoints", "-ctxcp", "--swa-checkpoints":
 				// Without this case the token falls through to ExtraArgs and the
@@ -1581,7 +1581,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			if err != nil {
 				return nil, err
 			}
-			req.CacheRAMMB, req.CacheRAMSet = cram, true
+			req.CacheRAMMB, req.cacheRAMSet = cram, true
 		case "--ctx-checkpoints", "-ctxcp", "--swa-checkpoints":
 			v, err := next()
 			if err != nil {
@@ -3336,7 +3336,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		ParallelExplicit:        req.parallelChosen(),
 		Threads:                 req.Threads,
 		CacheRAMMB:              req.CacheRAMMB,
-		CacheRAMSet:             req.CacheRAMSet,
+		CacheRAMSet:             req.cacheRAMSet,
 		MaxCheckpoints:          req.MaxCheckpoints,
 		MaxCheckpointsSet:       req.MaxCheckpointsSet,
 		CheckpointReuseRequired: req.SWAFullWithdrawnForCheckpoints,
@@ -7505,7 +7505,7 @@ func requestedLaunchPolicyIdentity(req *launchRequest, model *placement.ModelPro
 	if flashAttentionOff(req) {
 		values = append(values, "flash-attn=off")
 	}
-	if req.CacheRAMSet && req.CacheRAMMB == 0 {
+	if req.cacheRAMSet && req.CacheRAMMB == 0 {
 		values = append(values, "cache-ram=off")
 	}
 	return controller.ScopeKey(values...)
