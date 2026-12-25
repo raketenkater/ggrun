@@ -50,6 +50,7 @@ type Option struct {
 	Group string
 	Label string // in the terminal interface
 	Help  string // one line: what the option does
+	More  string // further lines for the help of the command line
 	// Automatic says in a few words what ggrun does while the option is not set.
 	Automatic string
 
@@ -129,7 +130,7 @@ var Options = []Option{
 	{Name: "swa-full", Group: "Context and cache", Label: "Full SWA cache", Kind: Switch, Automatic: "off",
 		Help: "keep the whole sliding-window cache for more prompt-cache hits", Flags: []string{"--swa-full"}, NoValue: []string{"--no-swa-full"}, Key: "SWA_FULL", Screen: SettingsScreen},
 	{Name: "parallel", Group: "Context and cache", Label: "Parallel", Kind: Number, Min: 1, Automatic: "1, more for Claude Code",
-		Help: "requests served at the same time", Flags: []string{"--parallel"}, Key: "PARALLEL", Screen: SettingsScreen},
+		Help: "requests served at the same time", Flags: []string{"--parallel", "-np"}, Key: "PARALLEL", Screen: SettingsScreen},
 	{Name: "flash-attn", Group: "Context and cache", Label: "Flash attention", Kind: Choice, Values: []string{Auto, "on", "off"}, Automatic: "on, unless the cache is in RAM",
 		Help: "faster attention with less memory; off needs an uncompressed cache", Flags: []string{"--flash-attn", "-fa"}, Key: "FLASH_ATTN", Screen: AdvancedScreen, Route: PassedOn},
 	{Name: "context-shift", Group: "Context and cache", Label: "Context shift", Kind: Switch, Automatic: "off where the backend allows it",
@@ -162,7 +163,7 @@ var Options = []Option{
 	{Name: "vision", Group: "Draft and vision", Label: "Vision", Kind: Switch, Automatic: "off",
 		Help: "load the image projector", Flags: []string{"--vision", "-vision"}, Key: "VISION", Screen: SettingsScreen},
 	{Name: "mmproj", Group: "Draft and vision", Label: "Projector file", Kind: Text, Values: []string{Auto}, Automatic: "found beside the model or downloaded",
-		Help: "GGUF file of the image projector", Flags: []string{"--mmproj"}, NoKey: fitsOneModel, Screen: OneLaunchScreen},
+		Help: "GGUF file of the image projector", Flags: []string{"--mmproj", "-mm"}, NoKey: fitsOneModel, Screen: OneLaunchScreen},
 
 	{Name: "mmap", Group: "Loading", Label: "Map the model from disk", Kind: Switch, Automatic: "off while the RAM part fits",
 		Help: "read weights from disk when they are needed", Flags: []string{"--mmap"}, NoValue: []string{"--no-mmap"}, Key: "MMAP", Screen: AdvancedScreen},
@@ -178,10 +179,10 @@ var Options = []Option{
 	{Name: "ngram-stage-dir", Group: "Loading", Label: "Folder for that copy", Kind: Text, Automatic: "ngram-stage in the cache folder",
 		Help: "folder on the faster disk", Flags: []string{"--ngram-stage-dir"}, Key: "NGRAM_STAGE_DIR", Screen: AdvancedScreen, Route: FromConfig},
 
-	{Name: "cache-ram", Group: "Prompt cache", Label: "Prompt cache in RAM", Kind: Number, Min: 1, Automatic: "by the free RAM",
-		Help: "MiB of RAM for prompts the server has already read", Flags: []string{"--cache-ram", "-cram"}, Key: "CACHE_RAM", Screen: AdvancedScreen},
+	{Name: "cache-ram", Group: "Prompt cache", Label: "Prompt cache in RAM", Kind: Number, Automatic: "by the free RAM",
+		Help: "MiB of RAM for prompts the server has already read, 0 for none; the checkpoints stay as planned", Flags: []string{"--cache-ram", "-cram"}, Key: "CACHE_RAM", Screen: AdvancedScreen},
 	{Name: "ctx-checkpoints", Group: "Prompt cache", Label: "Context checkpoints", Kind: Number, Automatic: "0 to 16, by the free memory",
-		Help: "saved states per slot a later turn can continue from", Flags: []string{"--ctx-checkpoints", "-ctxcp"}, Key: "CTX_CHECKPOINTS", Screen: AdvancedScreen},
+		Help: "saved states per slot a later turn can continue from", Flags: []string{"--ctx-checkpoints", "-ctxcp", "--swa-checkpoints"}, Key: "CTX_CHECKPOINTS", Screen: AdvancedScreen},
 	{Name: "checkpoint-min-step", Group: "Prompt cache", Label: "Checkpoint distance", Kind: Number, Automatic: "by the model's window",
 		Help: "tokens between two checkpoints at least", Flags: []string{"--checkpoint-min-step", "-cms", "--ctx-checkpoints-interval"}, Key: "CHECKPOINT_MIN_STEP", Screen: AdvancedScreen, Route: PassedOn, Unplanned: true},
 	{Name: "cache-reuse", Group: "Prompt cache", Label: "Cache reuse", Kind: Number, Automatic: "off, 256 for Claude Code",
@@ -216,7 +217,8 @@ var Options = []Option{
 		Help: "systemd unit that must run before a launch", Flags: []string{"--amd-fan-service"}, Key: "AMD_FAN_SERVICE", Screen: AdvancedScreen, Route: FromConfig},
 
 	{Name: "assume-yes", Group: "Checks and restarts", Label: "Answer yes to questions", Kind: Switch, Automatic: "ask",
-		Help: "install backends, even from an open pull request, and delete in models rm without asking", Flags: []string{"--yes", "-y"}, Key: "ASSUME_YES", Screen: AdvancedScreen, Route: FromConfig},
+		Help: "install backends, even from an open pull request, and delete in models rm without asking", Flags: []string{"--yes", "-y"}, Key: "ASSUME_YES", Screen: AdvancedScreen, Route: FromConfig,
+		More: "Typed, it answers the questions of this launch only, also whether a dense model may go to system RAM."},
 	{Name: "first-start-test", Group: "Checks and restarts", Label: "Test after the first start", Kind: Switch, Automatic: "once per server command",
 		Help: "send a few test requests before the server counts as checked; after a speed search always", Flags: []string{"--first-start-test"}, NoValue: []string{"--no-first-start-test"}, Key: "FIRST_START_TEST", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "first-start-test-time", Group: "Checks and restarts", Label: "Time for that test", Kind: Number, Min: 1, Automatic: "300",
@@ -224,7 +226,7 @@ var Options = []Option{
 	{Name: "calibrate", Group: "Checks and restarts", Label: "Speed search", Kind: Choice, Values: []string{Auto, "on", "off"}, Automatic: "a short search where it can pay off",
 		Help: "try other batch sizes and layouts after the first start; on searches wider", Flags: []string{"--calibrate"}, Key: "CALIBRATE", Screen: AdvancedScreen},
 	{Name: "calibrate-time", Group: "Checks and restarts", Label: "Time for the speed search", Kind: Number, Min: 1, Automatic: "20, 60 with Speed search on",
-		Help: "minutes the speed search may take", Flags: []string{"--calibrate-time"}, Key: "CALIBRATE_TIME", Screen: AdvancedScreen, Route: FromConfig},
+		Help: "minutes the speed search may take; more than last time repeats one that ran out of time", Flags: []string{"--calibrate-time"}, Key: "CALIBRATE_TIME", Screen: AdvancedScreen, Route: FromConfig},
 	{Name: "calibrate-rule", Group: "Checks and restarts", Label: "Win rule of the speed search",
 		Exception: "saved results were ranked with it; another rule makes them incomparable"},
 	{Name: "no-cached-config", Group: "Checks and restarts", Label: "Launch without cached config", Kind: Switch, Automatic: "off",
@@ -253,16 +255,20 @@ var Options = []Option{
 	{Name: "verbosity", Group: "Server and engine", Label: "Server log level", Kind: Number, Automatic: "4, which ggrun reads its measurements from",
 		Help: "how much the server writes to its log", Flags: []string{"--verbosity", "-lv", "--log-verbosity"}, Key: "VERBOSITY", Screen: AdvancedScreen, Route: PassedOn},
 	{Name: "chat-template", Group: "Server and engine", Label: "Chat template", Kind: Text, Automatic: "a corrected one for models that need it",
-		Help: "name of a corrected template, or a template the server knows", Flags: []string{"--chat-template"}, NoKey: fitsOneModel, Screen: LaunchScreen},
+		Help: "name of a corrected template, or a template the server knows", Flags: []string{"--chat-template"}, NoKey: fitsOneModel, Screen: LaunchScreen,
+		More: "Corrected ones, such as nanbeige4.2-3b or qwen3.8-27b, are for models whose own template llama.cpp cannot parse."},
 
 	{Name: "claude-reviewer", Group: "Claude Code and helpers", Label: "Reviewer/worker", Kind: Choice, Values: []string{Auto, "qwen", "qwen2b", "nanbeige", "off"}, Automatic: "a small local model",
-		Help: "model that checks Claude Code's actions", Flags: []string{"--claude-reviewer"}, Key: "CLAUDE_REVIEWER", Screen: LaunchScreen},
+		Help: "model that checks Claude Code's actions", Flags: []string{"--claude-reviewer"}, Key: "CLAUDE_REVIEWER", Screen: LaunchScreen,
+		More: "auto and qwen run the Qwen3.5-4B worker and reviewer, qwen2b the light Qwen3.5-2B, which is review-only, nanbeige the Nanbeige4.2 worker for big MoE models. " +
+			"With off no reviewer runs and the main model does a self-review. A yes to the question at launch is saved per model and hardware; a value here replaces it."},
 	{Name: "claude-profile", Group: "Claude Code and helpers", Label: "Claude profile", Kind: Choice, Values: []string{Auto, "agent-interactive", "agent-parallel"}, Automatic: "agent-parallel",
 		Help: "one agent in front, or several at once", Flags: []string{"--claude-profile"}, Key: "CLAUDE_PROFILE", Screen: LaunchScreen},
 	{Name: "claude-max-active", Group: "Claude Code and helpers", Label: "Requests at once", Kind: Number, Automatic: "by the measured speed",
 		Help: "Claude Code requests the main model works on at once; 0 is no limit", Flags: []string{"--claude-max-active"}, Key: "CLAUDE_MAX_ACTIVE", Screen: AdvancedScreen},
 	{Name: "claude-penalties", Group: "Claude Code and helpers", Label: "Claude penalties", Kind: Choice, Values: []string{"off", "late", "full"}, Automatic: "off",
-		Help: "repetition penalties in Claude Code mode", Flags: []string{"--claude-penalties"}, Key: "CLAUDE_PENALTIES", Screen: SettingsScreen},
+		Help: "repetition penalties in Claude Code mode", Flags: []string{"--claude-penalties"}, Key: "CLAUDE_PENALTIES", Screen: SettingsScreen,
+		More: "off sends neutral values. late applies repeat 1.05 to the top-k candidates only, for small models that loop. full is presence 1.0 and repeat 1.05 over the whole vocabulary."},
 	{Name: "support-expert", Group: "Claude Code and helpers", Label: "Support expert / optimizer", Kind: Choice, Values: []string{Auto, "off", "on"}, Automatic: "only when it is installed",
 		Help: "small local model that helps after a failed start", Flags: []string{"--support-expert"}, Key: "SUPPORT_EXPERT", Screen: SettingsScreen},
 	{Name: "support-online", Group: "Claude Code and helpers", Label: "Support online research", Kind: Switch, Automatic: "off",
@@ -572,6 +578,10 @@ func (c *Config) reset(o Option) error {
 	return setConfigValue(c, o.Key, value, "default")
 }
 
+// InUse are the keys that decide something in the launch MergeArgs has read: set
+// here, and not typed.
+func (c *Config) InUse() []string { return c.inUse }
+
 // Notes are the lines for the user about this config: wrong values, what gave
 // way to a typed flag, and the keys that do nothing.
 func (c *Config) Notes() []string {
@@ -647,7 +657,7 @@ func (c *Config) MergeArgs(argv []string) (args, passedOn []string, err error) {
 		}
 		if forServer || !toAuto && (o.Route != FromConfig || turnsOff && o.Kind != Switch) {
 			args = append(args, argv[i])
-			if o.Kind == Switch && value == "off" && o.Route == Planned && o.Key != "" && !forServer {
+			if !forServer && (o.Route == FromConfig || o.Kind == Switch && value == "off" && o.Route == Planned && o.Key != "") {
 				// The parser only leaves out a switch that is "=off".
 				if !turnsOff && len(o.NoValue) > 0 {
 					args[len(args)-1] = o.NoValue[0]
@@ -676,6 +686,11 @@ func (c *Config) MergeArgs(argv []string) (args, passedOn []string, err error) {
 	if err := c.settle(given); err != nil {
 		return nil, nil, err
 	}
+	c.inUse = slices.DeleteFunc(c.SavedKeys(), func(key string) bool {
+		o, _ := optionByKey(key)
+		_, isTyped := given[o.Name]
+		return isTyped
+	})
 	var saved []string
 	for _, o := range Options {
 		value := c.options[o.Key]

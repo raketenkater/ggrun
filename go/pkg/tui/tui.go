@@ -4189,7 +4189,7 @@ func (m Model) viewSettings() string {
 		b.WriteString("\n  " + m.input.View() + "\n")
 	}
 	if o := rows[m.settingsCursor].option; o != nil {
-		b.WriteString("\n  " + o.Help + "\n")
+		b.WriteString("\n  " + strings.Join(wordWrap(o.Help, m.width-2), "\n  ") + "\n")
 	}
 	b.WriteString("\n" + mutedStyle.Render("  ↑/↓ navigate · Enter/→ change · ←/→ cycle enums"+more+" · Esc back"))
 	b.WriteString("\n" + mutedStyle.Render("  "+saved))

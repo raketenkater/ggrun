@@ -4596,6 +4596,11 @@ func TestCacheRAMOverrideBeatsDerivedBudget(t *testing.T) {
 	if zero.CRAM != derived.CRAM {
 		t.Errorf("CRAM with 0 = %d, want the derived %d", zero.CRAM, derived.CRAM)
 	}
+
+	// Unless it is chosen.
+	if none, err := Compute(caps, model, Options{CacheRAMSet: true}); err != nil || none.CRAM != 0 {
+		t.Errorf("CRAM with a chosen 0: %+v, %v", none, err)
+	}
 }
 
 // growthCarryFixture is the real rig: a split-owner 3090 Ti plus two 12 GB

@@ -221,68 +221,25 @@ Examples:
   ggrun model.gguf --dry-run
 
 Launch flags:
-  -port int            Server port (default 8081; if taken and not given here, the next free one)
-  -ctx string          Context size: fit|max|token count (default fit)
-  -kv string           KV placement: auto|gpu|cpu (default auto)
-  --kv-quality, -kv-quality string  KV quality: auto|high|mid|low or an exact llama.cpp type such as q5_1 (default auto)
-  --cpu, -cpu          Force CPU-only mode
-  --gpus, -gpus string  Comma-separated GPU indices
-  --backend string     auto|llama|ik_llama|registered backend tag
-  --parallel int       Concurrent sequence slots
-  --threads int, -t    CPU threads (default: physical cores)
-  --cache-ram, -cram int  Host prompt-cache budget in MiB; 0 derives it
-  --claude-max-active int  Main-model requests admitted at once in --claude-code mode;
-                       0 removes the limit, and it is capped at --parallel
-  --mmap               Explicitly approve file-backed mmap when placement needs it
-  --no-mmap            Require fully resident model weights
-  --swa-full           Keep the full sliding-window KV cache for more prompt-cache hits
-  --no-swa-full        Disable full SWA cache even when enabled in config
-  --ram-limit-percent int  Maximum whole-host RAM utilisation (default 95)
-  --vram-headroom str  Reserve VRAM the recommender/placement won't use, e.g. 2G
-  --ram-headroom str   Reserve system RAM the recommender/placement won't use, e.g. 8G
-  --yes, -y            Answer yes to this launch's questions: install or build a backend, also from an
-                       open llama.cpp pull request; put a dense model into system RAM.
-                       LLM_ASSUME_YES=true does it for every command, "ggrun models rm" included
-  --allow-live-memory-probe  Approve a contained full-load probe for this launch when no complete dry-run is available
-                       Set LLM_ALLOW_LIVE_MEMORY_PROBE=true to remember approval
-  --vision, -vision    Enable vision (auto-detect mmproj)
-  --claude-code        Serve locally and launch Claude Code with workflows/research
+  --claude-code        Serve locally and launch Claude Code with workflows/research (the other
+                       options whose name begins with --claude need it)
   --install-claude     With --claude-code, install Claude Code with the official installer if missing, without asking
                        (otherwise ggrun asks on a terminal; GGRUN_INSTALL_CLAUDE=1 also opts in)
-  --no-claude-search   With --claude-code, do not wire the DuckDuckGo search MCP (GGRUN_CLAUDE_SEARCH=off does the same)
   --headless           With --claude-code, serve laptop clients without launching Claude here
   --gateway-host str   Remote gateway listener (default 127.0.0.1; transport independent)
   --gateway-port int   Remote gateway port (default 8080)
   --gateway-url str    Advertised client base URL, e.g. an HTTPS reverse proxy
   --gateway-token-file str  Private bearer credential file (created if missing)
-  --claude-profile str Claude Code scheduling (requires --claude-code): auto|agent-interactive|agent-parallel
-  --claude-reviewer str  Local reviewer/worker for Claude Code (requires --claude-code):
-                       auto|qwen|qwen2b|nanbeige|off (default auto). auto and qwen
-                       run the Qwen3.5-4B worker+reviewer; qwen2b the light
-                       Qwen3.5-2B review-only lane; nanbeige the Nanbeige4.2
-                       big-MoE worker; off seats no reviewer and the main model
-                       self-reviews. A yes to the launch-time self-review question
-                       is saved per model and hardware; any value here replaces it
-  --claude-penalties str  Claude Code repetition penalties (requires --claude-code):
-                       off|late|full (default off; config CLAUDE_PENALTIES). off
-                       sends neutral values; late applies repeat 1.05 to the
-                       top-k candidates only (for small models that loop); full
-                       is presence 1.0 + repeat 1.05 over the whole vocabulary
-  --chat-template str   Force a corrected chat template from the data-driven catalog
-                       by entry name (e.g. nanbeige4.2-3b, qwen3.8-27b) for models whose
-                       embedded template llama.cpp's minja engine cannot parse; a value
-                       that is not a catalog entry is passed through as a backend flag
   --claude-resume str  Reopen a recorded Claude Code session (id or "latest") and resume
                        its interrupted workflow from the cached journal
   --claude-resume-force  Resume even though the backend shape changed (unsafe)
-  --calibrate str      Core launch optimization: auto|on|off (default auto; auto runs/replays
-                       a bounded agent-workload search, on widens an explicit screen)
   --worker-benchmark   Load once, measure throughput plus typed support/reviewer decisions,
                        print JSON, and stop
-  --support-expert str Optional native expert/optimizer: off|auto|on (default auto)
-  --support-online     Allow typed official llama.cpp research for support incidents
-  --spec string        Speculative decoding: off|auto|mtp|dflash|eagle3|draft|ngram|ngram-mod|ngram-k4v
-`
+
+Options of a launch. Without one, or with "auto", ggrun decides as the brackets say. The terminal
+interface has a row for each, and "ggrun config" lists the keys that save one for every launch.
+Any other flag goes to the server.
+` + optionsHelp()
 }
 
 func knownCommand(cmd string) bool {
@@ -828,7 +785,8 @@ type launchRequest struct {
 	Parallel         int
 	ParallelSet      bool // --parallel given explicitly; claude-code mode must not override it
 	Threads          int  // --threads; 0 keeps the physical-core default
-	CacheRAMMB       int  // --cache-ram; 0 keeps the derived prompt-cache budget
+	CacheRAMMB       int  // --cache-ram
+	CacheRAMSet      bool // unset, the prompt-cache budget is derived; a set 0 means none
 	// MaxCheckpoints overrides the derived --ctx-checkpoints cap. -1 (the zero
 	// value of "unset" is 0, so the setter uses a bool) keeps the derived value;
 	// the field exists because leaving the flag unparsed let it fall through to
@@ -1040,6 +998,9 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 	if err != nil {
 		return nil, err
 	}
+	if keys := cfg.InUse(); len(keys) > 0 {
+		printConfigNote("set by you: " + strings.Join(keys, ", ") + " (ggrun config shows the values)")
+	}
 	args, formErr := normalizeLaunchFlagForms(args)
 	if formErr != nil {
 		return nil, formErr
@@ -1157,7 +1118,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			case "--host":
 				req.Host = val
 				continue
-			case "--mmproj":
+			case "--mmproj", "-mm":
 				if val == "auto" {
 					req.VisionAuto = true
 				} else {
@@ -1218,7 +1179,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			case "--spec":
 				req.SpecMode = val
 				continue
-			case "--parallel":
+			case "--parallel", "-np":
 				parallel, err := parsePositiveFlag(key, val)
 				if err != nil {
 					return nil, err
@@ -1234,13 +1195,13 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 				req.Threads = threads
 				continue
 			case "--cache-ram", "-cram":
-				cram, err := parsePositiveFlag(key, val)
+				cram, err := parseNonNegativeFlag(key, val)
 				if err != nil {
 					return nil, err
 				}
-				req.CacheRAMMB = cram
+				req.CacheRAMMB, req.CacheRAMSet = cram, true
 				continue
-			case "--ctx-checkpoints", "-ctxcp":
+			case "--ctx-checkpoints", "-ctxcp", "--swa-checkpoints":
 				// Without this case the token falls through to ExtraArgs and the
 				// argv carries the coordinate twice — the derived value and this
 				// one. llama.cpp keeps the last, so it appeared to work, but two
@@ -1511,7 +1472,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			req.ExtraArgs = setPassthroughBoolFlag(req.ExtraArgs, "--swa-full", true)
 		case "--no-swa-full":
 			req.ExtraArgs = setPassthroughBoolFlag(req.ExtraArgs, "--swa-full", false)
-		case "--mmproj":
+		case "--mmproj", "-mm":
 			v, err := next()
 			if err != nil {
 				return nil, err
@@ -1590,7 +1551,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 				return nil, err
 			}
 			req.SpecMode = v
-		case "--parallel":
+		case "--parallel", "-np":
 			v, err := next()
 			if err != nil {
 				return nil, err
@@ -1616,12 +1577,12 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			if err != nil {
 				return nil, err
 			}
-			cram, err := parsePositiveFlag(a, v)
+			cram, err := parseNonNegativeFlag(a, v)
 			if err != nil {
 				return nil, err
 			}
-			req.CacheRAMMB = cram
-		case "--ctx-checkpoints", "-ctxcp":
+			req.CacheRAMMB, req.CacheRAMSet = cram, true
+		case "--ctx-checkpoints", "-ctxcp", "--swa-checkpoints":
 			v, err := next()
 			if err != nil {
 				return nil, err
@@ -3375,6 +3336,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		ParallelExplicit:        req.parallelChosen(),
 		Threads:                 req.Threads,
 		CacheRAMMB:              req.CacheRAMMB,
+		CacheRAMSet:             req.CacheRAMSet,
 		MaxCheckpoints:          req.MaxCheckpoints,
 		MaxCheckpointsSet:       req.MaxCheckpointsSet,
 		CheckpointReuseRequired: req.SWAFullWithdrawnForCheckpoints,
@@ -7542,6 +7504,9 @@ func requestedLaunchPolicyIdentity(req *launchRequest, model *placement.ModelPro
 	}
 	if flashAttentionOff(req) {
 		values = append(values, "flash-attn=off")
+	}
+	if req.CacheRAMSet && req.CacheRAMMB == 0 {
+		values = append(values, "cache-ram=off")
 	}
 	return controller.ScopeKey(values...)
 }

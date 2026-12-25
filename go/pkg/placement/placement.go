@@ -876,6 +876,8 @@ type Options struct {
 	// the same box. Sizing that correctly needs a measurement per model, so the
 	// override exists to take it.
 	CacheRAMMB int
+	// CacheRAMSet marks a CacheRAMMB of 0 as chosen: no prompt cache in RAM.
+	CacheRAMSet bool
 	// MaxCheckpoints overrides the derived --ctx-checkpoints cap. Zero means
 	// "keep the derived value"; MaxCheckpointsSet distinguishes an explicit 0
 	// (disable checkpoints, which is a real derived decision the emitter must be
@@ -6287,7 +6289,7 @@ func StrategyVRAMHeadroomMB(caps *detect.Capabilities, model *ModelProfile, s *S
 func applyRuntimeCachePolicy(model *ModelProfile, s *Strategy, caps *detect.Capabilities,
 	totalSizeMB, kvTotalMB int, opts Options) {
 	cram, maxCheckpoints := computeCRAM(caps, model, s, totalSizeMB, kvTotalMB)
-	if opts.CacheRAMMB > 0 {
+	if opts.CacheRAMMB > 0 || opts.CacheRAMSet {
 		cram = opts.CacheRAMMB
 	}
 	if opts.MaxCheckpointsSet {

@@ -85,6 +85,53 @@ func flagTakesValue(flag string) bool {
 	return known && f.value || remoteClaudeFlags[flag]
 }
 
+// optionsHelp is the part of the help that lists config.Options.
+func optionsHelp() string {
+	var b strings.Builder
+	group := ""
+	for _, o := range config.Options {
+		if len(o.Flags) == 0 || o.Exception != "" {
+			continue
+		}
+		if o.Group != group {
+			group = o.Group
+			b.WriteString("\n " + group + "\n")
+		}
+		value := map[config.Kind]string{
+			config.Choice: " " + strings.Join(o.Choices(), "|"), config.Number: " N", config.Size: " SIZE", config.Text: " TEXT",
+		}[o.Kind]
+		flags := strings.Join(o.Flags, ", ") + value
+		for _, off := range o.NoValue {
+			flags += ", " + off
+		}
+		text := o.Help + " [" + o.Automatic + "]"
+		if o.More != "" {
+			text += ". " + o.More
+		}
+		b.WriteString(helpEntry(flags, text))
+	}
+	return b.String()
+}
+
+// helpEntry sets a text beside its flags, or below them when they are long.
+func helpEntry(flags, text string) string {
+	const column, width = 23, 100
+	line := fmt.Sprintf("  %-*s", column-3, flags)
+	var b strings.Builder
+	if len(line) >= column {
+		b.WriteString(line + "\n")
+		line = strings.Repeat(" ", column-1)
+	}
+	for _, word := range strings.Fields(text) {
+		if len(line)+1+len(word) > width {
+			b.WriteString(line + "\n")
+			line = strings.Repeat(" ", column-1)
+		}
+		line += " " + word
+	}
+	return b.String() + line + "\n"
+}
+
 // unplannedFlags names the flags in args that ggrun hands to the server without
 // planning around them. Names only: a value can be private.
 func unplannedFlags(args []string) []string {

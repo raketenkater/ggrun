@@ -645,6 +645,80 @@ func TestSavedCPUOnlyReachesTheSizingCommands(t *testing.T) {
 	}
 }
 
+// A prompt cache of 0 is a choice and not the automatic size: the plan has none,
+// and what was measured with one does not count.
+func TestNoPromptCacheIsAChoice(t *testing.T) {
+	isolateConfig(t)
+	identity := map[string]bool{}
+	for _, c := range []struct {
+		file, typed string
+		size        int
+		chosen      bool
+	}{{"", "", 0, false}, {"", "--cache-ram 0", 0, true}, {"CACHE_RAM=0", "", 0, true}, {"CACHE_RAM=0", "-cram 512", 512, true}} {
+		optionConfigFile(t, c.file)
+		req, err := parseLaunchArgs(append([]string{"m.gguf"}, strings.Fields(c.typed)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opts := placementOptionsFromRequest(req, &placement.ModelProfile{Name: "m"}, &backendInfo{Tag: "llama"}, t.TempDir()); opts.CacheRAMMB != c.size || opts.CacheRAMSet != c.chosen {
+			t.Errorf("%q, %q: %d MiB, chosen %v; want %d, %v", c.file, c.typed, opts.CacheRAMMB, opts.CacheRAMSet, c.size, c.chosen)
+		}
+		identity[requestedLaunchPolicyIdentity(req, nil)] = true
+	}
+	if len(identity) != 3 {
+		t.Errorf("%d different launches, want 3: automatic, none and 512 MiB", len(identity))
+	}
+}
+
+// A launch names the settings that decide something in it, and no typed ones.
+func TestLaunchNamesTheSavedSettings(t *testing.T) {
+	isolateConfig(t)
+	optionConfigFile(t, "UBATCH_SIZE=1024", "LAZY_MODE=off", "THREADS=auto", "PORT=8081", "MODEL_DIR=/models")
+	t.Setenv("GGRUN_CACHE_REUSE", "64")
+	for typed, want := range map[string]string{
+		"":                              "[config] set by you: UBATCH_SIZE, LAZY_MODE, CACHE_REUSE (ggrun config shows the values)\n",
+		"--ubatch-size 512":             "[config] set by you: LAZY_MODE, CACHE_REUSE (ggrun config shows the values)\n",
+		"-b 512 --lazy-mode auto":       "[config] UBATCH_SIZE=1024 gives way to -b 512\n[config] set by you: CACHE_REUSE (ggrun config shows the values)\n",
+		"-ub 1 -lzm on --cache-reuse 1": "",
+	} {
+		configNotes.Clear()
+		said := captureStderrForPureEnv(t)
+		_, err := parseLaunchArgs(append([]string{"m.gguf"}, strings.Fields(typed)...))
+		if out := said(); err != nil || out != want {
+			t.Errorf("%q: %v, said\n%swant\n%s", typed, err, out, want)
+		}
+	}
+	configNotes.Clear()
+}
+
+// The help names every option once, with all its flags and what auto does.
+func TestHelpListsEveryOption(t *testing.T) {
+	help := usageText()
+	lines := strings.Split(help, "\n")
+	text := strings.Join(strings.Fields(help), " ")
+	for _, o := range config.Options {
+		if len(o.Flags) == 0 || o.Exception != "" {
+			continue
+		}
+		at := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "  "+strings.Join(o.Flags, ", ")) })
+		if at < 0 || !strings.Contains(text, o.Help+" ["+o.Automatic+"]") {
+			t.Errorf("the help does not explain %s", o.Name)
+			continue
+		}
+		for i, line := range lines {
+			first, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+			if i != at && strings.HasPrefix(line, "  -") && slices.Contains(slices.Concat(o.Flags, o.NoValue), strings.TrimSuffix(first, ",")) {
+				t.Errorf("%s is explained twice: %q and %q", o.Name, lines[at], line)
+			}
+		}
+	}
+	for _, line := range lines {
+		if strings.HasPrefix(line, "                       ") && len(line) > 110 {
+			t.Errorf("%d columns: %q", len(line), line)
+		}
+	}
+}
+
 // A row of the page for one launch gives the launch of its flag.
 func TestOneLaunchRowGivesTheLaunchOfItsFlag(t *testing.T) {
 	isolateConfig(t)
@@ -653,9 +727,9 @@ func TestOneLaunchRowGivesTheLaunchOfItsFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	flags := map[string]string{
-		"gpus": "--gpus 1", "tensor-split": "--tensor-split 3,1", "split-mode": "--split-mode none", "override-tensor": "-ot exps=CPU",
-		"gpu-layers": "-ngl 20", "main-gpu": "--main-gpu 1", "device": "--device CUDA0", "n-cpu-moe": "--n-cpu-moe 3", "cpu-moe": "--cpu-moe",
-		"kv-offload": "--no-kv-offload", "model-draft": "--model-draft d.gguf", "device-draft": "--device-draft CUDA0", "mmproj": "--mmproj " + projector,
+		"gpus": "--gpus 1", "tensor-split": "--tensor-split 3,1", "split-mode": "--split-mode none", "override-tensor": "--override-tensor exps=CPU",
+		"gpu-layers": "--gpu-layers 20", "main-gpu": "--main-gpu 1", "device": "--device CUDA0", "n-cpu-moe": "--n-cpu-moe 3", "cpu-moe": "--cpu-moe",
+		"kv-offload": "--no-kv-offload", "model-draft": "--model-draft d.gguf", "device-draft": "--device-draft CUDA0", "mmproj": "-mm " + projector,
 	}
 	plain, err := requestWithoutArgs(t, []string{"m.gguf"})
 	if err != nil {
@@ -690,17 +764,36 @@ func TestOneLaunchRowGivesTheLaunchOfItsFlag(t *testing.T) {
 	}
 }
 
-// A saved value gives the same request as the typed one, and a typed value wins
-// over another saved one, for every option that has a key and a flag. A typed
-// "off" wins over a saved "on" as well.
-func TestKeyAndFlagGiveTheSameLaunch(t *testing.T) {
-	isolateConfig(t)
+// optionSamples are two values of an option; the first is not the automatic one.
+func optionSamples(o config.Option) [2]string {
 	samples := map[string][2]string{ // where the kind of the option does not say enough
 		"ctx-size": {"4096", "max"}, "kv-quality": {"mid", "low"}, "ram-budget": {"8G", "9G"},
 		"backend": {"ik_llama", "vulkan"}, "claude-profile": {"agent-interactive", "agent-parallel"},
 		"reserved-gpus": {"pci:0000:0c:00.0", "pci:0000:0d:00.0"}, "port-auto": {"off", "on"},
 		"search-searxng-url": {"http://a.example.org", "http://b.example.org"}, "planner-layout": {"layer:3", "tensor:4"},
 	}
+	values, ok := samples[o.Name]
+	switch {
+	case ok:
+	case o.Kind == config.Switch:
+		values = [2]string{"on", "off"}
+	case o.Kind == config.Choice:
+		choices := slices.DeleteFunc(o.Choices(), func(v string) bool { return v == config.Auto || v == "off" })
+		values = [2]string{choices[0], choices[len(choices)-1]}
+		if len(choices) == 1 {
+			values[1] = "off"
+		}
+	default:
+		values = [2]string{"7", "9"}
+	}
+	return values
+}
+
+// A saved value gives the same request as the typed one, and a typed value wins
+// over another saved one, for every option that has a key and a flag. A typed
+// "off" wins over a saved "on" as well.
+func TestKeyAndFlagGiveTheSameLaunch(t *testing.T) {
+	isolateConfig(t)
 	// The marks of a typed value: what recovery and the rules of Claude Code mode
 	// leave alone or a check refuses.
 	marks := []string{"BackendExplicit", "ServerBinExplicit", "SupportOnlineSet", "ClaudePenaltiesSet", "ParallelSet"}
@@ -725,20 +818,7 @@ func TestKeyAndFlagGiveTheSameLaunch(t *testing.T) {
 		if o.Key == "" || len(o.Flags) == 0 {
 			continue
 		}
-		values, ok := samples[o.Name]
-		switch {
-		case ok:
-		case o.Kind == config.Switch:
-			values = [2]string{"on", "off"}
-		case o.Kind == config.Choice:
-			choices := slices.DeleteFunc(o.Choices(), func(v string) bool { return v == config.Auto || v == "off" })
-			values = [2]string{choices[0], choices[len(choices)-1]}
-			if len(choices) == 1 {
-				values[1] = "off"
-			}
-		default:
-			values = [2]string{"7", "9"}
-		}
+		values := optionSamples(o)
 		var mode []string
 		if strings.HasPrefix(o.Name, "claude-") {
 			mode = []string{"--claude-code"}
@@ -762,6 +842,22 @@ func TestKeyAndFlagGiveTheSameLaunch(t *testing.T) {
 			same("the saved "+value, saved, typed, savedCfg, typedCfg)
 			if i == 0 && reflect.DeepEqual(saved, plain) && savedCfg.Option(o.Key) == plainCfg.Option(o.Key) {
 				t.Errorf("%s=%s changes nothing", o.Key, value)
+			}
+			for _, flag := range o.Flags[1:] {
+				if o.Route != config.Planned || o.Name == "kv-quality" { // -ctk and -ctv set one half each
+					continue
+				}
+				words := []string{flag, value}
+				if o.Kind == config.Switch && value == "on" {
+					words = words[:1]
+				} else if o.Kind == config.Switch {
+					words = []string{flag + "=off"}
+				}
+				other, otherCfg := launch("", append(slices.Clone(mode), words...)...)
+				for _, mark := range marks {
+					other[mark] = nil
+				}
+				same(strings.Join(words, " "), other, typed, otherCfg, typedCfg)
 			}
 			for _, flag := range o.NoValue {
 				if o.Kind != config.Switch || value != "off" {

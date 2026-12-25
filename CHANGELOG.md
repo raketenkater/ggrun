@@ -36,7 +36,9 @@
 - Flags for what only the config file could set: `--amd-fan-service`, `--amd-junction-margin`, `--amd-junction-stop`, `--amd-llama-server`, `--amd-mem-stop`, `--amd-power-cap`, `--health-timeout`, `--ngram-stage-dir`, `--ngram-staging`, `--port-auto`, `--reserved-gpus`, `--search-backend`, `--search-searxng-url`, `--serve-hang-timeout` and `--support-model`.
 - Flags and config keys for the AMD card planner (`--planner`, `--planner-layout`), the restarts (`--restarts-per-hour`, 0 is never), the test after the first start (`--first-start-test`, `--first-start-test-time`) and the time of the speed search (`--calibrate-time`). `MAX_RESTARTS` and `KEEP_ALIVE` never had an effect; a launch now says so when one is changed.
 - TUI: Settings → Advanced (`s`, then `a`) for options that have no row elsewhere, and More options (`o` on the page of a model) for what one launch can set but no config file: cards, placement, draft model and projector file.
-- `auto` as the value of a flag or config key gives that value back to ggrun.
+- `auto` as the value of a flag or config key gives that value back to ggrun, also in the rows of the TUI's Settings, where Context now takes a number.
+- `--cache-ram 0` and `CACHE_RAM=0` run without a prompt cache in RAM.
+- A `--calibrate-time` longer than the last one repeats a speed search that ran out of time.
 - After a temperature stop because an AMD card's sensor became unreadable while serving, ggrun restarts the server under a new watchdog once every sensor, the power cap and the fan service pass the start check again; any other temperature stop stays final.
 
 ### Changed
@@ -47,10 +49,13 @@
 - Automatic tuning no longer tries contexts below 204,800 tokens per agent, and a larger microbatch no longer shrinks an automatic context below that.
 - A saved plan with a context below that minimum is planned anew when clearly more RAM is free than when it was saved. One that needs more RAM than is free now is planned again with a prompt cache of the right size instead of being refused.
 - A launch whose configured or default port is taken by another server uses the next free one (up to 20 further) and says so; a port given with `--port` is still refused, and `LLM_PORT_AUTO=false` keeps the configured one too.
-- A launch and a dry run name the `llama-server` flags they pass on without planning with them, for example `--tensor-split`.
+- A launch and a dry run name the `llama-server` flags they pass on without planning with them, for example `--tensor-split`, and the settings of the config file or environment that decide something in them.
+- `-np`, `-mm` and `--swa-checkpoints` are read like `--parallel`, `--mmproj` and `--ctx-checkpoints`; before, the server got `-np 4` with a plan for one request.
+- `ggrun help` lists every option with what ggrun does without it; [reference.md](docs/reference.md#options) also has the config keys.
 - A `llama-server` flag you set takes the place of ggrun's own, so none is given twice. `-ot` rules now stand in front of ggrun's and `--n-cpu-moe` or `--cpu-moe` replaces them; before, neither had an effect on a model ggrun placed.
 - A typed flag also wins over a saved value of another option that contradicts it, for example `-b 512` over `UBATCH_SIZE=1024`; the launch says which saved value gave way.
 - Claude Code mode starts from a saved `PARALLEL` above 1, where the command always started from 4, and the speed search leaves a saved number alone. The TUI no longer turns it into a typed one: as from the command line, ggrun lowers it, with a line, where several requests break a model or leave each too little context.
+- `--planner-layout` and `--planner subset` say when they have no effect on a launch.
 - `--flash-attn off` and `FLASH_ATTN=off` plan with an uncompressed cache; before, the server refused to start with ggrun's compressed one.
 - `ggrun daemon` names the saved options it leaves out, and refuses to start with `CPU_ONLY`, which it cannot keep.
 - `ggrun config show` lists settings by topic: your value and where it comes from, or `auto` with what ggrun does.

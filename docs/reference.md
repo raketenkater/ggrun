@@ -123,6 +123,7 @@ Flags ggrun does not know are passed to the backend.
 | `--support-expert` | yes |
 | `--support-model` | yes |
 | `--support-online` | no (switch) |
+| `--swa-checkpoints` | yes |
 | `--swa-full` | no (switch) |
 | `--tensor-split` | yes |
 | `--threads` | yes |
@@ -158,10 +159,12 @@ Flags ggrun does not know are passed to the backend.
 | `-m` | yes |
 | `-md` | yes |
 | `-mg` | yes |
+| `-mm` | yes |
 | `-ncmoe` | yes |
 | `-ngl` | yes |
 | `-ngld` | yes |
 | `-nkvo` | no (switch) |
+| `-np` | yes |
 | `-ot` | yes |
 | `-port` | yes |
 | `-sm` | yes |
@@ -171,6 +174,170 @@ Flags ggrun does not know are passed to the backend.
 | `-ub` | yes |
 | `-vision` | no (switch) |
 | `-y` | no (switch) |
+
+## Options
+
+What ggrun decides unless you set it: with the flag for one launch, with the key in the config file
+(`ggrun config edit`) for every launch, or in the TUI. `auto` gives a value back to ggrun.
+
+### Cards and layout
+
+| Flag | Config key | Automatic | What it does |
+|---|---|---|---|
+| `--gpus` | none | all free cards | cards to use: 0,1 or amd:&lt;n>, pci:&lt;address> |
+| `--reserved-gpus` | `RESERVED_GPUS` | none | cards a launch without --gpus never uses: GPU UUIDs and pci:&lt;address> |
+| `--cpu` | `CPU_ONLY` | off when a GPU is found | use no GPU |
+| `--planner` | `PLANNER` | subset for MoE models on AMD cards | subset picks as few cards as hold the model, general spreads it over all |
+| `--planner-layout` | `PLANNER_LAYOUT` | the fastest saved layout, else the fewest cards that fit | split mode and card count of the subset planner, e.g. layer:4 |
+| `--tensor-split` | none | by the free memory of the cards | share of the layers per card, e.g. 3,1 |
+| `--split-mode` | none | whole layers | how the model is divided between cards |
+| `--override-tensor` | none | MoE experts where they fit | &lt;tensor pattern>=&lt;device>, comma separated |
+| `--gpu-layers` | none | all, or what the backend fits | number of layers kept in GPU memory |
+| `--main-gpu` | none | chosen by the planner | card for the parts that are not divided |
+| `--device` | none | the planned cards | device names as the server lists them |
+| `--n-cpu-moe` | none | what does not fit the cards | keep the experts of the first N layers in RAM |
+| `--cpu-moe` | none | off | keep the experts of every layer in RAM |
+| `--op-offload` | `OP_OFFLOAD` | as the backend does by default | copy work on weights in RAM to a GPU |
+| `--cpu-range` | `CPU_RANGE` | the physical cores | CPU numbers the server may use, e.g. 0-15 |
+
+### Context and cache
+
+| Flag | Config key | Automatic | What it does |
+|---|---|---|---|
+| `--ctx-size` | `CTX_SIZE` | the largest that fits | fit, max or a number of tokens |
+| `--kv-placement` | `KV_PLACEMENT` | GPU when everything fits | where the context cache lives |
+| `--kv-quality` | `KV_QUALITY` | by model, mostly q8_0 | high, mid, low or an exact llama.cpp type such as q5_1 |
+| `--swa-full` | `SWA_FULL` | off | keep the whole sliding-window cache for more prompt-cache hits |
+| `--parallel` | `PARALLEL` | 1, more for Claude Code | requests served at the same time |
+| `--flash-attn` | `FLASH_ATTN` | on, unless the cache is in RAM | faster attention with less memory; off needs an uncompressed cache |
+| `--context-shift` | `CONTEXT_SHIFT` | off where the backend allows it | drop the oldest part of a full context instead of an error |
+| `--kv-offload` | none | follows KV placement | the server's own switch for the cache on the GPU |
+
+### Batch and threads
+
+| Flag | Config key | Automatic | What it does |
+|---|---|---|---|
+| `--batch-size` | `BATCH_SIZE` | 2048 to 8192, by what fits one card | prompt tokens handed over at once |
+| `--ubatch-size` | `UBATCH_SIZE` | 512 or 1024, by what fits one card | prompt tokens computed in one step; more read faster and need more memory |
+| `--threads` | `THREADS` | the physical cores | threads for writing and reading |
+| `--threads-batch` | `THREADS_BATCH` | same as CPU threads | threads for reading the prompt |
+
+### Draft and vision
+
+| Flag | Config key | Automatic | What it does |
+|---|---|---|---|
+| `--spec` | `SPEC` | off | guess several tokens ahead and check them in one step |
+| `--model-draft` | none | found beside the model or downloaded | GGUF file of the draft model |
+| `--spec-draft-n-max` | `SPEC_DRAFT_N_MAX` | by draft model | tokens guessed at most in one step |
+| `--spec-draft-ngl` | `SPEC_DRAFT_NGL` | all | layers of the draft model kept in GPU memory |
+| `--device-draft` | none | chosen by the planner | device of the draft model, as the server lists it |
+| `--force-spec-moe` | `FORCE_SPEC_MOE` | off | allow n-gram guessing for a MoE model |
+| `--vision` | `VISION` | off | load the image projector |
+| `--mmproj` | none | found beside the model or downloaded | GGUF file of the image projector |
+
+### Loading
+
+| Flag | Config key | Automatic | What it does |
+|---|---|---|---|
+| `--mmap` | `MMAP` | off while the RAM part fits | read weights from disk when they are needed |
+| `--mlock` | `MLOCK` | off | never let the system move the weights out of RAM |
+| `--lazy-mode` | `LAZY_MODE` | what leaves more context | read a lookup table (n-gram, Engram) from disk row by row |
+| `--ngram-staging` | `NGRAM_STAGING` | off | copy a lookup table to a faster disk first: when it is slow (auto) or always |
+| `--ngram-stage-dir` | `NGRAM_STAGE_DIR` | ngram-stage in the cache folder | folder on the faster disk |
+
+### Prompt cache
+
+| Flag | Config key | Automatic | What it does |
+|---|---|---|---|
+| `--cache-ram` | `CACHE_RAM` | by the free RAM | MiB of RAM for prompts the server has already read, 0 for none; the checkpoints stay as planned |
+| `--ctx-checkpoints` | `CTX_CHECKPOINTS` | 0 to 16, by the free memory | saved states per slot a later turn can continue from |
+| `--checkpoint-min-step` | `CHECKPOINT_MIN_STEP` | by the model's window | tokens between two checkpoints at least |
+| `--cache-reuse` | `CACHE_REUSE` | off, 256 for Claude Code | smallest piece of an old prompt worth moving, in tokens |
+
+### Memory limits
+
+| Flag | Config key | Automatic | What it does |
+|---|---|---|---|
+| `--ram-budget` | `RAM_BUDGET` | the free RAM | RAM ggrun may plan with |
+| `--ram-limit-percent` | `RAM_LIMIT_PERCENT` | 95 | share of the whole RAM that may be in use |
+| `--ram-headroom` | `RAM_HEADROOM` | 0 | RAM to leave free, e.g. 8G |
+| `--vram-headroom` | `VRAM_HEADROOM` | 0 | GPU memory to leave free, e.g. 2G |
+| `--cgroup-headroom` | `CGROUP_HEADROOM_MB` | 4096 | MiB above the measured use before the system ends the server; 0 keeps the planned limit |
+| `--allow-live-memory-probe` | `ALLOW_LIVE_MEMORY_PROBE` | ask | allow a full test load where the backend cannot tell its memory use |
+
+### Temperature and power (AMD)
+
+| Flag | Config key | Automatic | What it does |
+|---|---|---|---|
+| `--amd-junction-stop` | `AMD_JUNCTION_STOP_C` | 10 C below the card's critical value | stop the server at this junction temperature in C, never above the card's critical value |
+| `--amd-junction-margin` | `AMD_JUNCTION_CRIT_MARGIN_C` | 10, without a junction stop | stop this many C below the card's critical junction temperature; 0 stops at it |
+| `--amd-mem-stop` | `AMD_MEM_STOP_C` | the card's critical value | stop the server at this memory temperature in C, never above the card's critical value |
+| `--amd-power-cap` | `AMD_POWER_CAP_W` | no check | refuse a card whose power cap in W is higher |
+| `--amd-fan-service` | `AMD_FAN_SERVICE` | no check | systemd unit that must run before a launch |
+
+### Checks and restarts
+
+| Flag | Config key | Automatic | What it does |
+|---|---|---|---|
+| `--yes` | `ASSUME_YES` | ask | install backends, even from an open pull request, and delete in models rm without asking |
+| `--first-start-test` | `FIRST_START_TEST` | once per server command | send a few test requests before the server counts as checked; after a speed search always |
+| `--first-start-test-time` | `FIRST_START_TEST_TIME` | 300 | seconds its long prompt may take; a slow server gets a shorter one |
+| `--calibrate` | `CALIBRATE` | a short search where it can pay off | try other batch sizes and layouts after the first start; on searches wider |
+| `--calibrate-time` | `CALIBRATE_TIME` | 20, 60 with Speed search on | minutes the speed search may take; more than last time repeats one that ran out of time |
+| `--no-cached-config` | `NO_CACHED_CONFIG` | off | plan afresh instead of using saved plans and measurements |
+| `--restarts-per-hour` | `RESTARTS_PER_HOUR` | 3 | how often a crashed or hanging server is started again; 0 never |
+| `--serve-hang-timeout` | `SERVE_HANG_TIMEOUT` | 10 minutes or more, by batch | seconds without progress before a restart; 0 never restarts |
+| `--health-timeout` | `HEALTH_TIMEOUT` | stops only a load without progress | seconds one start may take in total |
+
+### Server and engine
+
+| Flag | Config key | Automatic | What it does |
+|---|---|---|---|
+| `--port` | `PORT` | 8081 | port the server listens on |
+| `--port-auto` | `PORT_AUTO` | on | use the next free port when another server holds the configured one |
+| `--host` | `HOST` | 127.0.0.1 | address the server listens on |
+| `--backend` | `BACKEND` | by model and card | auto, llama, ik_llama or the tag of an added backend |
+| `--server-bin` | `LLAMA_SERVER` | the installed backend | path of the llama-server to use |
+| `--amd-llama-server` | `AMD_LLAMA_SERVER` | none | llama-server for the AMD cards that RESERVED_GPUS leaves |
+| `--verbosity` | `VERBOSITY` | 4, which ggrun reads its measurements from | how much the server writes to its log |
+| `--chat-template` | none | a corrected one for models that need it | name of a corrected template, or a template the server knows |
+
+### Claude Code and helpers
+
+| Flag | Config key | Automatic | What it does |
+|---|---|---|---|
+| `--claude-reviewer` | `CLAUDE_REVIEWER` | a small local model | model that checks Claude Code's actions |
+| `--claude-profile` | `CLAUDE_PROFILE` | agent-parallel | one agent in front, or several at once |
+| `--claude-max-active` | `CLAUDE_MAX_ACTIVE` | by the measured speed | Claude Code requests the main model works on at once; 0 is no limit |
+| `--claude-penalties` | `CLAUDE_PENALTIES` | off | repetition penalties in Claude Code mode |
+| `--support-expert` | `SUPPORT_EXPERT` | only when it is installed | small local model that helps after a failed start |
+| `--support-online` | `SUPPORT_ONLINE` | off | let that helper read the official llama.cpp pages |
+| `--support-model` | `SUPPORT_MODEL` | the installed one | GGUF file of the support helper |
+| `--search-backend` | `SEARCH_BACKEND` | SearXNG, then DuckDuckGo, then free APIs | web search of Claude Code mode |
+| `--search-searxng-url` | `SEARCH_SEARXNG_URL` | its usual local address | address of your SearXNG |
+
+Without a config key:
+
+- `--gpus`: RESERVED_GPUS is its saved form
+- `--tensor-split`, `--split-mode`, `--override-tensor`, `--gpu-layers`, `--main-gpu`, `--device`, `--n-cpu-moe`, `--cpu-moe`, `--kv-offload`: a saved value would hit every model and keep the card planner from every MoE model on AMD cards
+- `--model-draft`, `--device-draft`, `--mmproj`, `--chat-template`: it fits one model; a saved value would hit every one
+
+Not offered, or not everywhere:
+
+- Another type for V than for K: the planner sizes K and V as one pair and refuses a mixed one
+- Cache type a model needs: a measured fact: some models compute wrong with other types; the launch says when it changes the type
+- Load mode: the same choice as --mmap and --mlock in the server's spelling
+- Swap for the server: a safety limit: a swapping server slows down the whole machine
+- Overhead per card: stands in for a measurement until the first launch makes it; --vram-headroom adds to it
+- Win rule of the speed search: saved results were ranked with it; another rule makes them incomparable
+- Waits between restarts: a safety limit: the cards need that time to release memory and cool down
+- Model directory: a folder of the installation, no part of a launch
+- Cache folder: a folder of the installation, no part of a launch
+- Log folder: a folder of the installation, no part of a launch
+- Program folder: a folder of the installation, no part of a launch
+- Restarts (old key): nothing reads it; it is only kept so that old files load
+- Keep the model loaded: nothing reads it; it is only kept so that old files load
+- Rounds of AI Tune: nothing reads it; it is only kept so that old files load
 
 ## Configuration variables
 

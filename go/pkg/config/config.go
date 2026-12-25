@@ -124,6 +124,7 @@ type Config struct {
 	// leftover are the keys that are set but not read, notes the lines about
 	// wrong values and about saved ones that gave way to a typed flag.
 	leftover, notes []string
+	inUse           []string // see InUse
 }
 
 // DefaultKeys is the display order for config show.
