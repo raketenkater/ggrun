@@ -301,7 +301,7 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
 		}
 	}
-	if line := newContextMinimumNote(req, cfg, model, be, caps, plan.Strategy); line != "" {
+	if line := newContextMinimumNote(req, cfg, model, be, caps, plan.Strategy, req.contextFallback); line != "" {
 		note(planNote{Stream: planStderr, Text: tag + line + "\n"})
 	}
 	if in.Policy.Launch {

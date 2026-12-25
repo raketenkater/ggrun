@@ -39,7 +39,7 @@ func TestRefusedPlanStartsThePlanOfBefore(t *testing.T) {
 		mark        string // in the argv of the plan that is refused only
 		says        []string
 	}{
-		{"minimum", "moe", oneLaunchNVIDIA12, "(ctx >= 204800) * 90000", nil, "--no-kv-offload", []string{"the plan with 204800 tokens of context does not start", "below the minimum of 204800 per agent"}},
+		{"minimum", "moe", oneLaunchNVIDIA12, "(ctx >= 204800) * 90000", nil, "--no-kv-offload", []string{"the plan with 204800 tokens of context does not start", "below the minimum of 204800 per agent. A plan with more failed"}},
 		{"typed", "moe", oneLaunchNVIDIA12, "kv * 90000", []string{"--ctx-size", "32768"}, "--kv-offload", []string{"the plan with the whole cache on the GPUs does not start"}},
 		{"typed, slots", "dense-small", oneLaunchNVIDIA24, "(np < 2) * 90000", []string{"--claude-code", "--claude-reviewer", "off", "--ctx-size", "131072"}, "--parallel 1", []string{"the plan with longer slots does not start"}},
 	} {
@@ -581,18 +581,28 @@ func TestContextMinimumNote(t *testing.T) {
 			return strings.TrimPrefix(c.ram, "q8_0"), c.ram != ""
 		}
 		c.s.ContextAuto = true
-		got := contextMinimumNote(c.model, &c.s, holds)
+		got := contextMinimumNote(c.model, &c.s, false, holds)
 		if (got == "") != (c.want == "") || !strings.HasSuffix(got, c.want) || strings.Contains(got, "\n") {
 			t.Errorf("%s: %q, want one line that ends with %q", c.name, got, c.want)
 		}
 		c.s.ContextAuto = false
-		if got := contextMinimumNote(c.model, &c.s, holds); got != "" {
+		if got := contextMinimumNote(c.model, &c.s, false, holds); got != "" {
 			t.Errorf("%s with a typed context: %q", c.name, got)
+		}
+	}
+	// After a longer plan failed, this one need not be the longest that fits.
+	for want, s := range map[string]*placement.Strategy{
+		"context: 77824 tokens; a plan with more on the GPUs failed. The minimum of 204800 per agent needs": {Type: placement.SingleGPU},
+		"context: 77824 tokens, below the minimum of 204800 per agent. A plan with more failed with these":  {Type: placement.DenseCPUOffload},
+	} {
+		s.ContextAuto, s.ContextSize = true, 77824
+		if got := contextMinimumNote(big, s, true, func(int) (string, bool) { return "", true }); !strings.HasPrefix(got, want) {
+			t.Errorf("%q, want %q", got, want)
 		}
 	}
 	// One launch says a line once, and a changed one again.
 	req, s := &launchRequest{}, &placement.Strategy{ContextAuto: true, ContextSize: 77824, Type: placement.CPUOnly}
-	say := func() string { return newContextMinimumNote(req, &config.Config{}, big, &backendInfo{}, nil, s) }
+	say := func() string { return newContextMinimumNote(req, &config.Config{}, big, &backendInfo{}, nil, s, false) }
 	first, second := say(), say()
 	s.ContextSize = 65536
 	if third := say(); first == "" || second != "" || third == "" || third == first {

@@ -18,9 +18,11 @@ const contextFallbackEnv = "GGRUN_CONTEXT_FALLBACK"
 
 // contextMinimumNote is the launch's one line about the minimum context per
 // agent (server slot): an automatic context has less, or it needs host RAM to
-// have it. "" when there is nothing to say. cacheInRAM answers for the start that
-// the line names, with this context (placement.CacheInRAM).
-func contextMinimumNote(model *placement.ModelProfile, s *placement.Strategy, cacheInRAM func(context int) (quality string, ok bool)) string {
+// have it. "" when there is nothing to say. failed says that a plan with more
+// context failed before this one, which then need not be the longest that fits.
+// cacheInRAM answers for the start that the line names, with this context
+// (placement.CacheInRAM).
+func contextMinimumNote(model *placement.ModelProfile, s *placement.Strategy, failed bool, cacheInRAM func(context int) (quality string, ok bool)) string {
 	if model == nil || s == nil || !s.ContextAuto {
 		return ""
 	}
@@ -38,18 +40,24 @@ func contextMinimumNote(model *placement.ModelProfile, s *placement.Strategy, ca
 		}
 		return ""
 	}
-	full, memory := "This computer has", "memory"
+	most, full, memory := ", the most that stays on the GPUs", "This computer has no room for more", "memory"
 	if !model.IsMoE && (s.Type == placement.SingleGPU || s.Type == placement.MultiGPUDense) {
+		if failed {
+			most = "; a plan with more on the GPUs failed"
+		}
 		if quality, ok := cacheInRAM(slots * minimum); ok {
 			if quality != "" {
 				quality = " --kv-quality " + quality
 			}
-			return fmt.Sprintf("%s, the most that stays on the GPUs. The minimum of %d per agent needs its cache in host RAM, which is slower: --ctx-size %d --kv-placement cpu%s",
-				context, minimum, slots*minimum, quality)
+			return fmt.Sprintf("%s%s. The minimum of %d per agent needs its cache in host RAM, which is slower: --ctx-size %d --kv-placement cpu%s",
+				context, most, minimum, slots*minimum, quality)
 		}
-		full, memory = "The GPUs have", "GPU memory"
+		full, memory = "The GPUs have no room for more", "GPU memory"
 	}
-	return fmt.Sprintf("%s, below the minimum of %d per agent. %s no room for more with these settings; %sa smaller quantization or more free %s gives more.",
+	if failed {
+		full = "A plan with more failed"
+	}
+	return fmt.Sprintf("%s, below the minimum of %d per agent. %s with these settings; %sa smaller quantization or more free %s gives more.",
 		context, minimum, full, fewer, memory)
 }
 
@@ -110,8 +118,8 @@ func slotsGivenUp(req *launchRequest, model *placement.ModelProfile, s *placemen
 
 // newContextMinimumNote is contextMinimumNote unless this launch gave that line
 // already.
-func newContextMinimumNote(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, s *placement.Strategy) string {
-	note := contextMinimumNote(model, s, func(context int) (string, bool) {
+func newContextMinimumNote(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, s *placement.Strategy, failed bool) string {
+	note := contextMinimumNote(model, s, failed, func(context int) (string, bool) {
 		opts := placementOptionsFromRequest(req, model, be, cfg.CacheDir)
 		opts.Parallel = s.Parallel
 		return placement.CacheInRAM(caps, model, opts, context)
@@ -155,10 +163,11 @@ func startWithContextFallback(req *launchRequest, cfg *config.Config, model *pla
 	if dry {
 		tag = "[dry-run]"
 	}
+	failed := req != nil && req.contextFallback // a plan with the rules, before this start
 	start := func(s *placement.Strategy, args []string) (*server.Process, *placement.Strategy, []string, error) {
 		p, served, servedArgs, err := startLaunchWithCUDAOOMRecoveryStateMode(req, cfg, model, s, be, caps, args, timeout, memoryRecovery, false, false)
 		if err == nil {
-			if note := newContextMinimumNote(req, cfg, model, be, caps, served); note != "" {
+			if note := newContextMinimumNote(req, cfg, model, be, caps, served, failed); note != "" {
 				fmt.Fprintf(os.Stderr, "%s %s\n", tag, note)
 			}
 		}
@@ -193,7 +202,7 @@ func startWithContextFallback(req *launchRequest, cfg *config.Config, model *pla
 	if planErr != nil {
 		return nil, last, lastArgs, fmt.Errorf("%w (after %w)", planErr, err)
 	}
-	*memoryRecovery = *newLaunchMemoryRecovery()
+	*memoryRecovery, failed = *newLaunchMemoryRecovery(), true
 	if dry {
 		memoryRecovery.dryRun = &dryRunAdmission{}
 	} else {
