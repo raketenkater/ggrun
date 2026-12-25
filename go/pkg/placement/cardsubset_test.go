@@ -102,7 +102,7 @@ func TestCardSubsetTakesTheFewestCardsWithTheBestLinks(t *testing.T) {
 			if !slices.Equal(s.Devices, c.want) {
 				t.Fatalf("devices %v, want %v (%s)", s.Devices, c.want, s.LayoutNote)
 			}
-			if s.ContextSize < cardSubsetContextFloor || !s.ContextAuto || s.KVPlacement != "gpu" || s.NCPUMoE != 0 || s.OTString != "" {
+			if s.ContextSize < AgentContextMinimum || !s.ContextAuto || s.KVPlacement != "gpu" || s.NCPUMoE != 0 || s.OTString != "" {
 				t.Fatalf("plan ctx=%d auto=%v kv=%s ncpumoe=%d ot=%q", s.ContextSize, s.ContextAuto, s.KVPlacement, s.NCPUMoE, s.OTString)
 			}
 			if want := fmt.Sprintf("%d of %d cards", len(c.want), len(c.widths)); !strings.Contains(s.LayoutNote, want) {
@@ -142,7 +142,7 @@ func TestCardSubsetPlanProperties(t *testing.T) {
 			continue
 		}
 		planned++
-		if opts.ContextSize > 0 && s.ContextSize != opts.ContextSize || opts.ContextSize == 0 && s.ContextSize < cardSubsetContextFloor {
+		if opts.ContextSize > 0 && s.ContextSize != opts.ContextSize || opts.ContextSize == 0 && s.ContextSize < AgentContextMinimum {
 			t.Fatalf("context %d for request %d", s.ContextSize, opts.ContextSize)
 		}
 		AnalyzeStrategy(caps, model, s, opts)
@@ -163,7 +163,7 @@ func TestCardSubsetPlanProperties(t *testing.T) {
 			best := slices.IndexFunc(rankCards(caps.GPUs), func(dev int) bool { return slices.Contains(s.Devices, dev) })
 			expertsMB := n * int(model.RoutedExpertLayerBytes[0]>>20)
 			if cut[1] < n || s.Devices[0] != rankCards(caps.GPUs)[best] || !slices.IsSorted(s.Devices[1:]) ||
-				s.ContextSize != cmp.Or(opts.ContextSize, cardSubsetContextFloor) || argvValueOf(argv, "--n-cpu-moe") != strconv.Itoa(n) {
+				s.ContextSize != cmp.Or(opts.ContextSize, AgentContextMinimum) || argvValueOf(argv, "--n-cpu-moe") != strconv.Itoa(n) {
 				t.Fatalf("%d layers in RAM, cut %v, devices %v at %d tokens: %v", n, cut, s.Devices, s.ContextSize, argv)
 			}
 			if s.ReclaimableHostWeightsMB != expertsMB || s.PlannedHostFootprintMB < expertsMB || s.PlannedHostFootprintMB > caps.RAM.FreeMB || s.MMap {
@@ -268,7 +268,7 @@ func TestCardSubsetStatesTheLargestContextThatWouldFit(t *testing.T) {
 		opts.CardSubset.Refused = []CardSubsetRefusal{{Plan: mustCompute(t, caps, model, opts)}}
 		s := mustCompute(t, caps, model, opts)
 		_, tail, _ := strings.Cut(s.LayoutNote, after)
-		if _, err := fmt.Sscanf(tail, "%d tokens is the largest", &said); err != nil || said <= 0 || said >= cardSubsetContextFloor {
+		if _, err := fmt.Sscanf(tail, "%d tokens is the largest", &said); err != nil || said <= 0 || said >= AgentContextMinimum {
 			t.Fatalf("note %q: %v", s.LayoutNote, err)
 		}
 		if largest = cmp.Or(largest, said); said != largest {
@@ -305,14 +305,14 @@ func TestCardSubsetAnswersRefusals(t *testing.T) {
 			case len(s.Devices) == 0:
 				return append(cards, 0), append(contexts, s.ContextSize), inRAM
 			case s.NCPUMoE > 0:
-				if s.ContextSize != cardSubsetContextFloor {
+				if s.ContextSize != AgentContextMinimum {
 					t.Fatalf("%d tokens with experts in RAM", s.ContextSize)
 				}
 				inRAM = append(inRAM, s.NCPUMoE)
 			case len(inRAM) > 0:
 				t.Fatalf("every expert back on the cards after %v layers in RAM", inRAM)
 			case strings.Contains(s.LayoutNote, "the memory check decides"), strings.Contains(s.LayoutNote, "another split of the same cards"):
-				if asked++; asked > 2 || s.ContextSize != cardSubsetContextFloor {
+				if asked++; asked > 2 || s.ContextSize != AgentContextMinimum {
 					t.Fatalf("question %d to the memory check, %d tokens", asked, s.ContextSize)
 				}
 			case len(cards) > 0 && cards[len(cards)-1] == len(s.Devices) && s.ContextSize >= contexts[len(contexts)-1]:
@@ -335,11 +335,11 @@ func TestCardSubsetAnswersRefusals(t *testing.T) {
 		if !slices.IsSorted(append([]int{}, cards[:len(cards)-1]...)) || cards[0] != 3 || cards[1] != 3 || cards[len(cards)-1] != 0 || !slices.Contains(cards, 4) || !slices.Contains(cards, 5) {
 			t.Fatalf("cards %v contexts %v", cards, contexts)
 		}
-		if low := slices.Min(contexts[:len(contexts)-1]); low < cardSubsetContextFloor {
+		if low := slices.Min(contexts[:len(contexts)-1]); low < AgentContextMinimum {
 			t.Fatalf("went below the floor: %v", contexts)
 		}
 		// One context step for the learnt shortage, one halfway, one at the floor.
-		if cards[3] != 3 || cards[4] == 3 || contexts[1] != 261120 || contexts[3] != cardSubsetContextFloor {
+		if cards[3] != 3 || cards[4] == 3 || contexts[1] != 261120 || contexts[3] != AgentContextMinimum {
 			t.Fatalf("cards %v contexts %v", cards, contexts)
 		}
 		// The other cards take what the refused one has no room for.

@@ -146,14 +146,14 @@ func TestStagedPrefillUBatchRaiseReservesMicrobatchBeforeAutoContext(t *testing.
 		// Short on CUDA0 at the planned context.
 		"512:262144": `CUDA0 4000 200 9000\nCUDA1 10000 5100 2400\n`,
 		// Fits at the floor. The line through both answers crosses 10,976 MiB
-		// (12,000 less the unmeasured-growth reserve) at 198,773 tokens,
-		// 198,656 on the granule.
-		"512:131072": `CUDA0 4000 100 4500\nCUDA1 10000 2550 1200\n`,
-		"512:198656": `CUDA0 4000 152 6820\nCUDA1 10000 3865 1819\n`,
+		// (12,000 less the unmeasured-growth reserve) at 220,247 tokens,
+		// 220,160 on the granule.
+		"512:204800": `CUDA0 4000 156 6000\nCUDA1 10000 3984 1875\n`,
+		"512:220160": `CUDA0 4000 168 6800\nCUDA1 10000 4283 2016\n`,
 		"256":        `CUDA0 4000 2000 2200\nCUDA1 10000 5020 2100\n`,
 	})
-	if ub, ctx := stagedPrefillUBatchRaise(fit, args, current, cfg, caps, model, s, "llama", []int{512, 256}, true); ub != 512 || ctx != 198656 {
-		t.Fatalf("auto context: ubatch %d at %d, want 512 at 198656", ub, ctx)
+	if ub, ctx := stagedPrefillUBatchRaise(fit, args, current, cfg, caps, model, s, "llama", []int{512, 256}, true); ub != 512 || ctx != 220160 {
+		t.Fatalf("auto context: ubatch %d at %d, want 512 at 220160", ub, ctx)
 	}
 	if ub, ctx := stagedPrefillUBatchRaise(fit, args, current, cfg, caps, model, s, "llama", []int{512, 256}, false); ub != 256 || ctx != 262144 {
 		t.Fatalf("explicit context shrank: ubatch %d at %d", ub, ctx)
@@ -161,7 +161,7 @@ func TestStagedPrefillUBatchRaiseReservesMicrobatchBeforeAutoContext(t *testing.
 	// Short even at minRaiseContext: fall back to a smaller rung.
 	floor := fakeUBatchOracle(t, map[string]string{
 		"512:262144": `CUDA0 4000 200 9000\nCUDA1 10000 5100 2400\n`,
-		"512:131072": `CUDA0 4000 100 7000\nCUDA1 10000 2550 1200\n`,
+		"512:204800": `CUDA0 4000 156 7000\nCUDA1 10000 3984 1875\n`,
 		"256":        `CUDA0 4000 2000 2200\nCUDA1 10000 5020 2100\n`,
 	})
 	if ub, _ := stagedPrefillUBatchRaise(floor, args, current, cfg, caps, model, s, "llama", []int{512, 256}, true); ub != 256 {
@@ -345,20 +345,20 @@ func TestStagedPrefillUBatchRaiseIsStableAcrossRelaunches(t *testing.T) {
 	}
 	fit := fakeUBatchOracle(t, map[string]string{
 		"1024:262144": `CUDA0 4000 200 15000\nCUDA1 10000 5100 2400\n`,
-		"1024:198656": `CUDA0 4000 152 13640\nCUDA1 10000 3865 2400\n`,
-		"1024:131072": `CUDA0 4000 100 8100\nCUDA1 10000 2550 1200\n`,
+		"1024:220160": `CUDA0 4000 168 13600\nCUDA1 10000 4283 2400\n`,
+		"1024:204800": `CUDA0 4000 156 8100\nCUDA1 10000 3984 1875\n`,
 		"512:262144":  `CUDA0 4000 200 9000\nCUDA1 10000 5100 2400\n`,
-		"512:131072":  `CUDA0 4000 100 4500\nCUDA1 10000 2550 1200\n`,
-		"512:198656":  `CUDA0 4000 152 6820\nCUDA1 10000 3865 1819\n`,
+		"512:204800":  `CUDA0 4000 156 6000\nCUDA1 10000 3984 1875\n`,
+		"512:220160":  `CUDA0 4000 168 6800\nCUDA1 10000 4283 2016\n`,
 	})
 	s.ContextSize = 262144
 	args := []string{"llama-server", "-m", model.Path, "-c", "262144", "-b", "2048", "-ub", "64"}
 	ub, ctx := stagedPrefillUBatchRaise(fit, args, current, cfg, caps, model, s, "llama", []int{1024, 512}, true)
-	if ub != 512 || ctx != 198656 {
-		t.Fatalf("first launch: ubatch %d at %d, want 512 at 198656", ub, ctx)
+	if ub != 512 || ctx != 220160 {
+		t.Fatalf("first launch: ubatch %d at %d, want 512 at 220160", ub, ctx)
 	}
 	s.ContextSize, s.UBatchSize = ctx, ub
-	args = []string{"llama-server", "-m", model.Path, "-c", "198656", "-b", "2048", "-ub", "512"}
+	args = []string{"llama-server", "-m", model.Path, "-c", "220160", "-b", "2048", "-ub", "512"}
 	if again, _ := stagedPrefillUBatchRaise(fit, args, current, cfg, caps, model, s, "llama", []int{1024}, true); again != 0 {
 		t.Fatalf("relaunch raised again to %d", again)
 	}

@@ -379,9 +379,9 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 11,
+        "candidate_count": 9,
         "feasible_count": 0,
-        "unmeasured_count": 11,
+        "unmeasured_count": 9,
         "min_batch": 2048,
         "max_batch": 2048,
         "min_ubatch": 128,
@@ -1060,9 +1060,9 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 7,
+        "candidate_count": 5,
         "feasible_count": 0,
-        "unmeasured_count": 7,
+        "unmeasured_count": 5,
         "min_batch": 2048,
         "max_batch": 2048,
         "min_ubatch": 512,
@@ -1282,12 +1282,12 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 8,
+        "candidate_count": 6,
         "feasible_count": 0,
-        "unmeasured_count": 8,
+        "unmeasured_count": 6,
         "min_batch": 2048,
         "max_batch": 2048,
-        "min_ubatch": 128,
+        "min_ubatch": 256,
         "max_ubatch": 2048,
         "min_parallel": 1,
         "max_parallel": 3,
@@ -1528,12 +1528,12 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 8,
+        "candidate_count": 6,
         "feasible_count": 0,
-        "unmeasured_count": 8,
+        "unmeasured_count": 6,
         "min_batch": 2048,
         "max_batch": 2048,
-        "min_ubatch": 128,
+        "min_ubatch": 256,
         "max_ubatch": 2048,
         "min_parallel": 1,
         "max_parallel": 3,
@@ -1757,12 +1757,12 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 7,
+        "candidate_count": 5,
         "feasible_count": 0,
-        "unmeasured_count": 7,
+        "unmeasured_count": 5,
         "min_batch": 2048,
         "max_batch": 2048,
-        "min_ubatch": 128,
+        "min_ubatch": 256,
         "max_ubatch": 2048,
         "min_parallel": 1,
         "max_parallel": 1,
@@ -3280,9 +3280,9 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 11,
+        "candidate_count": 9,
         "feasible_count": 0,
-        "unmeasured_count": 11,
+        "unmeasured_count": 9,
         "min_batch": 2048,
         "max_batch": 2048,
         "min_ubatch": 128,
@@ -3821,9 +3821,9 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 29,
+        "candidate_count": 27,
         "feasible_count": 0,
-        "unmeasured_count": 29,
+        "unmeasured_count": 27,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,

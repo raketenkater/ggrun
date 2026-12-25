@@ -838,7 +838,8 @@ func relativeIntegerDistance(value, baseline int) int {
 //     is where the trade exists at all;
 //   - only downward, and never below half the base window, so a candidate cannot
 //     collapse the session's working set;
-//   - never below contextMinimum per slot, the same floor the slot search uses.
+//   - never below AgentContextMinimum per slot, which an automatic context
+//     gives up only on a machine that cannot hold it.
 //
 // CTXFLOOR is the reason for the last two: at 16,384 a six-turn session
 // truncated to five turns and looked fastest because it did less work.
@@ -867,7 +868,7 @@ func calibrationContextNeighbors(base *Strategy, opts Options) []int {
 	if slots <= 0 {
 		slots = 1
 	}
-	floor := contextMinimum * slots
+	floor := AgentContextMinimum * slots
 	if half := base.ContextSize / 2; floor < half {
 		floor = half
 	}
@@ -912,7 +913,7 @@ func calibrationParallelNeighbors(base *Strategy, opts Options) []int {
 	}
 	minPerSlot := opts.ParallelSlotTarget
 	if minPerSlot <= 0 {
-		minPerSlot = contextMinimum
+		minPerSlot = LastResortContext
 	}
 	maxParallel := base.ContextSize / minPerSlot
 	if maxParallel > 8 {

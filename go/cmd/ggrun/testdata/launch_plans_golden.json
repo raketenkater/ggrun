@@ -559,9 +559,9 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 6,
+        "candidate_count": 4,
         "feasible_count": 0,
-        "unmeasured_count": 6,
+        "unmeasured_count": 4,
         "min_batch": 2048,
         "max_batch": 2048,
         "min_ubatch": 128,
@@ -896,9 +896,9 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 6,
+        "candidate_count": 4,
         "feasible_count": 0,
-        "unmeasured_count": 6,
+        "unmeasured_count": 4,
         "min_batch": 2048,
         "max_batch": 2048,
         "min_ubatch": 512,
@@ -1331,9 +1331,9 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 7,
+        "candidate_count": 5,
         "feasible_count": 0,
-        "unmeasured_count": 7,
+        "unmeasured_count": 5,
         "min_batch": 2048,
         "max_batch": 2048,
         "min_ubatch": 512,
@@ -2225,9 +2225,9 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 11,
+        "candidate_count": 9,
         "feasible_count": 0,
-        "unmeasured_count": 11,
+        "unmeasured_count": 9,
         "min_batch": 2048,
         "max_batch": 2048,
         "min_ubatch": 128,
@@ -2888,9 +2888,9 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 8,
+        "candidate_count": 6,
         "feasible_count": 0,
-        "unmeasured_count": 8,
+        "unmeasured_count": 6,
         "min_batch": 2048,
         "max_batch": 2048,
         "min_ubatch": 128,

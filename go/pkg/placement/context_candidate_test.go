@@ -82,15 +82,15 @@ func TestBothAutomaticContextSignalsAreHonoured(t *testing.T) {
 func TestContextCandidatesRespectTheFloor(t *testing.T) {
 	auto := Options{AutoContextMax: 1048576}
 	// A window already at the minimum has nothing safe below it.
-	small := calibrationContextNeighbors(moeBase(contextMinimum, 42, 1), auto)
+	small := calibrationContextNeighbors(moeBase(AgentContextMinimum, 42, 1), auto)
 	for _, c := range small {
-		if c < contextMinimum {
-			t.Errorf("candidate %d fell below contextMinimum %d", c, contextMinimum)
+		if c < AgentContextMinimum {
+			t.Errorf("candidate %d fell below AgentContextMinimum %d", c, AgentContextMinimum)
 		}
 	}
 	// With four slots the per-slot floor scales with the slot count.
 	for _, c := range calibrationContextNeighbors(moeBase(400000, 42, 4), auto) {
-		if c < contextMinimum*4 {
+		if c < AgentContextMinimum*4 {
 			t.Errorf("candidate %d fell below the four-slot floor", c)
 		}
 	}

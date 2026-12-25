@@ -1405,7 +1405,7 @@ func autoContextCapForSlots(model *ModelProfile, opts Options, slots int) int {
 }
 
 func autoContextFloor(model *ModelProfile, capContext int) int {
-	floor := contextMinimum
+	floor := LastResortContext
 	native := 0
 	if model != nil {
 		native = model.CTXTrain
@@ -1437,7 +1437,7 @@ func autoContextParallelShapes(opts Options, floorContext, capContext int) []aut
 
 	target := opts.ParallelSlotTarget
 	if target <= 0 {
-		target = contextMinimum
+		target = AgentContextMinimum
 	}
 	out := make([]autoContextParallelShape, 0, slots+1)
 	for n := slots; n >= 1; n-- {
@@ -6482,9 +6482,14 @@ func spreadDecodeCostRatio(caps *detect.Capabilities, weightsMB, combinedMB, per
 	return spreadTime / singleTime
 }
 
-// contextMinimum is the smallest window auto-sizing will settle for before it
-// tries a more compact KV type instead.
-const contextMinimum = 32768
+// AgentContextMinimum is the context every agent (server slot) gets at least
+// when the context is automatic, unless the model's own limit is smaller. It
+// is the length a long agent session needs.
+const AgentContextMinimum = 204800
+
+// LastResortContext is the smallest window auto-sizing will settle for on a
+// machine that cannot hold AgentContextMinimum.
+const LastResortContext = 32768
 
 // contextGranularity is the boundary an auto-sized context is rounded down to.
 // llama.cpp accepts any n_ctx, so this only keeps slot arithmetic and logs tidy.
@@ -6498,11 +6503,11 @@ const contextGranularity = 1024
 // thrown away. ggrun sizes for agentic sessions where the window IS the product,
 // so take what fits rather than the nearest round number below it.
 func maxContextForBudget(capCtx int) int {
-	if capCtx < contextMinimum {
+	if capCtx < LastResortContext {
 		return 0
 	}
 	ctx := capCtx / contextGranularity * contextGranularity
-	if ctx < contextMinimum {
+	if ctx < LastResortContext {
 		return 0
 	}
 	return ctx

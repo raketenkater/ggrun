@@ -3204,7 +3204,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		// per-sequence limit, applied by placement for each candidate slot count.
 		autoContextMax = 1048576
 		if model.CTXTrain <= 0 && model.ContextSize <= 0 {
-			autoContextMax = 131072
+			autoContextMax = placement.AgentContextMinimum
 		}
 	}
 	samplingProfile := requestSamplingProfile(req, model)

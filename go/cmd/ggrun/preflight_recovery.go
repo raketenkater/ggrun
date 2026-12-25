@@ -406,7 +406,7 @@ const contextRecoveryGranuleTokens = 1024
 // contextRecoveryFloorTokens is the smallest window a context-based recovery may
 // leave. It matches the floor automaticContextRecoveryTarget already applies, so
 // the two context levers agree on what counts as a usable result.
-const contextRecoveryFloorTokens = 32768
+const contextRecoveryFloorTokens = placement.LastResortContext
 
 // acceptContext records the shape an exact preflight proved fits. Only
 // measured evidence may be recorded; a planner estimate is not proof.
@@ -1289,7 +1289,7 @@ func automaticContextRecoveryTargetWithKV(req *launchRequest, current *placement
 	if currentCtx <= 0 {
 		currentCtx = current.ContextSize
 	}
-	minimum := 32768
+	minimum := placement.LastResortContext
 	if req.ClaudeCode {
 		slots := maxPreflightInt(current.Parallel, 1)
 		minimum = maxPreflightInt(minimum, slots*claudeSlotMin)

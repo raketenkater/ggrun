@@ -1702,12 +1702,12 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 7,
+        "candidate_count": 5,
         "feasible_count": 0,
-        "unmeasured_count": 7,
+        "unmeasured_count": 5,
         "min_batch": 2048,
         "max_batch": 2048,
-        "min_ubatch": 128,
+        "min_ubatch": 256,
         "max_ubatch": 2048,
         "min_parallel": 1,
         "max_parallel": 1,
@@ -1979,7 +1979,7 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 7,
+        "candidate_count": 5,
         "feasible_count": 0,
         "unmeasured_count": 1,
         "min_batch": 2048,
@@ -2572,9 +2572,9 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 34,
+        "candidate_count": 32,
         "feasible_count": 0,
-        "unmeasured_count": 34,
+        "unmeasured_count": 32,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,

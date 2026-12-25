@@ -549,17 +549,17 @@ func TestClaudeCodeParallelIsFeaturePolicyForDeepseek4(t *testing.T) {
 		t.Fatalf("explicit Claude Code context must win, got %d", got)
 	}
 	be = &backendInfo{Tag: "ik_llama"}
-	// Unknown metadata gets a portable 131072 ceiling. The full fit search—not
-	// option construction—selects the two 65k slots it can support, so every
-	// candidate is accounted under its actual parallel key.
+	// Unknown metadata gets the minimum per agent as a portable ceiling. The full
+	// fit search—not option construction—selects the slots it can support, so
+	// every candidate is accounted under its actual parallel key.
 	opts = placementOptionsFromRequest(req, &placement.ModelProfile{ModelArch: "qwen3moe"}, be, t.TempDir())
 	if opts.Parallel != 4 || !opts.AutoParallel {
 		t.Fatalf("claude-code should pass a four-slot automatic ceiling into fit, got parallel=%d auto=%t",
 			opts.Parallel, opts.AutoParallel)
 	}
-	if opts.ContextSize != 0 || opts.AutoContextMax != 131072 {
-		t.Fatalf("unknown model fit should remain unresolved under the portable 131072 cap, got ctx=%d cap=%d",
-			opts.ContextSize, opts.AutoContextMax)
+	if opts.ContextSize != 0 || opts.AutoContextMax != placement.AgentContextMinimum {
+		t.Fatalf("unknown model fit should remain unresolved under the portable %d cap, got ctx=%d cap=%d",
+			placement.AgentContextMinimum, opts.ContextSize, opts.AutoContextMax)
 	}
 }
 

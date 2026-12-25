@@ -104,7 +104,7 @@ func TestCardSubsetAsksBeforeExpertsGoToRAM(t *testing.T) {
 	}{{[]int{8}, 500}, {[]int{8, 4, 16}, 1750}} {
 		caps, model, opts := subsetTestCaps(c.widths...), subsetTestModel(48, c.expertMB), subsetTestOptions(t)
 		s := mustCompute(t, caps, model, opts)
-		if s.NCPUMoE != 0 || len(s.Devices) != len(c.widths) || s.ContextSize != cardSubsetContextFloor || !strings.Contains(s.LayoutNote, asks) {
+		if s.NCPUMoE != 0 || len(s.Devices) != len(c.widths) || s.ContextSize != AgentContextMinimum || !strings.Contains(s.LayoutNote, asks) {
 			t.Fatalf("%d cards: %v with %d layers in RAM, %d tokens (%s)", len(c.widths), s.Devices, s.NCPUMoE, s.ContextSize, s.LayoutNote)
 		}
 		typed := opts
@@ -191,7 +191,7 @@ func TestCardSubsetSlotsShareTheMinimum(t *testing.T) {
 	model.MeasuredKVBytesPerTok = map[string]float64{"f16": 520 * 1024, "q8_0": 260 * 1024}
 	opts.Parallel, opts.VerifiedConfigScopeKey = 2, "launch-scope"
 	shared := func(s *Strategy) bool {
-		return len(s.Devices) == 3 && s.NCPUMoE == 0 && s.Parallel == 2 && s.ContextSize >= cardSubsetContextFloor &&
+		return len(s.Devices) == 3 && s.NCPUMoE == 0 && s.Parallel == 2 && s.ContextSize >= AgentContextMinimum &&
 			strings.Contains(s.LayoutNote, fmt.Sprintf("each of the 2 slots gets %d tokens, below the minimum of 204800", s.ContextSize/2))
 	}
 	first := mustCompute(t, caps, model, opts)
@@ -214,7 +214,7 @@ func TestCardSubsetSlotsShareTheMinimum(t *testing.T) {
 	// Refused with the whole minimum, that plan is the next one; refused itself, it
 	// gives up context.
 	whole := *first
-	whole.ContextSize, whole.NCPUMoE = 2*cardSubsetContextFloor, 3
+	whole.ContextSize, whole.NCPUMoE = 2*AgentContextMinimum, 3
 	opts.CardSubset.Refused = []CardSubsetRefusal{{Plan: &whole, ShortMB: map[int]int{0: 60000}}}
 	if s := mustCompute(t, caps, model, opts); !slices.Equal(s.Args("m.gguf", 1), first.Args("m.gguf", 1)) {
 		t.Fatalf("after a refused %d tokens: %v (%s)", whole.ContextSize, s.Args("m.gguf", 1), s.LayoutNote)
@@ -235,13 +235,13 @@ func TestCardSubsetSlotsShareTheMinimum(t *testing.T) {
 		if len(s.Devices) == 0 {
 			break
 		}
-		if seen[argv] || len(seen) > 40 || s.ContextSize >= 2*cardSubsetContextFloor && last < 2*cardSubsetContextFloor {
+		if seen[argv] || len(seen) > 40 || s.ContextSize >= 2*AgentContextMinimum && last < 2*AgentContextMinimum {
 			t.Fatalf("plan %d with %d tokens after %d comes back: %s", len(seen), s.ContextSize, last, argv)
 		}
 		seen[argv], last = true, s.ContextSize
 		opts.CardSubset.Refused = append(opts.CardSubset.Refused, CardSubsetRefusal{Plan: s, ShortMB: map[int]int{s.Devices[0]: 2000}})
 	}
-	if last >= 2*cardSubsetContextFloor || last < cardSubsetContextFloor {
+	if last >= 2*AgentContextMinimum || last < AgentContextMinimum {
 		t.Fatalf("the last of %d plans on the cards has %d tokens", len(seen), last)
 	}
 }
@@ -301,7 +301,7 @@ func TestHostExpertsUseEveryCardAndFewLayers(t *testing.T) {
 		if n > 2 {
 			want = slices.Concat([]int{2, 0, 1}, want[3:])
 		}
-		if !slices.Equal(s.Devices, want) || s.NCPUMoE < 1 || s.NCPUMoE >= last || s.ContextSize != cardSubsetContextFloor || !s.ContextAuto || s.KVPlacement != "gpu" {
+		if !slices.Equal(s.Devices, want) || s.NCPUMoE < 1 || s.NCPUMoE >= last || s.ContextSize != AgentContextMinimum || !s.ContextAuto || s.KVPlacement != "gpu" {
 			t.Fatalf("%d cards: devices %v, %d layers in RAM after %d, %d tokens (%s)", n, s.Devices, s.NCPUMoE, last, s.ContextSize, s.LayoutNote)
 		}
 		last = s.NCPUMoE
@@ -383,7 +383,7 @@ func TestHostExpertsLeaveTheLaunchItsRoom(t *testing.T) {
 func TestHostExpertsTakeASmallStep(t *testing.T) {
 	caps, model, opts := hostSubsetTest(t, 8)
 	caps.GPUs[0].VRAMUsedMB = caps.GPUs[0].VRAMTotalMB - 13000
-	if s := mustCompute(t, caps, model, opts); s.UBatchSize != 256 || len(s.Devices) != 1 || s.ContextSize != cardSubsetContextFloor {
+	if s := mustCompute(t, caps, model, opts); s.UBatchSize != 256 || len(s.Devices) != 1 || s.ContextSize != AgentContextMinimum {
 		t.Fatalf("step %d on %v with %d tokens (%s)", s.UBatchSize, s.Devices, s.ContextSize, s.LayoutNote)
 	}
 }
@@ -442,7 +442,7 @@ func TestCardSubsetMinimumCountsPerSlot(t *testing.T) {
 		caps, model, opts := subsetTestCaps(8, 8, 4, 4, 16), subsetTestModel(48, c.expertMB), subsetTestOptions(t)
 		opts.Parallel, opts.AutoParallel, opts.ParallelSlotTarget = max(c.typed, c.auto), c.auto > 0, 65536
 		s := mustCompute(t, caps, model, opts)
-		if len(s.Devices) != c.cards || s.Parallel != c.slots || s.ContextSize < max(1, c.typed)*cardSubsetContextFloor || s.NCPUMoE > 0 != c.inRAM {
+		if len(s.Devices) != c.cards || s.Parallel != c.slots || s.ContextSize < max(1, c.typed)*AgentContextMinimum || s.NCPUMoE > 0 != c.inRAM {
 			t.Errorf("%d MiB for %d typed or %d automatic slots: %d cards, %d slots, %d tokens, %d layers in RAM (%s)", c.expertMB, c.typed, c.auto,
 				len(s.Devices), s.Parallel, s.ContextSize, s.NCPUMoE, s.LayoutNote)
 		}

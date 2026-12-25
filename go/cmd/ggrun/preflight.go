@@ -2155,8 +2155,8 @@ func placementKey(s *placement.Strategy) string {
 }
 
 // minRaiseContext keeps a microbatch raise from shrinking an automatic context
-// below a long agent session: the longest recorded one held ~129k tokens.
-const minRaiseContext = 131072
+// below the minimum per agent.
+const minRaiseContext = placement.AgentContextMinimum
 
 // raiseUnmeasuredGrowthMB is kept free on each device for a raised rung whose
 // runtime growth has not been measured: CUDA pool temporaries and lazily
