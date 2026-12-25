@@ -186,6 +186,7 @@ func TestPlanFollowsTheBackendsOwnCacheSwitch(t *testing.T) {
 		{nil, "gpu"},
 		{[]string{"-nkvo"}, "cpu"},
 		{[]string{"--no-kv-offload"}, "cpu"},
+		{[]string{"--kv-offload=off"}, "cpu"},
 		{[]string{"--no-kv-offload", "-kvo"}, "gpu"},
 		{[]string{"--kv-placement", "cpu", "--kv-offload"}, "cpu"},
 	} {
@@ -199,6 +200,9 @@ func TestPlanFollowsTheBackendsOwnCacheSwitch(t *testing.T) {
 			plan, err := placement.Compute(caps, model, placementOptionsFromRequest(req, model, goldenPlanBackend(t, ""), t.TempDir()))
 			if err != nil || plan.KVPlacement != tc.want {
 				t.Errorf("the cache is planned on %+v, want %s: %v", plan, tc.want, err)
+			}
+			if flags := unplannedFlags(req.ExtraArgs); len(flags) > 0 {
+				t.Errorf("the launch says that it plans without %v", flags)
 			}
 		})
 	}

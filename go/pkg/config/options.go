@@ -141,7 +141,7 @@ var Options = []Option{
 	{Name: "context-shift", Group: "Context and cache", Label: "Context shift", Kind: Switch, Automatic: "off where the backend allows it",
 		Help: "drop the oldest part of a full context instead of an error", Flags: []string{"--context-shift"}, NoValue: []string{"--no-context-shift"}, Key: "CONTEXT_SHIFT", Screen: AdvancedScreen, Route: PassedOn, Unplanned: true},
 	{Name: "kv-offload", Group: "Context and cache", Label: "Cache offload", Kind: Switch, Automatic: "follows KV placement",
-		Help: "the server's own switch for the cache on the GPU", Flags: []string{"--kv-offload", "-kvo"}, NoValue: []string{"--no-kv-offload", "-nkvo"}, NoKey: placesEveryModel, Screen: OneLaunchScreen, Route: PassedOn, Unplanned: true},
+		Help: "the server's own switch for the cache on the GPU", Flags: []string{"--kv-offload", "-kvo"}, NoValue: []string{"--no-kv-offload", "-nkvo"}, NoKey: placesEveryModel, Screen: OneLaunchScreen, Route: PassedOn},
 
 	{Name: "batch-size", Group: "Batch and threads", Label: "Batch", Kind: Number, Min: 1, Automatic: "2048 to 8192, by what fits one card",
 		Help: "prompt tokens handed over at once", Flags: []string{"--batch-size", "-b"}, Key: "BATCH_SIZE", Screen: AdvancedScreen},
