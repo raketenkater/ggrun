@@ -60,6 +60,7 @@
 
 ### Fixed
 
+- A dense model with its KV cache in RAM gets a prompt cache sized for what that cache leaves free, not for the whole RAM.
 - A `ggrun` started inside Claude Code no longer takes over the relaunch markers of the launch that serves it.
 - The dry run prints the server command with the loading flags the start passes (`--load-mode`).
 - After an engine update the first-start check runs again, also when the server command is unchanged.

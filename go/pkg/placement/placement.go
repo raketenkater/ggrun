@@ -6417,6 +6417,10 @@ func computeCRAM(caps *detect.Capabilities, model *ModelProfile, s *Strategy, to
 		if ramOnCPU < 0 {
 			ramOnCPU = 0
 		}
+		if s.Type == DenseCPUOffload && s.KVPlacement == "cpu" {
+			// The KV cache is in the same RAM.
+			ramOnCPU += residentHostFootprintMB(model, s.UBatchSize, totalSizeMB, kvTotalMB, s.MaxCheckpoints, s.Parallel, s.ContextSize, s.MeasuredCheckpointMB)
+		}
 		ramAfterLoad = caps.RAM.FreeMB - ramOnCPU
 	}
 	if ramAfterLoad < 0 {

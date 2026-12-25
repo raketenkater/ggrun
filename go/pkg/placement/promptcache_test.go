@@ -152,3 +152,17 @@ func TestRefreshRuntimeCachePolicyKeepsTheChosenPlan(t *testing.T) {
 		t.Fatal("refresh mutated the chosen strategy")
 	}
 }
+
+// A dense plan with its KV cache in RAM has both caches there: together they must
+// not take more than is free.
+func TestPromptCacheLeavesRoomForAKVCacheInRAM(t *testing.T) {
+	caps, model, opts := minimumTestCaps(24000, 12000), minimumTestDense(6000, 262144), minimumTestOptions(t)
+	opts.ContextSize, opts.KVPlacement = 131072, "cpu"
+	s, err := Compute(caps, model, opts)
+	if err != nil || s.Type != DenseCPUOffload || s.CRAM == 0 {
+		t.Fatalf("the case needs a dense plan with both caches in RAM: %+v, %v", s, err)
+	}
+	if kvMB := computeKVTotalMB(model, s.ContextSize, s.KVType, false); kvMB < caps.RAM.FreeMB/3 || kvMB+s.CRAM > caps.RAM.FreeMB*9/10 {
+		t.Errorf("KV cache %d MiB and prompt cache %d MiB in %d MiB of free RAM", kvMB, s.CRAM, caps.RAM.FreeMB)
+	}
+}
