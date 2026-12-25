@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/raketenkater/ggrun/pkg/config"
+	"github.com/raketenkater/ggrun/pkg/placement"
 )
 
 // launchFlag describes one flag of parseLaunchArgs. value: it takes an
@@ -161,6 +162,94 @@ func inPlaceOf(own, set []string) []string {
 		return o.Opposite(own[0])
 	}
 	return own
+}
+
+// fitSavedFlags puts the server's options of the config file into the words of
+// this backend. What the backend or the model cannot do is left out and named:
+// a setting never stops a launch. A typed flag stays as it is.
+func fitSavedFlags(req *launchRequest, model *placement.ModelProfile, be *backendInfo) {
+	var args []string
+	saved := map[string]bool{}
+	for _, g := range flagGroups(req.savedFlags) {
+		o, _ := config.OptionByFlag(g[0])
+		saved[o.Name] = true
+		words, why := savedWords(o, g, model, be)
+		if why != "" {
+			printConfigNote(o.Key + " is left out: " + why)
+		}
+		if o.Name == "lazy-mode" { // placement writes this flag
+			req.SparseLookupLazy = ""
+			if len(words) > 0 {
+				applyNativeLazyMode(req, words, 0)
+			}
+			continue
+		}
+		args = append(args, words...)
+	}
+	req.ExtraArgs = append(args, withoutOptions(req.ExtraArgs, saved)...)
+}
+
+// savedWords is a saved server flag as this backend reads it, or why it cannot.
+func savedWords(o config.Option, set []string, model *placement.ModelProfile, be *backendInfo) (words []string, why string) {
+	switch o.Name {
+	case "lazy-mode":
+		capability, _, _ := sparseLookupCapabilityFor(be, model)
+		if set[1] == "on" && model != nil && model.SparseLookupBytes > 0 && capability != placement.SparseLookupFileBacked {
+			return nil, "this backend has no proven way to read the model's lookup table from disk"
+		}
+		return set, ""
+	case "context-shift":
+		if set[0] == o.Flags[0] && placement.HasRecurrentState(model) {
+			return nil, "this model cannot drop a part of its context"
+		}
+	case "verbosity":
+		if be.IsIK {
+			return nil, "at a log level ik_llama writes every request into its log"
+		}
+	}
+	if strings.TrimSpace(be.Help) == "" { // unknown, not unsupported
+		return set, ""
+	}
+	spellings := o.Flags
+	if slices.Contains(o.NoValue, set[0]) {
+		spellings = o.NoValue
+	}
+	for _, flag := range spellings {
+		if !helpHasExactFlag(be.Help, flag) {
+			continue
+		}
+		words = append([]string{flag}, set[1:]...)
+		if len(set) == 1 && strings.Contains(be.Help, flag+" (auto|on|off") { // ik_llama's --context-shift
+			words = append(words, "on")
+		}
+		return words, ""
+	}
+	return nil, "this backend has no " + set[0]
+}
+
+// dropSavedFlag leaves out the option of the config file that the backend
+// refused, and names it. It reports false for any other flag.
+func dropSavedFlag(req *launchRequest, flag, diagnostic string) bool {
+	o, _ := config.OptionByFlag(flag)
+	refused := map[string]bool{o.Name: true}
+	kept := withoutOptions(req.savedFlags, refused)
+	if len(kept) == len(req.savedFlags) {
+		return false
+	}
+	req.savedFlags, req.ExtraArgs = kept, withoutOptions(req.ExtraArgs, refused)
+	printConfigNote(o.Key + " is left out: " + diagnostic)
+	return true
+}
+
+// withoutOptions is a server command without the flags of these options.
+func withoutOptions(args []string, names map[string]bool) []string {
+	var out []string
+	for _, g := range flagGroups(args) {
+		if !names[flagOption(g[0])] {
+			out = append(out, g...)
+		}
+	}
+	return out
 }
 
 // flagGroups splits a server command into its flags, each with its value.

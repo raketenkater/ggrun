@@ -541,9 +541,13 @@ var configNotes sync.Map // the lines printed so far
 // once: a launch parses its arguments more than once.
 func printConfigNotes(cfg *config.Config) {
 	for _, note := range cfg.Notes() {
-		if _, printed := configNotes.LoadOrStore(note, true); !printed {
-			fmt.Fprintln(os.Stderr, "[config] "+note)
-		}
+		printConfigNote(note)
+	}
+}
+
+func printConfigNote(note string) {
+	if _, printed := configNotes.LoadOrStore(note, true); !printed {
+		fmt.Fprintln(os.Stderr, "[config] "+note)
 	}
 }
 
@@ -1010,6 +1014,10 @@ type launchRequest struct {
 	// config is the config this request was parsed with. It holds the flags that
 	// set a config value, so it is never saved.
 	config *config.Config
+	// savedFlags are the server's flags that came from the config file, in
+	// ggrun's spelling. ExtraArgs holds them as the backend reads them
+	// (fitSavedFlags).
+	savedFlags []string
 }
 
 const (
@@ -1064,6 +1072,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 		SupportOnline:        cfg.SupportOnline,
 		ClaudePenalties:      cfg.ClaudePenalties,
 		ExtraArgs:            passedOn,
+		savedFlags:           slices.Clone(passedOn),
 		config:               cfg,
 		contextFallback:      os.Getenv(contextFallbackEnv) != "",
 	}
@@ -6949,6 +6958,7 @@ func applyBackendFeatureCompatibility(req *launchRequest, model *placement.Model
 		arch = strings.TrimSpace(model.ModelArch)
 	}
 	isDeepSeek4IK := strings.EqualFold(arch, "deepseek4") && be.IsIK
+	fitSavedFlags(req, model, be)
 	if model != nil {
 		model.FullContextWindowedKV = backendHasNoWindowedKV(be, model)
 		model.ByteWeightedLayerSplit = backendSplitsLayersByBytes(be)

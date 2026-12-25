@@ -70,32 +70,75 @@ func serverValue(t *testing.T, argv []string, spellings ...string) string {
 	return value
 }
 
+// serverSwitch is "on" or "off" when the server gets a switch, which stands in
+// its command once.
+func serverSwitch(t *testing.T, argv []string, o config.Option) string {
+	t.Helper()
+	var found []string
+	for _, arg := range argv {
+		switch {
+		case slices.Contains(o.Flags, arg):
+			found = append(found, "on")
+		case slices.Contains(o.NoValue, arg):
+			found = append(found, "off")
+		}
+	}
+	if len(found) > 1 {
+		t.Errorf("%s is %d times in the server's command: %v", o.Name, len(found), argv)
+	}
+	return strings.Join(found, " ")
+}
+
+// serverOptions are the options that reach the server's command as a flag of
+// their own.
+var serverOptions = []struct {
+	option     string
+	file, flag string // two values; the first is not the automatic one
+	typedAuto  string // what a typed "auto" gives; "" is the automatic value
+	host       oneLaunchHost
+	model      func() *placement.ModelProfile
+}{
+	{"ubatch-size", "256", "128", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"flash-attn", "off", "auto", "auto", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"op-offload", "off", "on", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"cpu-range", "0-1", "0-3", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"context-shift", "on", "off", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"threads-batch", "3", "5", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"spec-draft-n-max", "5", "7", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"spec-draft-ngl", "5", "7", "auto", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"mlock", "on", "off", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"lazy-mode", "off", "on", "", oneLaunchNVIDIA3, amdPlanMoELookup},
+	{"checkpoint-min-step", "300", "700", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"cache-reuse", "64", "128", "", oneLaunchNVIDIA24, amdPlanDense27B},
+	{"verbosity", "3", "2", "", oneLaunchNVIDIA24, amdPlanDense27B},
+}
+
 // An option reaches the server's command from the command line, the config file
 // and the terminal interface, and a flag wins over the file, the file over the
 // automatic value. The dry run shows it, and the backend is started with it.
 func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 	launchOrderTestEnv(t)
 	oneLaunchFakeSMI(t)
-	for _, c := range []struct {
-		option      string
-		file, flag  string // two values that are not the automatic one
-		typedAuto   string // what a typed "auto" gives; "" is the automatic value
-		passedOn    bool   // ggrun says that it plans without the value
-		serverFlags []string
-	}{
-		{"ubatch-size", "256", "128", "", false, []string{"-ub", "--ubatch-size"}},
-		{"flash-attn", "off", "auto", "auto", false, []string{"-fa", "--flash-attn"}},
-	} {
+	for _, c := range serverOptions {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: c.option}}, func(t *testing.T) {
 			at := slices.IndexFunc(config.Options, func(o config.Option) bool { return o.Name == c.option })
 			o := config.Options[at]
-			model := amdPlanDense27B()
+			model := c.model()
 			port := strconv.Itoa(oneLaunchFreePort(t))
 			value := func(launch bool, args ...string) string {
 				t.Helper()
 				args = append([]string{model.Path, "--port", port}, args...)
-				argv, _ := oneLaunchArgv(t, oneLaunchNVIDIA24, model, 600, launch, args)
-				return serverValue(t, argv, c.serverFlags...)
+				argv, _ := oneLaunchArgv(t, c.host, model, 600, launch, args)
+				if o.Kind == config.Switch {
+					return serverSwitch(t, argv, o)
+				}
+				return serverValue(t, argv, o.Flags...)
+			}
+			typed := func(flag, value string) []string {
+				if o.Kind == config.Switch {
+					return []string{flag + "=" + value}
+				}
+				return []string{flag, value}
 			}
 			check := func(from, got, want string) {
 				t.Helper()
@@ -107,11 +150,18 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 
 			optionConfigFile(t)
 			auto := value(false)
-			if auto == c.file || auto == c.flag {
+			if auto == c.file || c.flag == c.file {
 				t.Fatalf("the automatic value is %q: the case proves nothing", auto)
 			}
 			for _, flag := range o.Flags {
-				check(flag, value(false, flag, c.file), c.file)
+				check(flag, value(false, typed(flag, c.file)...), c.file)
+			}
+			for _, flag := range o.NoValue {
+				check(flag, value(false, flag), "off")
+			}
+			over := typed(o.Flags[0], c.flag)
+			if o.Kind == config.Switch && len(o.NoValue) == 0 && c.flag == "off" {
+				c.flag = "" // the server has no word for it
 			}
 			setAdvanced(t, o.Label, c.file)
 			check("terminal interface", value(false, screen...), c.file)
@@ -121,14 +171,14 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 			optionConfigFile(t, "LLM_"+o.Key+"="+c.file)
 			check("config file", value(false), c.file)
 			check("config file, launch", value(true), c.file)
-			check("flag over config file", value(false, o.Flags[0], c.flag), c.flag)
-			check("flag over config file, launch", value(true, o.Flags[0], c.flag), c.flag)
+			check("flag over config file", value(false, over...), c.flag)
+			check("flag over config file, launch", value(true, over...), c.flag)
 			if c.typedAuto == "" {
 				c.typedAuto = auto
 			}
-			check("typed auto over config file", value(false, o.Flags[0], config.Auto), c.typedAuto)
+			check("typed auto over config file", value(false, typed(o.Flags[0], config.Auto)...), c.typedAuto)
 
-			req, in, _ := oneLaunchInputs(t, oneLaunchNVIDIA24, model, 600, []string{model.Path, "--port", port, "--no-such-flag"})
+			req, in, _ := oneLaunchInputs(t, c.host, model, 600, []string{model.Path, "--port", port, "--no-such-flag"})
 			var notes strings.Builder
 			in.Note = func(n planNote) { notes.WriteString(n.Text) }
 			plan, _, _, planErr := planDryRun(req, in)
@@ -136,7 +186,7 @@ func TestOptionReachesTheServerFromEveryPlace(t *testing.T) {
 				t.Fatal(planErr)
 			}
 			t.Cleanup(plan.discardScratch)
-			if line := "the plan is made without it: " + o.Flags[0] + "\n"; strings.Contains(notes.String(), line) != c.passedOn {
+			if line := "the plan is made without it: " + o.Flags[0] + "\n"; strings.Contains(notes.String(), line) != o.Unplanned {
 				t.Errorf("the line %q is wrong here:\n%s", line, notes.String())
 			}
 		})

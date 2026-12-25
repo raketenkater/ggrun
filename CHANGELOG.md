@@ -30,8 +30,9 @@
 
 - A backend that dies or hangs while serving, also beside Claude Code, is restarted with the same command, at most 3 times an hour and only after its process is gone and its cards have room for it; `SERVE_HANG_TIMEOUT` (seconds, default `auto`, 0 = off) sets the hang limit.
 - A GPU that drops off the PCI bus while serving stops the server and is named; ggrun then exits with status 4, as it does when the restarts are used up or a temperature watchdog stopped the server.
-- `--yes` (`-y`) answers a launch's questions, and `UBATCH_SIZE` and `FLASH_ATTN` are config keys.
-- TUI: Settings → Advanced (`s`, then `a`) for options that have no row elsewhere; so far reading step, flash attention and yes to questions.
+- `--yes` (`-y`) answers a launch's questions, and `UBATCH_SIZE` is a config key.
+- Config keys for options of `llama-server`: `CACHE_REUSE`, `CHECKPOINT_MIN_STEP`, `CONTEXT_SHIFT`, `CPU_RANGE`, `FLASH_ATTN`, `LAZY_MODE`, `MLOCK`, `OP_OFFLOAD`, `SPEC_DRAFT_N_MAX`, `SPEC_DRAFT_NGL`, `THREADS_BATCH` and `VERBOSITY`. One that the backend or the model cannot do is left out, and the launch names it.
+- TUI: Settings → Advanced (`s`, then `a`) for options that have no row elsewhere.
 - `auto` as the value of a flag or config key gives that value back to ggrun.
 - After a temperature stop because an AMD card's sensor became unreadable while serving, ggrun restarts the server under a new watchdog once every sensor, the power cap and the fan service pass the start check again; any other temperature stop stays final.
 

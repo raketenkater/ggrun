@@ -77,10 +77,20 @@ exit 0
 	}
 	return func() *backendInfo {
 		be := goldenPlanBackend(t, "")
-		be.Path, be.Help, be.Version = bin, be.Help+"\n--version  print the version\n", reviewedLazyVersion
+		be.Path, be.Help, be.Version = bin, be.Help+oneLaunchMoreHelp, reviewedLazyVersion
 		return be
 	}, started
 }
+
+// oneLaunchMoreHelp are the options of a mainline backend that ggrun looks up
+// only to hand on a saved value.
+const oneLaunchMoreHelp = `
+--version                               print the version
+-tb,   --threads-batch N                number of threads to use during batch and prompt processing (default: same as --threads)
+--mlock                                 DEPRECATED in favor of --load-mode: force system to keep model in RAM
+--spec-draft-n-max N                    number of tokens to draft for speculative decoding (default: 3)
+--spec-draft-ngl, -ngld, --gpu-layers-draft, --n-gpu-layers-draft N  max. number of draft model layers to store in VRAM
+`
 
 // oneLaunchHost is the simulated machine of a case: six AMD cards behind a HIP
 // build (amdPlanHost) or an NVIDIA inventory.

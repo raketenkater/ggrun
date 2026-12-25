@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/raketenkater/ggrun/pkg/config"
+	"github.com/raketenkater/ggrun/pkg/placement"
 )
 
 // optionConfigFile points the config at a file with these lines.
@@ -42,28 +43,18 @@ var optionGaps = map[string]string{
 	"device":                "key, row",
 	"n-cpu-moe":             "key, row",
 	"cpu-moe":               "key, row",
-	"op-offload":            "key, row",
-	"cpu-range":             "key, row",
-	"context-shift":         "key, row",
 	"kv-offload":            "key, row",
 	"batch-size":            "key, row",
 	"threads":               "key, row",
-	"threads-batch":         "key, row",
 	"model-draft":           "key, row",
-	"spec-draft-n-max":      "key, row",
-	"spec-draft-ngl":        "key, row",
 	"device-draft":          "key, row",
 	"force-spec-moe":        "key, row",
 	"mmproj":                "key, row",
 	"mmap":                  "key, row",
-	"mlock":                 "key, row",
-	"lazy-mode":             "key, row",
 	"ngram-staging":         "flag, row",
 	"ngram-stage-dir":       "flag, row",
 	"cache-ram":             "key, row",
 	"ctx-checkpoints":       "key, row",
-	"checkpoint-min-step":   "key, row",
-	"cache-reuse":           "key, row",
 	"ram-budget":            "row",
 	"cgroup-headroom":       "row",
 	"amd-junction-stop":     "flag, row",
@@ -83,7 +74,6 @@ var optionGaps = map[string]string{
 	"port-auto":             "flag",
 	"server-bin":            "row",
 	"amd-llama-server":      "flag, row",
-	"verbosity":             "key, row",
 	"chat-template":         "key",
 	"claude-reviewer":       "key",
 	"claude-profile":        "key",
@@ -458,6 +448,64 @@ func TestUserFlagsReplaceOwn(t *testing.T) {
 		got := fitThreads(strings.Fields("srv --threads 14 --threads-batch 14"), cpus)
 		if strings.Join([]string{got[2], got[4]}, " ") != want {
 			t.Errorf("--cpu-range %q: got %v, want %s threads", cpus, got, want)
+		}
+	}
+}
+
+// The server's options of the config file reach each backend in its own words.
+// What a backend or a model cannot do is left out with a line; a typed flag
+// stays, and the server refuses what it does not know.
+func TestSavedServerOptionsFitTheBackend(t *testing.T) {
+	isolateConfig(t)
+	ik := &backendInfo{IsIK: true, Help: goldenPlanIKHelp + "--context-shift (auto|on|off|0|1) set context-shift (default: on)\n"}
+	mainline := &backendInfo{Help: goldenPlanMainlineHelp}
+	const saved = "OP_OFFLOAD=off CONTEXT_SHIFT=on CHECKPOINT_MIN_STEP=300 CACHE_REUSE=64 VERBOSITY=3"
+	const all = "--no-op-offload --context-shift --checkpoint-min-step 300 --cache-reuse 64 --verbosity 3"
+	recurrent := &placement.ModelProfile{RecurrentState: 1}
+	table := &placement.ModelProfile{SparseLookupBytes: 1 << 30, SparseLookupKind: "engram"}
+	for _, c := range []struct {
+		be           *backendInfo
+		model        *placement.ModelProfile
+		saved, typed string
+		want, lazy   string
+		leftOut      []string
+	}{
+		{mainline, nil, saved, "", all, "", nil},
+		{&backendInfo{}, nil, saved, "", all, "", nil}, // no help text to judge by
+		{ik, nil, saved, "", "--context-shift on --ctx-checkpoints-interval 300", "", []string{"OP_OFFLOAD", "CACHE_REUSE", "VERBOSITY"}},
+		{ik, nil, "FLASH_ATTN=off CONTEXT_SHIFT=off", "", "--flash-attn off --no-context-shift", "", nil},
+		{ik, nil, saved, "--op-offload -cms 5 -lv 1", "--context-shift on --op-offload -cms 5 -lv 1", "", []string{"CACHE_REUSE"}},
+		{mainline, recurrent, "CONTEXT_SHIFT=on", "", "", "", []string{"CONTEXT_SHIFT"}},
+		{mainline, recurrent, "CONTEXT_SHIFT=off", "", "--no-context-shift", "", nil},
+		{mainline, recurrent, "CONTEXT_SHIFT=off", "--context-shift", "--context-shift", "", nil},
+		{mainline, table, "LAZY_MODE=on", "", "", "", []string{"LAZY_MODE"}},
+		{mainline, table, "LAZY_MODE=off", "", "", "off", nil},
+		{mainline, table, "LAZY_MODE=off", "--lazy-mode on", "", "on", nil},
+		{mainline, nil, "LAZY_MODE=on", "", "", "on", nil},
+	} {
+		optionConfigFile(t, strings.Fields(c.saved)...)
+		configNotes.Clear()
+		req, err := parseLaunchArgs(append([]string{"m.gguf"}, strings.Fields(c.typed)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fitSavedFlags(req, nil, ik) // a launch can change its backend
+		fitSavedFlags(req, nil, mainline)
+		configNotes.Clear()
+		fitSavedFlags(req, c.model, c.be)
+		if got := strings.Join(req.ExtraArgs, " "); got != c.want || req.SparseLookupLazy != c.lazy {
+			t.Errorf("%s, typed %q: the server gets %q, lookup table %q; want %q, %q", c.saved, c.typed, got, req.SparseLookupLazy, c.want, c.lazy)
+		}
+		var leftOut []string
+		configNotes.Range(func(note, _ any) bool {
+			key, _, _ := strings.Cut(note.(string), " is left out: ")
+			leftOut = append(leftOut, key)
+			return true
+		})
+		slices.Sort(leftOut)
+		slices.Sort(c.leftOut)
+		if !slices.Equal(leftOut, c.leftOut) {
+			t.Errorf("%s, typed %q: named as left out %v, want %v", c.saved, c.typed, leftOut, c.leftOut)
 		}
 	}
 }

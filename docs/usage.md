@@ -33,6 +33,10 @@ reaches the server; the launch names it in one line. It takes the place of ggrun
 `-ot` rules come before ggrun's, which place the tensors yours leave open; `--n-cpu-moe` and
 `--cpu-moe` replace ggrun's rules.
 
+A saved option of the server, such as `CACHE_REUSE=256`, is passed on in the spelling of the
+chosen backend. If the backend or the model cannot do it, the launch leaves it out and names it;
+a flag you type is always passed on, and a server that does not know it refuses to start.
+
 A flag wins over a saved value, also over one that contradicts it under another name: with
 `UBATCH_SIZE=1024` in the config, `-b 512` runs without that step and the launch says so.
 

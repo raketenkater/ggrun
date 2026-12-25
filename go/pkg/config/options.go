@@ -103,9 +103,9 @@ var Options = []Option{
 	{Name: "cpu-moe", Group: "Cards and layout", Label: "All experts in RAM", Kind: Switch, Automatic: "off",
 		Help: "keep the experts of every layer in RAM", Flags: []string{"--cpu-moe", "-cmoe"}, Route: PassedOn, Unplanned: true},
 	{Name: "op-offload", Group: "Cards and layout", Label: "Compute RAM parts on GPU", Kind: Switch, Automatic: "as the backend does by default",
-		Help: "copy work on weights in RAM to a GPU", Flags: []string{"--op-offload"}, NoValue: []string{"--no-op-offload"}, Route: PassedOn},
+		Help: "copy work on weights in RAM to a GPU", Flags: []string{"--op-offload"}, NoValue: []string{"--no-op-offload"}, Key: "OP_OFFLOAD", Screen: AdvancedScreen, Route: PassedOn},
 	{Name: "cpu-range", Group: "Cards and layout", Label: "CPU cores for experts", Kind: Text, Automatic: "the physical cores",
-		Help: "CPU numbers the server may use, e.g. 0-15", Flags: []string{"--cpu-range", "-Cr"}, Route: PassedOn, Unplanned: true},
+		Help: "CPU numbers the server may use, e.g. 0-15", Flags: []string{"--cpu-range", "-Cr"}, Key: "CPU_RANGE", Screen: AdvancedScreen, Route: PassedOn, Unplanned: true},
 
 	{Name: "ctx-size", Group: "Context and cache", Label: "Context", Kind: Text, Values: []string{Auto}, Automatic: "the largest that fits",
 		Help: "fit, max or a number of tokens", Flags: []string{"--ctx-size", "--ctx", "-ctx", "-c"}, Key: "CTX_SIZE", Screen: SettingsScreen},
@@ -125,7 +125,7 @@ var Options = []Option{
 	{Name: "flash-attn", Group: "Context and cache", Label: "Flash attention", Kind: Choice, Values: []string{Auto, "on", "off"}, Automatic: "on, unless the cache is in RAM",
 		Help: "faster attention with less memory; off needs an uncompressed cache", Flags: []string{"--flash-attn", "-fa"}, Key: "FLASH_ATTN", Screen: AdvancedScreen, Route: PassedOn},
 	{Name: "context-shift", Group: "Context and cache", Label: "Context shift", Kind: Switch, Automatic: "off where the backend allows it",
-		Help: "drop the oldest part of a full context instead of an error", Flags: []string{"--context-shift"}, NoValue: []string{"--no-context-shift"}, Route: PassedOn, Unplanned: true},
+		Help: "drop the oldest part of a full context instead of an error", Flags: []string{"--context-shift"}, NoValue: []string{"--no-context-shift"}, Key: "CONTEXT_SHIFT", Screen: AdvancedScreen, Route: PassedOn, Unplanned: true},
 	{Name: "kv-offload", Group: "Context and cache", Label: "Cache offload", Kind: Switch, Automatic: "follows KV placement",
 		Help: "the server's own switch for the cache on the GPU", Flags: []string{"--kv-offload", "-kvo"}, NoValue: []string{"--no-kv-offload", "-nkvo"}, Route: PassedOn, Unplanned: true},
 
@@ -136,7 +136,7 @@ var Options = []Option{
 	{Name: "threads", Group: "Batch and threads", Label: "CPU threads", Kind: Number, Min: 1, Automatic: "the physical cores",
 		Help: "threads for writing and reading", Flags: []string{"--threads", "-t"}},
 	{Name: "threads-batch", Group: "Batch and threads", Label: "CPU threads for reading", Kind: Number, Min: 1, Automatic: "same as CPU threads",
-		Help: "threads for reading the prompt", Flags: []string{"--threads-batch", "-tb"}, Route: PassedOn, Unplanned: true},
+		Help: "threads for reading the prompt", Flags: []string{"--threads-batch", "-tb"}, Key: "THREADS_BATCH", Screen: AdvancedScreen, Route: PassedOn, Unplanned: true},
 
 	{Name: "spec", Group: "Draft and vision", Label: "Speculative", Kind: Choice, Automatic: "off",
 		Values: []string{"off", Auto, "draft", "eagle3", "dflash", "ngram", "ngram-mod", "ngram-k4v", "mtp"},
@@ -144,9 +144,9 @@ var Options = []Option{
 	{Name: "model-draft", Group: "Draft and vision", Label: "Draft model file", Kind: Text, Automatic: "found beside the model or downloaded",
 		Help: "GGUF file of the draft model", Flags: []string{"--model-draft", "-md", "--spec-draft-model"}, Route: PassedOn, Unplanned: true},
 	{Name: "spec-draft-n-max", Group: "Draft and vision", Label: "Draft length", Kind: Number, Automatic: "by draft model",
-		Help: "tokens guessed at most in one step", Flags: []string{"--spec-draft-n-max"}, Route: PassedOn, Unplanned: true},
+		Help: "tokens guessed at most in one step", Flags: []string{"--spec-draft-n-max"}, Key: "SPEC_DRAFT_N_MAX", Screen: AdvancedScreen, Route: PassedOn, Unplanned: true},
 	{Name: "spec-draft-ngl", Group: "Draft and vision", Label: "Draft layers on GPU", Kind: Text, Values: []string{Auto}, Automatic: "all",
-		Help: "layers of the draft model kept in GPU memory", Flags: []string{"--spec-draft-ngl", "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft"}, Route: PassedOn, Unplanned: true},
+		Help: "layers of the draft model kept in GPU memory", Flags: []string{"--spec-draft-ngl", "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft"}, Key: "SPEC_DRAFT_NGL", Screen: AdvancedScreen, Route: PassedOn, Unplanned: true},
 	{Name: "device-draft", Group: "Draft and vision", Label: "Draft card", Kind: Text, Automatic: "chosen by the planner",
 		Help: "device of the draft model, as the server lists it", Flags: []string{"--device-draft", "-devd", "--spec-draft-device"}, Route: PassedOn, Unplanned: true},
 	{Name: "force-spec-moe", Group: "Draft and vision", Label: "N-gram draft for MoE", Kind: Switch, Automatic: "off",
@@ -159,12 +159,12 @@ var Options = []Option{
 	{Name: "mmap", Group: "Loading", Label: "Map the model from disk", Kind: Switch, Automatic: "off while the RAM part fits",
 		Help: "read weights from disk when they are needed", Flags: []string{"--mmap"}, NoValue: []string{"--no-mmap"}},
 	{Name: "mlock", Group: "Loading", Label: "Lock in RAM", Kind: Switch, Automatic: "off",
-		Help: "never let the system move the weights out of RAM", Flags: []string{"--mlock"}, Route: PassedOn},
+		Help: "never let the system move the weights out of RAM", Flags: []string{"--mlock"}, Key: "MLOCK", Screen: AdvancedScreen, Route: PassedOn},
 	{Name: "load-mode", Group: "Loading", Label: "Load mode", Kind: Choice, Values: []string{Auto, "none", "mmap", "mlock", "mmap+mlock", "dio"},
 		Help: "llama-server's one flag for mapping and locking", Flags: []string{"--load-mode", "-lm"}, Route: PassedOn,
 		Exception: "the same choice as --mmap and --mlock in the server's spelling"},
 	{Name: "lazy-mode", Group: "Loading", Label: "Lookup table on disk", Kind: Choice, Values: []string{Auto, "on", "off"}, Automatic: "what leaves more context",
-		Help: "read a lookup table (n-gram, Engram) from disk row by row", Flags: []string{"--lazy-mode", "-lzm"}, Route: PassedOn},
+		Help: "read a lookup table (n-gram, Engram) from disk row by row", Flags: []string{"--lazy-mode", "-lzm"}, Key: "LAZY_MODE", Screen: AdvancedScreen, Route: PassedOn},
 	{Name: "ngram-staging", Group: "Loading", Label: "Copy lookup table", Kind: Choice, Values: []string{"off", Auto, "always"}, Automatic: "off",
 		Help: "copy a lookup table to a faster disk first: when it is slow (auto) or always", Key: "NGRAM_STAGING", Route: FromConfig},
 	{Name: "ngram-stage-dir", Group: "Loading", Label: "Folder for that copy", Kind: Text, Automatic: "ngram-stage in the cache folder",
@@ -175,9 +175,9 @@ var Options = []Option{
 	{Name: "ctx-checkpoints", Group: "Prompt cache", Label: "Context checkpoints", Kind: Number, Automatic: "0 to 16, by the free memory",
 		Help: "saved states per slot a later turn can continue from", Flags: []string{"--ctx-checkpoints", "-ctxcp"}},
 	{Name: "checkpoint-min-step", Group: "Prompt cache", Label: "Checkpoint distance", Kind: Number, Automatic: "by the model's window",
-		Help: "tokens between two checkpoints at least", Flags: []string{"--checkpoint-min-step", "-cms", "--ctx-checkpoints-interval"}, Route: PassedOn, Unplanned: true},
+		Help: "tokens between two checkpoints at least", Flags: []string{"--checkpoint-min-step", "-cms", "--ctx-checkpoints-interval"}, Key: "CHECKPOINT_MIN_STEP", Screen: AdvancedScreen, Route: PassedOn, Unplanned: true},
 	{Name: "cache-reuse", Group: "Prompt cache", Label: "Cache reuse", Kind: Number, Automatic: "off, 256 for Claude Code",
-		Help: "smallest piece of an old prompt worth moving, in tokens", Flags: []string{"--cache-reuse"}, Route: PassedOn},
+		Help: "smallest piece of an old prompt worth moving, in tokens", Flags: []string{"--cache-reuse"}, Key: "CACHE_REUSE", Screen: AdvancedScreen, Route: PassedOn},
 
 	{Name: "ram-budget", Group: "Memory limits", Label: "RAM budget", Kind: Size, Automatic: "the free RAM",
 		Help: "RAM ggrun may plan with", Flags: []string{"--ram-budget"}, Key: "RAM_BUDGET"},
@@ -245,7 +245,7 @@ var Options = []Option{
 	{Name: "amd-llama-server", Group: "Server and engine", Label: "Server program for AMD", Kind: Text, Automatic: "none",
 		Help: "llama-server for the AMD cards that RESERVED_GPUS leaves", Key: "AMD_LLAMA_SERVER", Route: FromConfig},
 	{Name: "verbosity", Group: "Server and engine", Label: "Server log level", Kind: Number, Automatic: "4, which ggrun reads its measurements from",
-		Help: "how much the server writes to its log", Flags: []string{"--verbosity", "-lv", "--log-verbosity"}, Route: PassedOn},
+		Help: "how much the server writes to its log", Flags: []string{"--verbosity", "-lv", "--log-verbosity"}, Key: "VERBOSITY", Screen: AdvancedScreen, Route: PassedOn},
 	{Name: "chat-template", Group: "Server and engine", Label: "Chat template", Kind: Text, Automatic: "a corrected one for models that need it",
 		Help: "name of a corrected template, or a template the server knows", Flags: []string{"--chat-template"}, Screen: LaunchScreen},
 
@@ -463,8 +463,12 @@ var clashes = []struct {
 	}},
 	{first: "flash-attn", second: "split-mode", when: func(flash, split string) bool { return SaysOff(flash) && split == "tensor" }},
 	{first: "parallel", second: "claude-profile", when: func(_, profile string) bool { return profile == "agent-interactive" }, firstOnly: true},
-	{first: "backend", second: "server-bin", when: func(_, _ string) bool { return true }, typedOnly: true, firstOnly: true},
+	{first: "backend", second: "server-bin", when: always, typedOnly: true, firstOnly: true},
+	// One native value stands for mapping and locking together.
+	{first: "mlock", second: "load-mode", when: always, firstOnly: true},
 }
+
+func always(_, _ string) bool { return true }
 
 // SaysOff reports a value that switches a server flag off, in the server's words.
 func SaysOff(value string) bool {
