@@ -189,8 +189,8 @@ func TestEverySlotGetsTheMinimum(t *testing.T) {
 		context   int // of each slot, compared with the minimum: 0 is exactly it
 		kv, at    string
 	}{
-		{"two of four automatic slots", experts, 28000, 4, 0, 2, more, "q8_0", "gpu"},
-		{"one of four automatic slots", experts, 18000, 4, 0, 1, more, "q8_0", "gpu"},
+		{"two of four automatic slots", experts, 28000, 4, 0, 2, 0, "q8_0", "gpu"},
+		{"one of four automatic slots", experts, 18000, 4, 0, 1, 0, "q8_0", "gpu"},
 		{"one automatic slot in the smaller cache type", experts, 12000, 4, 0, 1, 0, "q4_0", "gpu"},
 		{"one automatic slot with its cache in RAM", experts, 10000, 4, 0, 1, 0, "q8_0", "cpu"},
 		{"one automatic slot, dense model on a small card", dense, 12000, 4, 0, 1, less, "q4_0", "gpu"},
@@ -204,16 +204,50 @@ func TestEverySlotGetsTheMinimum(t *testing.T) {
 			opts.Parallel, opts.AutoParallel, opts.ParallelExplicit = max(tc.automatic, tc.typed), tc.automatic > 0, tc.typed > 0
 			got, fallback := planAndFallback(t, minimumTestCaps(60000, tc.cardMB), tc.model, opts)
 			slots := strategySlots(got)
-			if compare := cmp.Compare(got.ContextSize, slots*MinimumContext(tc.model(), 0)); slots != tc.slots || compare != tc.context {
+			minimum := slots * MinimumContext(tc.model(), 0)
+			if compare := cmp.Compare(got.ContextSize, minimum); slots != tc.slots || compare != tc.context {
 				t.Errorf("%d tokens on %d slots, want %d slots and %d against the minimum", got.ContextSize, slots, tc.slots, tc.context)
 			}
 			if got.KVType != tc.kv || got.KVPlacement != tc.at {
 				t.Errorf("cache %s on %s, want %s on %s", got.KVType, got.KVPlacement, tc.kv, tc.at)
 			}
-			if got.ContextSize < fallback.ContextSize || strategySlots(fallback) != slots {
+			if got.ContextSize < min(fallback.ContextSize, minimum) || strategySlots(fallback) != slots {
 				t.Errorf("without the minimum %d tokens on %d slots, with it %d on %d", fallback.ContextSize, strategySlots(fallback), got.ContextSize, slots)
 			}
 		})
+	}
+}
+
+// Slots that the minimum took leave room. With experts in RAM it goes to a larger
+// microbatch or more experts on the GPU before context above the minimum, and to
+// the context when it is enough for neither.
+func TestRoomOfGivenUpSlots(t *testing.T) {
+	for _, tc := range []struct {
+		layers, expertMB, cardMB int
+		gain                     string
+	}{
+		{40, 400, 18000, "microbatch"},
+		{40, 400, 24000, "experts"},
+		{40, 400, 28000, "experts"},
+		{32, 250, 20000, "context"},
+	} {
+		model := func() *ModelProfile { return minimumTestMoE(tc.layers, tc.expertMB) }
+		caps, opts := minimumTestCaps(120000, tc.cardMB), minimumTestOptions(t)
+		opts.Parallel, opts.AutoParallel = 4, true
+		got := mustCompute(t, caps, model(), opts)
+		opts.Parallel, opts.AutoParallel, opts.ParallelExplicit = strategySlots(got), false, true
+		longest := mustCompute(t, caps, model(), opts)
+		gain := "context"
+		if got.UBatchSize > longest.UBatchSize {
+			gain = "microbatch"
+		} else if got.UBatchSize == longest.UBatchSize && got.NCPUMoE < longest.NCPUMoE {
+			gain = "experts"
+		}
+		if minimum := strategySlots(got) * AgentContextMinimum; gain != tc.gain || longest.ContextSize <= minimum ||
+			gain != "context" && got.ContextSize != minimum || gain == "context" && got.ContextSize != longest.ContextSize {
+			t.Errorf("%+v: %d tokens, microbatch %d, %d layers in RAM; with the longest context %d, %d, %d", tc,
+				got.ContextSize, got.UBatchSize, got.NCPUMoE, longest.ContextSize, longest.UBatchSize, longest.NCPUMoE)
+		}
 	}
 }
 

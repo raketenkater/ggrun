@@ -88,7 +88,9 @@ One line of the launch and of `ggrun dry-run` says when the context is below the
 needs RAM, and names the start that changes that. If the memory check refuses a plan, more
 experts go to RAM and the microbatch shrinks before the context goes below the minimum.
 Where ggrun chooses the number of slots (`--claude-code`), it takes fewer slots before one
-of them gets less than the minimum. A typed `--parallel` is kept.
+of them gets less than the minimum. With experts in RAM, the memory left then goes to a
+larger microbatch or more experts on the GPUs before more context. A typed `--parallel` is
+kept.
 
 A typed `--ctx-size` is used as it is. Its cache follows the same order: on the GPUs if
 any allowed cache type fits there, with experts in RAM as needed, otherwise in RAM. A

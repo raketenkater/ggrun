@@ -52,7 +52,24 @@ func raiseToAgentMinimum(caps *detect.Capabilities, model *ModelProfile, opts Op
 	slots := strategySlots(found)
 	minimum, capContext := slots*MinimumContext(model, opts.ContextMinimum), autoContextCapForSlots(model, opts, slots)
 	enough := min(minimum, capContext)
-	if opts.PlanFallback || found.ContextSize >= enough {
+	if opts.PlanFallback {
+		return found
+	}
+	shape := autoContextParallelShape{value: found.Parallel, slots: slots, minContext: found.ContextSize}
+	tier := autoContextTierNamed(caps, opts, found.ContextFitTier)
+	if found.ContextSize >= enough {
+		// The minimum took slots from this plan. Every microbatch of a prompt copies
+		// the experts in RAM to the GPUs again, so what that leaves goes to a larger
+		// one or to more experts there before context above the minimum.
+		if found.ContextSize > enough && opts.AutoParallel && slots < opts.Parallel && found.NCPUMoE > 0 {
+			shape.minContext = enough
+			faster, err := fitAutomaticContext(caps, model, opts, found.KVQuality, found.KVPlacement, shape, tier, enough)
+			if err == nil && faster != nil && (faster.UBatchSize > found.UBatchSize ||
+				faster.UBatchSize == found.UBatchSize && faster.NCPUMoE < found.NCPUMoE) {
+				faster.ContextFitEvidence = "the minimum per agent"
+				return faster
+			}
+		}
 		return found
 	}
 	settled := found
@@ -60,8 +77,6 @@ func raiseToAgentMinimum(caps *detect.Capabilities, model *ModelProfile, opts Op
 	if found.ContextFitTier == "gpu-resident" && !model.IsMoE {
 		limit = capContext
 	}
-	shape := autoContextParallelShape{value: found.Parallel, slots: slots, minContext: found.ContextSize}
-	tier := autoContextTierNamed(caps, opts, found.ContextFitTier)
 	for _, quality := range qualities {
 		longer, err := fitAutomaticContext(caps, model, opts, quality, found.KVPlacement, shape, tier, limit)
 		if err != nil || longer == nil || longer.ContextSize <= found.ContextSize {

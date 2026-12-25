@@ -106,7 +106,11 @@ automatic logical batch never exceeds the context.
 
 An automatic number of slots is the largest one that leaves every slot the
 minimum context per agent (`MinimumContext`: 204,800 tokens, or the model's own
-limit); only a single slot may have less.
+limit); only a single slot may have less. When slots were given up for it and
+experts stay in RAM, every slot gets the minimum itself if that allows a larger
+microbatch or more experts on the GPUs: each microbatch copies the experts in
+RAM again. With one slot the launch raises the microbatch further once the
+backend has measured the plan.
 
 The search prefers the largest context that stays on the GPUs over a longer one
 that does not. That alone can leave an agent with less than a long session
