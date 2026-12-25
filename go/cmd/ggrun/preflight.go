@@ -1827,7 +1827,7 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 			}
 		}
 		_ = placement.RecordMeasuredComputeBuffers(cfg.CacheDir, model, strategy.ContextSize, strategy.UBatchSize, strategy.KVQuality, strategy.KVPlacement, cacheBackendTag, caps.GPUs, strategy.Parallel, computeByGPU)
-		if fitBin != "" && hostExpertCardPlan(strategy) && !req.UBatchSizeSet && !req.NoCachedConfig {
+		if fitBin != "" && hostExpertCardPlan(strategy) && !strategy.VerifiedConfigReused && !req.UBatchSizeSet && !req.NoCachedConfig {
 			// The next plan weighs the batch sizes against each other. The cold
 			// estimate, several times too high here, cannot do that.
 			measureUBatchCandidates(fitBin, serverArgs, cfg, caps, model, strategy, cacheBackendTag, rows,
