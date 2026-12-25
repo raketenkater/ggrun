@@ -737,7 +737,7 @@
         "on",
         "--no-mmap",
         "-cram",
-        "9216",
+        "10752",
         "--timeout",
         "2147483647",
         "-lv",
@@ -762,9 +762,9 @@
         ],
         "host": {
           "free_mb": 122880,
-          "runtime_mb": 21137,
-          "required_mb": 21137,
-          "slack_mb": 101743,
+          "runtime_mb": 29287,
+          "required_mb": 29287,
+          "slack_mb": 93593,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
@@ -791,7 +791,7 @@
         "device_slack_mb": {
           "0": 14036
         },
-        "host_slack_mb": 101743,
+        "host_slack_mb": 93593,
         "evidence": "incomplete-compute-evidence"
       }
     }
@@ -1667,12 +1667,12 @@
         "-mg",
         "0",
         "-ot",
-        "blk\\.(3|4|5|6|7)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA0,exps=CPU",
+        "blk\\.(3|4|5|6|7|8|9)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA0,exps=CPU",
         "--n-cpu-moe",
-        "32",
+        "30",
         "--no-mmap",
         "-cram",
-        "4608",
+        "5120",
         "--timeout",
         "2147483647",
         "-lv",
@@ -1686,11 +1686,11 @@
             "gpu": 0,
             "role": "main/layers",
             "free_mb": 24276,
-            "model_mb": 16178,
+            "model_mb": 20274,
             "context_mb": 1360,
             "graph_mb": 1024,
-            "required_mb": 18562,
-            "slack_mb": 5714,
+            "required_mb": 22658,
+            "slack_mb": 1618,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 1008000
@@ -1698,10 +1698,10 @@
         ],
         "host": {
           "free_mb": 122880,
-          "runtime_mb": 69438,
-          "required_mb": 69438,
-          "slack_mb": 53442,
-          "reclaimable_mb": 65536,
+          "runtime_mb": 62034,
+          "required_mb": 62034,
+          "slack_mb": 60846,
+          "reclaimable_mb": 61440,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
@@ -1713,9 +1713,9 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 26,
+        "candidate_count": 25,
         "feasible_count": 0,
-        "unmeasured_count": 26,
+        "unmeasured_count": 25,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
@@ -1726,9 +1726,9 @@
           "moe_offload:link"
         ],
         "device_slack_mb": {
-          "0": 5714
+          "0": 1618
         },
-        "host_slack_mb": 53442,
+        "host_slack_mb": 60846,
         "evidence": "incomplete-compute-evidence"
       }
     }
@@ -2302,16 +2302,16 @@
         "--fit",
         "off",
         "--tensor-split",
-        "0.27,0.71,0.02",
+        "0.30,0.63,0.07",
         "--split-mode",
         "layer",
         "-ot",
-        "blk\\.(3|4|5|6|7|8)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA1,blk\\.(9|10)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA0,exps=CPU",
+        "blk\\.(3|4|5|6|7|8|9|10)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA1,blk\\.(11|12|13)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA0,blk\\.(14)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA2,exps=CPU",
         "--n-cpu-moe",
-        "29",
+        "25",
         "--no-mmap",
         "-cram",
-        "5120",
+        "6144",
         "--ctx-checkpoints",
         "16",
         "--timeout",
@@ -2342,11 +2342,11 @@
             "gpu": 0,
             "role": "layers",
             "free_mb": 11988,
-            "model_mb": 5700,
-            "context_mb": 368,
+            "model_mb": 7926,
+            "context_mb": 408,
             "graph_mb": 1024,
-            "required_mb": 7092,
-            "slack_mb": 4896,
+            "required_mb": 9358,
+            "slack_mb": 2630,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 504000
@@ -2355,11 +2355,11 @@
             "gpu": 1,
             "role": "main/layers",
             "free_mb": 24276,
-            "model_mb": 16504,
-            "context_mb": 966,
+            "model_mb": 20125,
+            "context_mb": 857,
             "graph_mb": 1024,
-            "required_mb": 18494,
-            "slack_mb": 5782,
+            "required_mb": 22006,
+            "slack_mb": 2270,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 1008000
@@ -2368,11 +2368,11 @@
             "gpu": 2,
             "role": "layers",
             "free_mb": 5844,
-            "model_mb": 119,
-            "context_mb": 28,
+            "model_mb": 2464,
+            "context_mb": 96,
             "graph_mb": 1024,
-            "required_mb": 1171,
-            "slack_mb": 4673,
+            "required_mb": 3584,
+            "slack_mb": 2260,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 360000
@@ -2380,10 +2380,10 @@
         ],
         "host": {
           "free_mb": 122880,
-          "runtime_mb": 63294,
-          "required_mb": 63294,
-          "slack_mb": 59586,
-          "reclaimable_mb": 59392,
+          "runtime_mb": 51794,
+          "required_mb": 51794,
+          "slack_mb": 71086,
+          "reclaimable_mb": 51200,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
@@ -2397,9 +2397,9 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 31,
+        "candidate_count": 30,
         "feasible_count": 0,
-        "unmeasured_count": 31,
+        "unmeasured_count": 30,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
@@ -2408,19 +2408,17 @@
         "max_parallel": 1,
         "topologies": [
           "moe_offload:capacity:gpu-0-1-2",
-          "moe_offload:link:gpu-0-1",
           "moe_offload:link:gpu-0-1-2",
-          "moe_offload:link:gpu-1",
           "moe_offload:memory:gpu-0-1-2",
           "moe_offload:owner-0:gpu-0",
           "moe_offload:owner-1:gpu-1"
         ],
         "device_slack_mb": {
-          "0": 4896,
-          "1": 5782,
-          "2": 4673
+          "0": 2630,
+          "1": 2270,
+          "2": 2260
         },
-        "host_slack_mb": 59586,
+        "host_slack_mb": 71086,
         "evidence": "incomplete-compute-evidence"
       }
     }
@@ -2700,7 +2698,7 @@
         "--fit",
         "--no-mmap",
         "-cram",
-        "9216",
+        "10752",
         "--run-time-repack",
         "-khad",
         "--defrag-thold",
@@ -2728,9 +2726,9 @@
         ],
         "host": {
           "free_mb": 122880,
-          "runtime_mb": 21137,
-          "required_mb": 21137,
-          "slack_mb": 101743,
+          "runtime_mb": 29287,
+          "required_mb": 29287,
+          "slack_mb": 93593,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
@@ -2757,7 +2755,7 @@
         "device_slack_mb": {
           "0": 14036
         },
-        "host_slack_mb": 101743,
+        "host_slack_mb": 93593,
         "evidence": "incomplete-compute-evidence"
       }
     }

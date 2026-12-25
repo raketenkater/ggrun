@@ -1,6 +1,7 @@
 package placement
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
 	"testing"
@@ -55,121 +56,184 @@ func minimumTestOptions(t *testing.T) Options {
 		CPUExpertMMapCapability: CPUExpertMMapFileBacked}
 }
 
-// planAndFallback plans the same launch with the minimum per agent and without.
-func planAndFallback(t *testing.T, caps *detect.Capabilities, model func() *ModelProfile, opts Options) (got, before *Strategy) {
+// planAndFallback plans the same launch with the rules for the context and
+// without them.
+func planAndFallback(t *testing.T, caps *detect.Capabilities, model func() *ModelProfile, opts Options) (got, fallback *Strategy) {
 	t.Helper()
 	got, err := Compute(caps, model(), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	opts.PlanFallback = true
-	if before, err = Compute(caps, model(), opts); err != nil {
+	if fallback, err = Compute(caps, model(), opts); err != nil {
 		t.Fatal(err)
 	}
-	if before.Fallback != nil {
-		t.Fatalf("the fallback plan has a fallback itself: %+v", before.Fallback)
+	if fallback.Fallback != nil {
+		t.Fatalf("the plan without the rules has a fallback itself: %+v", fallback.Fallback)
 	}
-	return got, before
+	return got, fallback
 }
 
-// The order of the search: the minimum with the cache on the GPUs in every
-// allowed cache type and experts in RAM as needed, then with the help of RAM.
+// planPerCacheType is what the automatic search finds for each allowed cache
+// type alone, in the order of preference and without the minimum per agent.
+func planPerCacheType(t *testing.T, caps *detect.Capabilities, model func() *ModelProfile, opts Options) []*Strategy {
+	t.Helper()
+	types, err := autoContextQualityCandidates(model(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plans []*Strategy
+	for _, kv := range types {
+		opts.KVQuality, opts.PlanFallback = kv, true
+		if s, err := Compute(caps, model(), opts); err == nil {
+			plans = append(plans, s)
+		}
+	}
+	return plans
+}
+
+// An automatic context below the minimum per agent takes every allowed cache
+// type in the place it has, then the cache goes to RAM. A dense model on the
+// GPUs stays there with the longest context they hold.
 func TestAutomaticContextReachesTheMinimumPerAgent(t *testing.T) {
-	small := func() *ModelProfile { return minimumTestDense(6000, 262144) }
-	medium := func() *ModelProfile { return minimumTestDense(12000, 262144) }
-	experts := func() *ModelProfile { return minimumTestMoE(40, 400) }
+	const longest, more = -1, 1
+	dense := func(sizeMB, native int) func() *ModelProfile {
+		return func() *ModelProfile { return minimumTestDense(sizeMB, native) }
+	}
+	experts := func(expertMB int) func() *ModelProfile {
+		return func() *ModelProfile { return minimumTestMoE(40, expertMB) }
+	}
 	for _, tc := range []struct {
 		name    string
 		model   func() *ModelProfile
 		caps    *detect.Capabilities
 		quality string
-		minimum int
-		grows   bool
+		context int // compared with the minimum: 0 is exactly it
 		kv, at  string
 		kind    StrategyType
+		mmap    bool
 	}{
-		{"dense model on its card with the smaller cache type", small, minimumTestCaps(60000, 16000), "", AgentContextMinimum, true, "q4_0", "gpu", SingleGPU},
-		{"dense model with layers in RAM", medium, minimumTestCaps(60000, 16000), "", AgentContextMinimum, false, "q4_0", "gpu", DenseCPUOffload},
-		{"dense model with a fixed cache type", small, minimumTestCaps(60000, 16000), "mid", AgentContextMinimum, false, "q8_0", "cpu", DenseCPUOffload},
-		{"model with a smaller limit", func() *ModelProfile { return minimumTestDense(6000, 131072) }, minimumTestCaps(60000, 16000), "", 131072, false, "q4_0", "gpu", SingleGPU},
-		{"experts in RAM, cache on the card", experts, minimumTestCaps(60000, 12000), "", AgentContextMinimum, false, "q4_0", "gpu", MoEOffload},
-		{"cache in RAM", experts, minimumTestCaps(60000, 8000), "", AgentContextMinimum, false, "q8_0", "cpu", MoEOffload},
-		{"no card", small, minimumTestCaps(20000), "", AgentContextMinimum, false, "q4_0", "cpu", CPUOnly},
+		{"dense model on its card, smaller cache type", dense(6000, 262144), minimumTestCaps(60000, 16000), "", more, "q4_0", "gpu", SingleGPU, false},
+		{"model with a smaller limit", dense(6000, 131072), minimumTestCaps(60000, 16000), "", 0, "q4_0", "gpu", SingleGPU, false},
+		{"dense model on a small card", dense(6000, 262144), minimumTestCaps(60000, 12000), "", longest, "q4_0", "gpu", SingleGPU, false},
+		{"dense model, typed cache type", dense(6000, 262144), minimumTestCaps(60000, 16000), "mid", longest, "q8_0", "gpu", SingleGPU, false},
+		{"dense model, its layers fit but not its cache", dense(13000, 262144), minimumTestCaps(60000, 16000), "", 0, "q4_0", "cpu", DenseCPUOffload, false},
+		{"dense model larger than its card", dense(20000, 262144), minimumTestCaps(60000, 16000), "", 0, "q4_0", "gpu", DenseCPUOffload, false},
+		{"experts in RAM, cache on the card", experts(400), minimumTestCaps(60000, 12000), "", 0, "q4_0", "gpu", MoEOffload, false},
+		{"experts and cache in RAM", experts(400), minimumTestCaps(60000, 10000), "", 0, "q8_0", "cpu", MoEOffload, false},
+		{"experts paged from disk, cache on the card", experts(2200), minimumTestCaps(60000, 12000), "", 0, "q4_0", "gpu", MoEOffload, true},
+		{"experts paged from disk, cache in RAM", experts(2200), minimumTestCaps(60000, 10000), "", 0, "q8_0", "cpu", MoEOffload, true},
+		{"no card", dense(6000, 262144), minimumTestCaps(20000), "", 0, "q4_0", "cpu", CPUOnly, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := minimumTestOptions(t)
 			opts.KVQuality = tc.quality
-			opts.DenseCPUOffloadPrompt = func(int, int) bool {
-				t.Error("the raise asked for system RAM; it must keep the plan it has instead")
-				return false
+			got, fallback := planAndFallback(t, tc.caps, tc.model, opts)
+			perType, minimum := planPerCacheType(t, tc.caps, tc.model, opts), MinimumContext(tc.model())
+			if perType[0].ContextSize >= minimum {
+				t.Fatalf("the case needs a preferred cache type below the minimum, got %d", perType[0].ContextSize)
 			}
-			got, before := planAndFallback(t, tc.caps, tc.model, opts)
-			if before.ContextSize >= tc.minimum {
-				t.Fatalf("the case needs a plan below the minimum, got %d", before.ContextSize)
+			if compare := cmp.Compare(got.ContextSize, minimum); compare != tc.context {
+				t.Errorf("context %d against the minimum %d: %d, want %d", got.ContextSize, minimum, compare, tc.context)
 			}
-			if got.ContextSize < tc.minimum || !tc.grows && got.ContextSize != tc.minimum {
-				t.Errorf("context %d, want the minimum %d (more allowed: %v)", got.ContextSize, tc.minimum, tc.grows)
+			for _, one := range perType {
+				if tc.context == longest && one.ContextSize > got.ContextSize {
+					t.Errorf("context %d, but %s holds %d", got.ContextSize, one.KVType, one.ContextSize)
+				}
 			}
-			if got.KVType != tc.kv || got.KVPlacement != tc.at || got.Type != tc.kind || got.MMapRequired {
-				t.Errorf("plan = %s cache on %s, %s, mmap %v; want %s on %s, %s", got.KVType, got.KVPlacement, got.Type, got.MMapRequired, tc.kv, tc.at, tc.kind)
+			if got.KVType != tc.kv || got.KVPlacement != tc.at || got.Type != tc.kind || got.MMapRequired != tc.mmap {
+				t.Errorf("plan = %s cache on %s, %s, mmap %v; want %s on %s, %s, %v", got.KVType, got.KVPlacement, got.Type, got.MMapRequired, tc.kv, tc.at, tc.kind, tc.mmap)
 			}
-			want := &ContextFit{ContextSize: before.ContextSize, KVType: before.KVType, Tier: before.ContextFitTier}
-			if !got.ContextAuto || !reflect.DeepEqual(got.Fallback, want) {
-				t.Errorf("fallback = %+v (automatic %v), want the plan without the minimum %+v", got.Fallback, got.ContextAuto, want)
+			if got.ContextSize == fallback.ContextSize {
+				if !reflect.DeepEqual(got, fallback) {
+					t.Errorf("a plan that got no context changed:\n got %+v\nwant %+v", got, fallback)
+				}
+				return
+			}
+			// It names what the search had settled for, or the longest context
+			// on the GPUs up to the minimum when the cache left them.
+			replaced := contextFitOf(fallback)
+			for _, one := range perType {
+				if got.KVPlacement != fallback.KVPlacement && one.KVPlacement == "gpu" && one.ContextSize > replaced.ContextSize {
+					replaced = contextFitOf(one)
+					replaced.ContextSize = min(replaced.ContextSize, minimum)
+				}
+			}
+			if !reflect.DeepEqual(got.Fallback, replaced) {
+				t.Errorf("fallback = %+v, want %+v", got.Fallback, replaced)
 			}
 		})
 	}
 }
 
-// What keeps the plan of before: RAM that does not hold the cache beside the
-// launcher's reserve, one memory for GPU and host, an architecture whose cache
-// must stay on the GPUs, and a recovery ceiling below the minimum.
-func TestMinimumPerAgentKeepsThePlanItCannotImprove(t *testing.T) {
-	fixed := func(opts *Options) { opts.KVQuality = "mid" }
-	dense := func() *ModelProfile { return minimumTestDense(6000, 262144) }
+// More free RAM never gives a dense model the slower plan: its cache goes to
+// RAM in the smallest type, however much room there is.
+func TestDenseCacheInRAMStaysSmall(t *testing.T) {
+	for _, ram := range []int{14000, 20000, 60000, 120000} {
+		s, err := Compute(minimumTestCaps(ram, 16000), minimumTestDense(13000, 262144), minimumTestOptions(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.KVType != "q4_0" || s.KVPlacement != "cpu" || s.ContextSize != AgentContextMinimum {
+			t.Errorf("RAM %d: %d tokens in %s on %s", ram, s.ContextSize, s.KVType, s.KVPlacement)
+		}
+	}
+}
+
+// What keeps the cache on the GPUs: RAM that does not hold it beside the
+// launcher's reserve, one memory for GPU and host, an architecture or a user
+// that wants it there, and a recovery ceiling below the minimum.
+func TestCacheStaysOnTheGPUsWhenRAMCannotTakeIt(t *testing.T) {
+	const needs = 26279 // the host plan with the cache in RAM
 	experts := func() *ModelProfile { return minimumTestMoE(40, 400) }
 	for _, tc := range []struct {
-		name   string
-		model  func() *ModelProfile
-		caps   *detect.Capabilities
-		opts   func(*Options)
-		raised bool
+		name  string
+		model func() *ModelProfile
+		caps  *detect.Capabilities
+		opts  func(*Options)
+		moved bool
 	}{
-		{"RAM holds the cache and the reserve", dense, minimumTestCaps(20500, 16000), fixed, true},
-		{"RAM holds the cache but not the reserve", dense, minimumTestCaps(19000, 16000), fixed, false},
-		{"a smaller reserve of the launcher counts", dense, minimumTestCaps(19000, 16000), func(o *Options) { fixed(o); o.HostGrowthReserveMB = 2048 }, true},
-		{"the GPU uses the host's RAM", dense, func() *detect.Capabilities {
-			caps := minimumTestCaps(60000, 16000)
+		{"RAM holds the cache and the reserve", experts, minimumTestCaps(needs+4096, 10000), func(*Options) {}, true},
+		{"RAM holds the cache but not the reserve", experts, minimumTestCaps(needs+4095, 10000), func(*Options) {}, false},
+		{"the launcher's own reserve counts", experts, minimumTestCaps(needs+2048, 10000), func(o *Options) { o.HostGrowthReserveMB = 2048 }, true},
+		{"a typed RAM headroom replaces the reserve", experts, minimumTestCaps(needs+1024, 10000), func(o *Options) { o.RAMHeadroomMB = 1024 }, true},
+		{"and is kept", experts, minimumTestCaps(needs+1023, 10000), func(o *Options) { o.RAMHeadroomMB = 1024 }, false},
+		{"the GPU uses the host's RAM", experts, func() *detect.Capabilities {
+			caps := minimumTestCaps(60000, 10000)
 			caps.OS, caps.Arch = "darwin", "arm64"
 			return caps
-		}(), fixed, false},
-		{"the cache may not leave the GPUs", func() *ModelProfile {
+		}(), func(*Options) {}, false},
+		{"the architecture needs it on the GPUs", func() *ModelProfile {
 			m := experts()
 			m.ModelArch = "deepseek4"
 			return m
-		}, minimumTestCaps(60000, 12000), func(*Options) {}, false},
-		{"recovery ruled the minimum out", dense, minimumTestCaps(60000, 16000), func(o *Options) { o.AutoContextMax = AgentContextMinimum - 1 }, false},
-		{"recovery allows exactly the minimum", dense, minimumTestCaps(60000, 16000), func(o *Options) { o.AutoContextMax = AgentContextMinimum }, true},
+		}, minimumTestCaps(60000, 10000), func(*Options) {}, false},
+		{"typed on the GPUs", experts, minimumTestCaps(60000, 10000), func(o *Options) { o.KVPlacement = "gpu" }, false},
+		{"recovery ruled the minimum out", experts, minimumTestCaps(60000, 10000), func(o *Options) { o.AutoContextMax = AgentContextMinimum - 1 }, false},
+		{"recovery allows exactly the minimum", experts, minimumTestCaps(60000, 10000), func(o *Options) { o.AutoContextMax = AgentContextMinimum }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := minimumTestOptions(t)
+			opts.KVQuality = "mid"
 			tc.opts(&opts)
-			got, before := planAndFallback(t, tc.caps, tc.model, opts)
-			if before.ContextSize >= AgentContextMinimum {
-				t.Fatalf("the case needs a plan below the minimum, got %d", before.ContextSize)
+			got, fallback := planAndFallback(t, tc.caps, tc.model, opts)
+			if fallback.ContextSize >= AgentContextMinimum || fallback.KVPlacement != "gpu" {
+				t.Fatalf("the case needs a plan below the minimum with its cache on the GPUs, got %d on %s", fallback.ContextSize, fallback.KVPlacement)
 			}
-			if raised := got.ContextSize >= AgentContextMinimum; raised != tc.raised {
-				t.Fatalf("context %d (%s cache on %s), without the minimum %d; want raised = %v", got.ContextSize, got.KVType, got.KVPlacement, before.ContextSize, tc.raised)
-			}
-			if !tc.raised && !reflect.DeepEqual(got, before) {
-				t.Errorf("the plan changed although the minimum does not fit:\n got %+v\nwant %+v", got, before)
+			if tc.moved {
+				if got.KVPlacement != "cpu" || got.ContextSize != AgentContextMinimum || got.PlannedHostFootprintMB != needs {
+					t.Errorf("%d tokens on %s, host plan %d MiB; want the minimum in RAM with %d", got.ContextSize, got.KVPlacement, got.PlannedHostFootprintMB, needs)
+				}
+			} else if !reflect.DeepEqual(got, fallback) {
+				t.Errorf("the plan changed although the cache cannot move:\n got %+v\nwant %+v", got, fallback)
 			}
 		})
 	}
 }
 
-// No machine loses its plan: over many models, cards and RAM sizes the minimum
-// only ever adds context, and only to a plan that had less than it.
+// Over many models, cards and RAM sizes the minimum only ever adds context, and
+// only to a plan that had less. Nothing leaves the GPUs or starts paging for a
+// longer context, except the cache for the minimum itself.
 func TestMinimumPerAgentNeverCostsAPlan(t *testing.T) {
 	models := map[string]func() *ModelProfile{
 		"dense 5 GB":   func() *ModelProfile { return minimumTestDense(5000, 131072) },
@@ -180,8 +244,8 @@ func TestMinimumPerAgentNeverCostsAPlan(t *testing.T) {
 		"moe 17 GB":    func() *ModelProfile { return minimumTestMoE(40, 400) },
 		"moe 90 GB":    func() *ModelProfile { return minimumTestMoE(40, 2200) },
 	}
-	cards := [][]int{nil, {6000}, {8000}, {12000}, {16000}, {24000}, {12000, 24000, 12000}}
-	raised := 0
+	cards := [][]int{nil, {6000}, {8000}, {10000}, {12000}, {16000}, {24000}, {12000, 24000, 12000}}
+	longer, moved := 0, 0
 	for name, model := range models {
 		for _, set := range cards {
 			for _, ram := range []int{6000, 14000, 30000, 60000, 120000} {
@@ -193,26 +257,37 @@ func TestMinimumPerAgentNeverCostsAPlan(t *testing.T) {
 					opts.PlanFallback = true
 					before, beforeErr := Compute(caps, model(), opts)
 					at := fmt.Sprintf("%s, cards %v, RAM %d, cache %s", name, set, ram, quality)
-					switch {
-					case (err == nil) != (beforeErr == nil):
+					if (err == nil) != (beforeErr == nil) {
 						t.Errorf("%s: error %v, without the minimum %v", at, err, beforeErr)
-					case err != nil:
+					}
+					if err != nil || beforeErr != nil {
+						continue
+					}
+					minimum := MinimumContext(model())
+					switch {
 					case got.Fallback == nil:
 						if !reflect.DeepEqual(got, before) {
-							t.Errorf("%s: the plan changed without being raised", at)
+							t.Errorf("%s: the plan changed and names no other:\n got %+v\nwant %+v", at, got, before)
+						}
+					case before.ContextSize >= minimum:
+						t.Errorf("%s: %d tokens in %s became %d in %s, the minimum was there", at, before.ContextSize, before.KVType, got.ContextSize, got.KVType)
+					case got.KVPlacement != before.KVPlacement:
+						moved++
+						if got.ContextSize != minimum || got.KVPlacement != "cpu" || got.MMapRequired != before.MMapRequired || before.Type == SingleGPU || before.Type == MultiGPUDense {
+							t.Errorf("%s: %s with %d tokens moved its cache to %s for %d", at, before.Type, before.ContextSize, got.KVPlacement, got.ContextSize)
 						}
 					default:
-						raised++
-						if got.ContextSize < MinimumContext(model()) || before.ContextSize >= MinimumContext(model()) || got.MMapRequired {
-							t.Errorf("%s: context %d -> %d (mmap required %v)", at, before.ContextSize, got.ContextSize, got.MMapRequired)
+						longer++
+						if got.ContextSize <= before.ContextSize || got.ContextFitTier != before.ContextFitTier {
+							t.Errorf("%s: %d tokens, %s, became %d, %s", at, before.ContextSize, before.ContextFitTier, got.ContextSize, got.ContextFitTier)
 						}
 					}
 				}
 			}
 		}
 	}
-	if raised < 30 {
-		t.Fatalf("only %d plans were raised; the grid no longer covers the minimum", raised)
+	if longer < 30 || moved < 15 {
+		t.Fatalf("%d plans got more context in their place and %d moved their cache; the grid no longer covers the minimum", longer, moved)
 	}
 }
 
@@ -220,44 +295,89 @@ func TestMinimumPerAgentNeverCostsAPlan(t *testing.T) {
 // again and can still give it up. The launch that gives it up plans anew.
 func TestSavedRaisedPlanCanBeGivenUp(t *testing.T) {
 	model := func() *ModelProfile { return minimumTestMoE(40, 400) }
-	caps, opts := minimumTestCaps(60000, 12000), minimumTestOptions(t)
-	opts.VerifiedConfigScopeKey = "scope"
-	raised, before := planAndFallback(t, caps, model, opts)
-	if raised.Fallback == nil {
-		t.Fatalf("the case needs a raised plan: %+v", raised)
+	for at, card := range map[string]int{"cache in RAM": 10000, "smaller cache type": 12000} {
+		caps, opts := minimumTestCaps(60000, card), minimumTestOptions(t)
+		opts.VerifiedConfigScopeKey = "scope"
+		raised, before := planAndFallback(t, caps, model, opts)
+		if raised.Fallback == nil {
+			t.Fatalf("%s: the case needs a raised plan: %+v", at, raised)
+		}
+		saveMinimumTestPlan(t, opts, raised)
+		again, without := planAndFallback(t, caps, model, opts)
+		if !again.VerifiedConfigReused || again.ContextSize != raised.ContextSize || !reflect.DeepEqual(again.Fallback, raised.Fallback) {
+			t.Errorf("%s: reused %v, %d tokens, fallback %+v; want %d and %+v",
+				at, again.VerifiedConfigReused, again.ContextSize, again.Fallback, raised.ContextSize, raised.Fallback)
+		}
+		if without.VerifiedConfigReused || without.ContextSize != before.ContextSize || without.KVType != before.KVType {
+			t.Errorf("%s: given up, reused %v, %d tokens in %s; want the plan of before, %d in %s",
+				at, without.VerifiedConfigReused, without.ContextSize, without.KVType, before.ContextSize, before.KVType)
+		}
 	}
-	record := VerifiedConfigToRecord("scope", model().Basename, raised, "engine", "/x/llama-server", "", "")
+}
+
+func saveMinimumTestPlan(t *testing.T, opts Options, s *Strategy) {
+	t.Helper()
+	record := VerifiedConfigToRecord(opts.VerifiedConfigScopeKey, "model", s, "engine", "/x/llama-server", "", "")
 	if _, err := SaveVerifiedConfig(opts.CacheDir, record); err != nil {
 		t.Fatal(err)
 	}
-	again, without := planAndFallback(t, caps, model, opts)
-	if !again.VerifiedConfigReused || again.ContextSize != raised.ContextSize || !reflect.DeepEqual(again.Fallback, raised.Fallback) {
-		t.Errorf("saved plan: reused %v, %d tokens, fallback %+v; want %d and %+v",
-			again.VerifiedConfigReused, again.ContextSize, again.Fallback, raised.ContextSize, raised.Fallback)
-	}
-	if without.VerifiedConfigReused || without.ContextSize != before.ContextSize || without.KVType != before.KVType {
-		t.Errorf("giving it up: reused %v, %d tokens in %s; want the plan of before, %d in %s",
-			without.VerifiedConfigReused, without.ContextSize, without.KVType, before.ContextSize, before.KVType)
+}
+
+// CacheInRAM answers for the start the launch names to the user: the typed
+// context with --kv-placement cpu, every layer of a dense model on the GPUs.
+func TestCacheInRAM(t *testing.T) {
+	const none = "none"
+	reviewer := []CompanionReservation{{Name: "reviewer", VRAMMB: 2000}}
+	for _, tc := range []struct {
+		name       string
+		sizeMB     int
+		caps       *detect.Capabilities
+		companions []CompanionReservation
+		context    int
+		quality    string
+	}{
+		{"cache in RAM", 6000, minimumTestCaps(60000, 12000), nil, AgentContextMinimum, ""},
+		{"RAM holds the smaller type", 6000, minimumTestCaps(20000, 12000), nil, AgentContextMinimum, "q4_0"},
+		{"too little RAM", 6000, minimumTestCaps(13000, 12000), nil, AgentContextMinimum, none},
+		{"enough RAM for less", 6000, minimumTestCaps(13000, 12000), nil, 65536, ""},
+		{"layers do not fit on the card", 11500, minimumTestCaps(60000, 12000), nil, AgentContextMinimum, none},
+		{"a reviewer on the card", 6000, minimumTestCaps(60000, 12000), reviewer, AgentContextMinimum, ""},
+		{"a reviewer on one of two cards", 6000, minimumTestCaps(60000, 12000, 12000), reviewer, AgentContextMinimum, none},
+		{"the GPU uses the host's RAM", 6000, func() *detect.Capabilities {
+			caps := minimumTestCaps(60000, 12000)
+			caps.OS, caps.Arch = "darwin", "arm64"
+			return caps
+		}(), nil, AgentContextMinimum, none},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model, opts := minimumTestDense(tc.sizeMB, 262144), minimumTestOptions(t)
+			opts.Companions = tc.companions
+			quality, ok := CacheInRAM(tc.caps, model, opts, tc.context)
+			if ok != (tc.quality != none) || ok && quality != tc.quality {
+				t.Fatalf("holds = %v in %q, want %q", ok, quality, tc.quality)
+			}
+			opts.ContextSize, opts.KVPlacement, opts.KVQuality = tc.context, "cpu", quality
+			s, err := Compute(tc.caps, model, opts)
+			if ok && (err != nil || s.ContextSize != tc.context || s.KVPlacement != "cpu" || s.MMapRequired) {
+				t.Errorf("the start it answers for: %+v, %v", s, err)
+			}
+		})
 	}
 }
 
 // Plans of one model that keep its lookup tables in different places may end at
-// the same context. The one that gave up least for it wins; the rest is as
-// before.
-func TestLookupTiersCompareWhatTheMinimumCost(t *testing.T) {
-	at := func(context int, tier string, raised bool) *Strategy {
-		s := &Strategy{ContextSize: context, ContextAuto: true, ContextFitTier: tier}
-		if raised {
-			s.Fallback = &ContextFit{ContextSize: context / 2}
-		}
-		return s
+// the same context. The one with its cache on the GPUs wins, and the rest is as
+// before: more context first, and no change of place without a reason.
+func TestLookupTiersPreferTheCacheOnTheGPUs(t *testing.T) {
+	at := func(context int, kv string, mmap bool) *Strategy {
+		return &Strategy{ContextSize: context, KVPlacement: kv, MMapRequired: mmap}
 	}
 	best := []*Strategy{
-		at(2*AgentContextMinimum, "memory-resident", false),
-		at(AgentContextMinimum, "memory-resident", false),
-		at(AgentContextMinimum, "gpu-resident", true),
-		at(AgentContextMinimum, "memory-resident", true),
-		at(AgentContextMinimum/2, "gpu-resident", false),
+		at(2*AgentContextMinimum, "cpu", false),
+		at(AgentContextMinimum, "gpu", false),
+		at(AgentContextMinimum, "cpu", false),
+		at(AgentContextMinimum/2, "gpu", false),
+		at(2*AgentContextMinimum, "gpu", true),
 	}
 	for i, a := range best {
 		for j, b := range best {
@@ -269,7 +389,7 @@ func TestLookupTiersCompareWhatTheMinimumCost(t *testing.T) {
 }
 
 // A typed context follows the order of an automatic one. What takes the place
-// of the plan of before names it, and PlanFallback still plans that one.
+// of the plan of before names it.
 func TestTypedContextKeepsItsCacheOnTheGPUs(t *testing.T) {
 	dense := func() *ModelProfile { return minimumTestDense(6000, 262144) }
 	experts := func() *ModelProfile { return minimumTestMoE(40, 400) }
@@ -308,7 +428,7 @@ func TestTypedContextKeepsItsCacheOnTheGPUs(t *testing.T) {
 				}
 				return
 			}
-			if want := (&ContextFit{ContextSize: tc.context, KVType: before.KVType, Tier: "memory-resident"}); !reflect.DeepEqual(got.Fallback, want) {
+			if want := contextFitOf(before); !reflect.DeepEqual(got.Fallback, want) {
 				t.Errorf("fallback = %+v, want the plan of before %+v", got.Fallback, want)
 			}
 			if before.KVPlacement == "gpu" && before.Type != DenseCPUOffload {
@@ -328,8 +448,8 @@ func TestSmallerTypedContextNeverMovesTheCacheToRAM(t *testing.T) {
 		opts func(*Options)
 	}
 	var machines []machine
-	for _, cards := range [][]int{{8000}, {12000}, {16000}, {24000}, {12000, 24000, 12000}} {
-		for _, ram := range []int{14000, 30000, 120000} {
+	for _, cards := range [][]int{{8000}, {10000}, {12000}, {16000}, {24000}, {12000, 24000, 12000}} {
+		for _, ram := range []int{14000, 30000, 60000, 120000} {
 			machines = append(machines, machine{fmt.Sprintf("cards %v, RAM %d", cards, ram), minimumTestCaps(ram, cards...), func(*Options) {}})
 		}
 	}
@@ -359,9 +479,9 @@ func TestSmallerTypedContextNeverMovesTheCacheToRAM(t *testing.T) {
 	}
 	contexts := []int{4096, 20000, 32768, 65536, 100000, 131072, 204800, 262144}
 	onGPUs := func(s *Strategy) bool {
-		return s.KVPlacement == "gpu" && !s.MMapRequired && s.Type != DenseCPUOffload && s.Type != CPUOnly
+		return s.KVPlacement == "gpu" && s.Type != DenseCPUOffload && s.Type != CPUOnly
 	}
-	moved := 0
+	moved, paged := 0, 0
 	for name, model := range models {
 		for _, m := range machines {
 			for _, quality := range []string{"auto", "mid"} {
@@ -369,9 +489,11 @@ func TestSmallerTypedContextNeverMovesTheCacheToRAM(t *testing.T) {
 				opts.KVQuality, opts.SparseLookupCapability = quality, SparseLookupFileBacked
 				m.opts(&opts)
 				at := fmt.Sprintf("%s, %s, cache %s", name, m.name, quality)
-				longest := 0 // the longest context with its cache on the GPUs
+				// The longest context with its cache on the GPUs, by paging. A plan
+				// without paging may prefer the cache in RAM to one with.
+				longest := map[bool]int{}
 				if s, err := Compute(m.caps, model(), opts); err == nil && onGPUs(s) {
-					longest = s.ContextSize
+					longest[s.MMapRequired] = s.ContextSize
 				}
 				for i := len(contexts) - 1; i >= 0; i-- {
 					typed := opts
@@ -387,20 +509,23 @@ func TestSmallerTypedContextNeverMovesTheCacheToRAM(t *testing.T) {
 					}
 					if beforeErr == nil && onGPUs(s) && !onGPUs(before) {
 						moved++
+						if s.MMapRequired {
+							paged++
+						}
 					}
 					if beforeErr == nil && s.MMapRequired && !before.MMapRequired {
 						t.Errorf("%s: %d tokens need paging from disk now", at, contexts[i])
 					}
 					if onGPUs(s) {
-						longest = max(longest, contexts[i])
-					} else if contexts[i] <= longest {
-						t.Errorf("%s: %d tokens on %s (%s, mmap %v), but %d stay on the GPUs", at, contexts[i], s.KVPlacement, s.Type, s.MMapRequired, longest)
+						longest[s.MMapRequired] = max(longest[s.MMapRequired], contexts[i])
+					} else if contexts[i] <= longest[false] || s.MMapRequired && contexts[i] <= longest[true] {
+						t.Errorf("%s: %d tokens on %s (%s, mmap %v), but longer ones stay on the GPUs: %v", at, contexts[i], s.KVPlacement, s.Type, s.MMapRequired, longest)
 					}
 				}
 			}
 		}
 	}
-	if moved < 30 {
-		t.Fatalf("only %d plans keep their cache on the GPUs now; the grid no longer covers the rule", moved)
+	if moved < 30 || paged < 5 {
+		t.Fatalf("only %d plans keep their cache on the GPUs now, %d of them paged; the grid no longer covers the rule", moved, paged)
 	}
 }

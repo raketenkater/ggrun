@@ -92,11 +92,11 @@ func NormalizeCPUExpertMMapCapability(value string) CPUExpertMMapCapability {
 	}
 }
 
-// ContextFit is a context and where its cache fits.
+// ContextFit is a context with the type and the place of its cache.
 type ContextFit struct {
 	ContextSize int    `json:"context_size"`
 	KVType      string `json:"kv_type"`
-	Tier        string `json:"tier"`
+	KVPlacement string `json:"kv_placement"`
 }
 
 // Strategy represents the computed placement for a model on this hardware.
@@ -115,9 +115,9 @@ type Strategy struct {
 	TensorSplit        []float64 `json:"tensor_split,omitempty"`
 	SplitMode          string    `json:"split_mode,omitempty"` // graph, layer, row
 	MainGPU            int       `json:"main_gpu,omitempty"`
-	// Fallback names the plan the search had settled for before this one took
-	// its place (raiseToAgentMinimum, computeTypedContextStrategy). The launcher
-	// starts that plan when this one is refused. Nil when nothing was replaced.
+	// Fallback names the plan this one took the place of (raiseToAgentMinimum,
+	// computeTypedContextStrategy). When this one is refused, the launcher plans
+	// without those rules (Options.PlanFallback). Nil when nothing was replaced.
 	Fallback *ContextFit `json:"fallback,omitempty"`
 	// Devices names the selected GPUs a card-subset plan uses, as indexes into
 	// the selection in the backend's device order. TensorSplit keeps one entry
@@ -730,16 +730,16 @@ type Options struct {
 	// such as Claude Code impose a portable ceiling while still using the same
 	// placement-backed fit resolver as every other launch path.
 	AutoContextMax int
-	// PlanFallback asks for the plan a Strategy.Fallback names: an automatic
-	// context without the raise to the minimum per agent, a typed one with the
-	// cache where resolveAutoKVPlacement puts it. The launcher sets it after the
-	// plan that took its place was refused.
+	// PlanFallback plans without the rules of context_minimum.go: an automatic
+	// context as the search settles for it, a typed one with its cache where
+	// resolveAutoKVPlacement puts it. The launcher sets it after a plan that
+	// those rules made was refused.
 	PlanFallback bool
-	// raisedContext marks a candidate of that raise. What such a plan puts in
-	// host RAM must fit there beside the launcher's reserve.
-	raisedContext bool
-	KVPlacement   string // auto, gpu, cpu
-	KVQuality     string // high, mid, low
+	// minimumInRAM marks a plan with its cache in host RAM for the minimum per
+	// agent (minimumWithCacheInRAM).
+	minimumInRAM bool
+	KVPlacement  string // auto, gpu, cpu
+	KVQuality    string // high, mid, low
 	// KVQualityV forces the V-cache leg (--cache-type-v) to a specific type
 	// while KVQuality still sizes the unified plan. Used when a backend rejects
 	// a quantized V cache for an architecture whose K leg may still compress.
@@ -1340,7 +1340,7 @@ func computeAutomaticContextStrategy(caps *detect.Capabilities, model *ModelProf
 						}
 					}
 
-					final = raiseToAgentMinimum(caps, model, opts, qualities, placements, final)
+					final = raiseToAgentMinimum(caps, model, opts, qualities, final)
 					fmt.Fprintf(os.Stderr,
 						"[placement] context fit: %d tokens, %d slot(s), KV %s on %s (%s; %s)\n",
 						final.ContextSize, strategySlots(final), final.KVType,
@@ -1375,28 +1375,11 @@ func fitAutomaticContext(
 	if err != nil || result == nil || result.strategy == nil {
 		return nil, err
 	}
-	final := planChosenContext(caps, model, opts, result.strategy, quality, kvPlacement, shape.value, tier)
-	final.ContextAuto = true
-	final.ContextFitTier = tier.name
-	final.ContextFitRejected = result.rejectedContext
-	final.ContextFitEvidence = result.rejectionEvidence
-	return final, nil
-}
 
-// planChosenContext re-enters the exact point of an accepted candidate with
-// normal placement-cache policy. A cache hit is accepted only if it remains in
-// the same residency tier; otherwise the fresh candidate wins.
-func planChosenContext(
-	caps *detect.Capabilities,
-	model *ModelProfile,
-	opts Options,
-	candidate *Strategy,
-	quality string,
-	kvPlacement string,
-	parallel int,
-	tier autoContextTier,
-) *Strategy {
-	finalOpts := automaticContextCandidateOptions(opts, candidate.ContextSize, quality, kvPlacement, parallel)
+	// Re-enter the exact accepted point with normal placement-cache policy.
+	// A cache hit is accepted only if it remains in the same residency tier;
+	// otherwise the fresh boundary candidate wins.
+	finalOpts := automaticContextCandidateOptions(opts, result.strategy.ContextSize, quality, kvPlacement, shape.value)
 	finalOpts.SkipPlacementCache = opts.SkipPlacementCache
 	// Candidates pin the batch pair to keep admission monotonic; the chosen
 	// point takes the launch's own batch rule. If that plan does not fit, the
@@ -1404,105 +1387,15 @@ func planChosenContext(
 	if opts.RuntimePolicy == nil {
 		finalOpts.BatchSize, finalOpts.UBatchSize = opts.BatchSize, opts.UBatchSize
 	}
-	final, err := computeResolvedStrategy(caps, model, finalOpts)
-	if err != nil || final == nil || !tier.accepts(final) {
-		return candidate
+	final, finalErr := computeResolvedStrategy(caps, model, finalOpts)
+	if finalErr != nil || final == nil || !tier.accepts(final) {
+		final = result.strategy
 	}
-	return final
-}
-
-// computeTypedContextStrategy plans a typed context in the order of an
-// automatic one: the cache stays on the GPUs if any allowed cache type holds
-// the context there, with experts in RAM as needed. Only then may
-// resolveAutoKVPlacement put it in RAM, or a dense model leave layers there. A
-// typed cache place or type is kept.
-func computeTypedContextStrategy(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Strategy, error) {
-	found, foundErr := computeResolvedStrategy(caps, model, opts)
-	if _, placed := explicitKVPlacement(opts); placed || opts.PlanFallback || opts.CPUMode ||
-		model == nil || caps == nil || len(caps.GPUs) == 0 {
-		return found, foundErr
-	}
-	tiers := autoContextTiers(caps, opts)
-	if foundErr == nil && (found.VerifiedConfigReused || tiers[0].accepts(found)) {
-		return found, nil
-	}
-	qualities, err := autoContextQualityCandidates(model, opts)
-	if err != nil {
-		return found, foundErr
-	}
-	for _, quality := range qualities {
-		plan, err := computeResolvedStrategy(caps, model, automaticContextCandidateOptions(opts, opts.ContextSize, quality, "gpu", opts.Parallel))
-		if err != nil || !tiers[0].accepts(plan) {
-			continue
-		}
-		plan = planChosenContext(caps, model, opts, plan, quality, "gpu", opts.Parallel, tiers[0])
-		if foundErr == nil {
-			plan.Fallback = &ContextFit{ContextSize: found.ContextSize, KVType: found.KVType, Tier: "memory-resident"}
-			if found.MMapRequired {
-				plan.Fallback.Tier = "mmap-last-resort"
-			}
-		}
-		return plan, nil
-	}
-	return found, foundErr
-}
-
-// raiseToAgentMinimum gives a one-slot automatic plan the minimum context per
-// agent when the search settled for less. The cache stays on the GPUs if any
-// allowed cache type holds the minimum there; experts move to RAM as needed.
-// Otherwise RAM holds a dense model's spare layers or the cache itself. Only a
-// dense model that stays on the GPUs takes more than the minimum: elsewhere
-// each further token costs experts on the GPUs or RAM. The plan found stays
-// when nothing holds the minimum, so the raise never refuses.
-func raiseToAgentMinimum(caps *detect.Capabilities, model *ModelProfile, opts Options, qualities, placements []string, found *Strategy) *Strategy {
-	minimum, capContext := MinimumContext(model), autoContextCapForSlots(model, opts, 1)
-	if opts.PlanFallback || strategySlots(found) > 1 || found.ContextSize >= minimum || capContext < minimum {
-		return found
-	}
-	opts.raisedContext = true
-	shape := autoContextParallelShape{value: found.Parallel, slots: 1, minContext: minimum}
-	for _, tier := range autoContextTiers(caps, opts) {
-		onGPUs := tier.name == "gpu-resident"
-		if tier.name == "mmap-last-resort" || !onGPUs && gpuSharesHostRAM(caps, opts) {
-			continue
-		}
-		for _, kvPlacement := range placements {
-			if onGPUs && kvPlacement != "gpu" || kvPlacement == "cpu" && len(placements) > 1 && !kvMayLeaveGPU(model) {
-				continue
-			}
-			for _, quality := range qualities {
-				limit := minimum
-				if onGPUs && !model.IsMoE {
-					limit = capContext
-				}
-				raised, err := fitAutomaticContext(caps, model, opts, quality, kvPlacement, shape, tier, limit)
-				if err != nil || raised == nil {
-					continue
-				}
-				raised.Fallback = &ContextFit{ContextSize: found.ContextSize, KVType: found.KVType, Tier: found.ContextFitTier}
-				switch {
-				case !onGPUs:
-					raised.ContextFitEvidence = "the minimum per agent, held with the help of RAM"
-				case limit < capContext:
-					raised.ContextFitEvidence = "the minimum per agent"
-				}
-				return raised
-			}
-		}
-	}
-	return found
-}
-
-// MinimumContext is what an automatic context gives one agent (server slot) at
-// least: AgentContextMinimum, or the model's own limit when that is smaller.
-func MinimumContext(model *ModelProfile) int {
-	return min(AgentContextMinimum, autoContextCapForSlots(model, Options{}, 1))
-}
-
-// gpuSharesHostRAM reports a GPU that uses the host's own RAM (Apple Silicon).
-// The plan's two pools are one there, so RAM has nothing to add.
-func gpuSharesHostRAM(caps *detect.Capabilities, opts Options) bool {
-	return len(caps.GPUs) > 0 && (strings.EqualFold(opts.BackendTag, "metal") || caps.OS == "darwin" && caps.Arch == "arm64")
+	final.ContextAuto = true
+	final.ContextFitTier = tier.name
+	final.ContextFitRejected = result.rejectedContext
+	final.ContextFitEvidence = result.rejectionEvidence
+	return final, nil
 }
 
 func autoContextCap(model *ModelProfile, opts Options) int {
@@ -2451,8 +2344,8 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 			return nil, err
 		}
 	}
-	if opts.raisedContext {
-		if err := raisedContextHostFitError(caps, model, s, totalSizeMB, kvTotalMB, opts); err != nil {
+	if opts.minimumInRAM {
+		if err := cacheInRAMFitError(caps, model, s, totalSizeMB, kvTotalMB, opts); err != nil {
 			return nil, err
 		}
 	}

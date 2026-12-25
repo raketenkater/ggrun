@@ -110,35 +110,13 @@ func cmdMemoryProbe(args []string) {
 	// between CUDA1 and CUDA2 each round, and exhausted all six attempts on a
 	// configuration the launch path plans successfully.
 	recovery := newLaunchMemoryRecovery()
-	progress := newProbeSearchProgress(strategy)
-	// A plan with a Strategy.Fallback gives way like a launch's
-	// (startWithContextFallback): the search starts over with that one.
+	// There is no second try here, so only a plan made for the minimum context
+	// per agent keeps it.
 	req.contextFallback = req.contextFallback || strategy.Fallback == nil
-	giveWay := func() bool {
-		if req.contextFallback {
-			return false
-		}
-		req.contextFallback = true
-		rule := replacedPlanRule(strategy)
-		next, err := placement.Compute(caps, model, placementOptionsFromRequest(req, model, be, cfg.CacheDir))
-		if err != nil {
-			return false
-		}
-		fmt.Fprintf(os.Stderr, "[memory-probe] the plan with %s does not fit; planning without it\n", rule)
-		claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
-		strategy, oomPenalty = next, map[int]int{}
-		recovery, progress = newLaunchMemoryRecovery(), newProbeSearchProgress(next)
-		return true
-	}
+	progress := newProbeSearchProgress(strategy)
 
 	maxAttempts := memoryProbeMaxAttempts
-	for attempt := 1; ; attempt++ {
-		if attempt > maxAttempts {
-			if !giveWay() {
-				break
-			}
-			maxAttempts += memoryProbeMaxAttempts
-		}
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if err := confirmRequiredMMap(req, strategy, os.Stdin, os.Stderr, stdinIsTerminal()); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
@@ -191,11 +169,10 @@ func cmdMemoryProbe(args []string) {
 				maxAttempts = attempt + memoryProbeMaxAttempts
 			}
 			if replanErr != nil {
-				if giveWay() {
-					maxAttempts = attempt + memoryProbeMaxAttempts
-					continue
-				}
 				fmt.Fprintf(os.Stderr, "Error: measured placement does not fit and recovery failed closed: %v\n", replanErr)
+				if strategy.ContextAuto && strategy.Fallback != nil {
+					fmt.Fprintf(os.Stderr, "--ctx-size %d measures the plan without the minimum context per agent.\n", strategy.Fallback.ContextSize)
+				}
 				os.Exit(1)
 			}
 			progress.record(strategy, next, outcome.DeficitMB,

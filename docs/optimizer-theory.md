@@ -107,13 +107,19 @@ automatic logical batch never exceeds the context.
 The search prefers the largest context that stays on the GPUs over a longer one
 that does not. That alone can leave one agent with less than a long session
 needs, so a one-slot plan below `AgentContextMinimum` (204,800 tokens, or the
-model's own limit) is planned once more at the minimum: with the cache on the
-GPUs in every allowed cache type and experts in RAM as needed, then with a
-dense model's spare layers or the cache in RAM. RAM must hold it beside the
-launcher's reserve, and mmap is never used for it. The raised plan remembers
-the one it replaced (`Strategy.Fallback`). When it is refused by the memory
-check, does not load or fails its first requests, the launch starts the
-replaced plan, so the minimum can cost a try but never a launch.
+model's own limit) is planned further (`raiseToAgentMinimum`). First every
+allowed cache type gets the place of the plan found, which costs no speed. Then
+the cache moves to RAM, which must hold it beside the launcher's reserve. Models
+paged from disk stay paged; no other plan starts paging for the minimum. A dense
+model that runs completely on the GPUs does not take the second step
+(`denseMinimumMayUseRAM`): it keeps the longest context they hold.
+
+A plan that changed this way names the one it replaced (`Strategy.Fallback`).
+Recovery after a refused memory check does not cut an automatic context below
+the minimum: experts leave the GPUs and the microbatch shrinks instead. When such
+a launch still does not start, or the plan fails its first requests, it is
+planned once more without these rules (`Options.PlanFallback`), so the minimum
+can cost a round of tries but never a launch.
 
 A typed context is planned in the same order: with the cache on the GPUs in
 every allowed cache type first, then as before, where an MoE model larger than

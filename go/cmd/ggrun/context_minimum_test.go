@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,7 +37,7 @@ func TestRefusedPlanStartsThePlanOfBefore(t *testing.T) {
 		cache      string // of the plan that is refused
 		says       []string
 	}{
-		{"minimum", "ctx >= 204800", nil, "--no-kv-offload", []string{"the plan with the minimum context per agent (204800 tokens) does not start", "below the minimum of 204800 per agent"}},
+		{"minimum", "ctx >= 204800", nil, "--no-kv-offload", []string{"the plan with 204800 tokens of context does not start", "below the minimum of 204800 per agent"}},
 		{"typed", "kv", []string{"--ctx-size", "32768"}, "--kv-offload", []string{"the plan with the whole cache on the GPUs does not start"}},
 	} {
 		for _, launch := range []bool{false, true} {
@@ -74,7 +75,7 @@ func TestTypedContextWarnsOnlyWhenTheCacheLeavesTheGPUs(t *testing.T) {
 	launchOrderTestEnv(t)
 	oneLaunchFakeSMI(t)
 	t.Cleanup(func() { ctxOffloadWarning = sync.Once{} })
-	for ctx, warns := range map[string]bool{"98304": false, "204800": true} {
+	for ctx, warns := range map[string]bool{"98304": false, "131072": false, "204800": true} {
 		t.Run(ctx, func(t *testing.T) {
 			ctxOffloadWarning = sync.Once{}
 			model := goldenPlanModels["moe"]()
@@ -90,7 +91,7 @@ func TestTypedContextWarnsOnlyWhenTheCacheLeavesTheGPUs(t *testing.T) {
 			if err != nil || (plan.KVPlacement == "cpu") != warns {
 				t.Fatalf("the case needs the cache in RAM = %v: %+v %v", warns, plan, err)
 			}
-			if said := strings.Contains(log, "exceeds what fits in VRAM (69632)") && strings.Contains(log, "--ctx 69632 keeps it resident"); said != warns {
+			if said := strings.Contains(log, "exceeds what fits in VRAM (131072)") && strings.Contains(log, "--ctx 131072 keeps it resident"); said != warns {
 				t.Errorf("warned = %v:\n%s", said, log)
 			}
 		})
@@ -134,7 +135,12 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 			t.Fatalf("the fixture's plan is not raised: %+v %v", plan, planErr)
 		}
 		t.Cleanup(plan.discardScratch)
-		before := plan.Strategy.Fallback
+		options := placementOptionsFromRequest(req, model, plan.Backend, t.TempDir())
+		options.PlanFallback = true
+		before, err := placement.Compute(plan.Caps, model, options)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var served *placement.Strategy
 		var args []string
 		log := captureStderr(t, func() {
@@ -195,13 +201,18 @@ func TestOnlyPlanFailuresGiveUpTheMinimum(t *testing.T) {
 	}{
 		{errors.New("health check timed out"), true},
 		{&preflightUnresolvedError{errors.New("memory preflight recovery failed closed")}, true},
-		{&liveMemoryProbeConsentError{Reason: "no exact check"}, true},
 		{fmt.Errorf("start: %w", server.ErrStartCanceled), false},
 		{fmt.Errorf("start: %w", &deviceOrderMismatchError{}), false},
 		{fmt.Errorf("start: %w", &backendModelFormatError{}), false},
 	} {
 		if got := contextFallbackApplies(c.err); got != c.want {
 			t.Errorf("%T %v: falls back %v, want %v", c.err, c.err, got, c.want)
+		}
+	}
+	// Another plan would only repeat a question that was answered.
+	for _, interactive := range []bool{false, true} {
+		if err := confirmLiveMemoryProbe(&launchRequest{}, "no exact check", strings.NewReader("n\n"), io.Discard, interactive); err == nil || contextFallbackApplies(err) {
+			t.Errorf("the probe was not approved: %v falls back", err)
 		}
 	}
 }
@@ -228,20 +239,28 @@ func TestReplacedPlanGivesWayOnABusyHost(t *testing.T) {
 	}
 }
 
-// A plan with nothing to fall back to is started as it is, and its recovery
-// may not raise it.
-func TestPlanWithoutFallbackIsNotRaisedByRecovery(t *testing.T) {
-	req := &launchRequest{CtxFlag: "fit"}
-	recovery := newLaunchMemoryRecovery()
-	args := []string{"backend", "--ctx-size", "65536"}
-	recovery.reject(args) // ends the start before anything runs
-	_, _, _, err := startLaunchWithCUDAOOMRecoveryState(req, &config.Config{CacheDir: t.TempDir()}, fitTestModel(262144, 6000),
-		&placement.Strategy{ContextSize: 65536, ContextAuto: true, Parallel: 1}, fitTestBackend(), fitTestCaps(12000), args, time.Second, recovery)
-	if err == nil {
-		t.Fatal("a rejected argv was started")
-	}
-	if !placementOptionsFromRequest(req, fitTestModel(262144, 6000), fitTestBackend(), t.TempDir()).PlanFallback {
-		t.Error("a re-plan of this launch may still raise the context")
+// A plan with nothing to fall back to is started once: below the minimum its
+// recovery may not raise it, and above it a failure that the rules had no part
+// in is the launch's own.
+func TestPlanWithoutFallbackIsStartedOnce(t *testing.T) {
+	oneLaunchFakeSMI(t)
+	for _, context := range []int{65536, placement.AgentContextMinimum} {
+		req := &launchRequest{CtxFlag: "fit"}
+		recovery := newLaunchMemoryRecovery()
+		args := []string{"backend", "--ctx-size", strconv.Itoa(context)}
+		recovery.reject(args) // ends the start before anything runs
+		var err error
+		log := captureStderr(t, func() {
+			_, _, _, err = startLaunchWithCUDAOOMRecoveryState(req, &config.Config{CacheDir: t.TempDir()}, fitTestModel(262144, 6000),
+				&placement.Strategy{ContextSize: context, ContextAuto: true, Parallel: 1}, fitTestBackend(), fitTestCaps(12000), args, time.Second, recovery)
+		})
+		if err == nil || strings.Contains(log, "planning without it") {
+			t.Errorf("%d tokens are planned a second time: %v\n%s", context, err, log)
+		}
+		ruled := placementOptionsFromRequest(req, fitTestModel(262144, 6000), fitTestBackend(), t.TempDir()).PlanFallback
+		if ruled != (context < placement.AgentContextMinimum) {
+			t.Errorf("%d tokens: re-plans go without the rules = %v", context, ruled)
+		}
 	}
 }
 
@@ -249,7 +268,7 @@ func TestPlanWithoutFallbackIsNotRaisedByRecovery(t *testing.T) {
 // the gate's reserve held back from placement, as before.
 func TestContainHostMemoryGivesUpTheMinimumFirst(t *testing.T) {
 	caps := &detect.Capabilities{RAM: detect.RAMInfo{TotalMB: 65536, FreeMB: 60000}}
-	raised := &placement.Strategy{ContextSize: 204800, Fallback: &placement.ContextFit{ContextSize: 65536}, PlannedHostFootprintMB: 40000}
+	raised := &placement.Strategy{ContextSize: 204800, ContextAuto: true, Fallback: &placement.ContextFit{ContextSize: 65536}, PlannedHostFootprintMB: 40000}
 	before := &placement.Strategy{ContextSize: 65536, PlannedHostFootprintMB: 30000}
 	smaller := &placement.Strategy{ContextSize: 40960, PlannedHostFootprintMB: 20000}
 	recompute := func(req *launchRequest) (*placement.Strategy, error) {
@@ -284,85 +303,141 @@ func TestContainHostMemoryGivesUpTheMinimumFirst(t *testing.T) {
 
 func TestContextMinimumNote(t *testing.T) {
 	big, small := &placement.ModelProfile{CTXTrain: 262144}, &placement.ModelProfile{CTXTrain: 131072}
-	onGPUs, inRAM := &placement.ContextFit{ContextSize: 77824, Tier: "gpu-resident"}, &placement.ContextFit{ContextSize: 40960, Tier: "memory-resident"}
+	experts := &placement.ModelProfile{CTXTrain: 262144, IsMoE: true}
+	shorter := &placement.ContextFit{ContextSize: 77824, KVPlacement: "gpu"}
+	const full = "77824 tokens, below the minimum of 204800 per agent. This computer has no room for more with these settings; a smaller quantization or more free memory gives more."
 	for _, c := range []struct {
 		name  string
 		model *placement.ModelProfile
 		s     placement.Strategy
-		want  string // a part of the line, "" for none
+		ram   string // the cache type of the minimum that RAM holds, "" for none
+		want  string // the end of the line, "" for none
 	}{
-		{"enough on the GPUs", big, placement.Strategy{ContextSize: 262144}, ""},
-		{"raised on the GPUs", big, placement.Strategy{ContextSize: 204800, Fallback: onGPUs, ContextFitTier: "gpu-resident"}, ""},
-		{"no GPU at all", big, placement.Strategy{ContextSize: 204800, Fallback: inRAM, ContextFitTier: "memory-resident", Type: placement.CPUOnly}, ""},
-		{"less than the minimum", big, placement.Strategy{ContextSize: 77824}, "77824 tokens, below the minimum of 204800 per agent: "},
-		{"less than the model's limit", small, placement.Strategy{ContextSize: 77824}, "below the minimum of 131072 per agent (this model's limit): "},
-		{"the model's limit", small, placement.Strategy{ContextSize: 131072}, ""},
-		{"a saved plan", big, placement.Strategy{ContextSize: 77824, VerifiedConfigReused: true}, "--no-cached-config plans anew"},
-		{"dense model with RAM", big, placement.Strategy{ContextSize: 204800, Fallback: onGPUs, Type: placement.DenseCPUOffload}, "--ctx-size 77824 stays on the GPUs and is faster"},
-		{"cache of a MoE in RAM", big, placement.Strategy{ContextSize: 204800, Fallback: onGPUs, Type: placement.MoEOffload}, "--ctx-size 77824 keeps the cache on the GPUs and is faster"},
-		{"in RAM before too", big, placement.Strategy{ContextSize: 204800, Fallback: inRAM, Type: placement.MoEOffload}, "--ctx-size 40960 needs less of it and is faster"},
-		{"several slots", big, placement.Strategy{ContextSize: 77824, Parallel: 2}, ""},
+		{"enough", big, placement.Strategy{ContextSize: 262144, Type: placement.SingleGPU}, "q8_0", ""},
+		{"the model's own limit", small, placement.Strategy{ContextSize: 131072, Type: placement.SingleGPU}, "q8_0", ""},
+		{"on one GPU", big, placement.Strategy{ContextSize: 77824, Type: placement.SingleGPU}, "q8_0", "77824 tokens, the most that stays on the GPUs. The minimum of 204800 per agent needs its cache in host RAM, which is slower: --ctx-size 204800 --kv-placement cpu"},
+		{"on several GPUs, smaller limit", small, placement.Strategy{ContextSize: 77824, Type: placement.MultiGPUDense}, "q8_0", "slower: --ctx-size 131072 --kv-placement cpu"},
+		{"RAM holds the smaller type", big, placement.Strategy{ContextSize: 77824, Type: placement.SingleGPU}, "q4_0", "slower: --ctx-size 204800 --kv-placement cpu --kv-quality q4_0"},
+		{"on the GPUs, too little RAM", big, placement.Strategy{ContextSize: 77824, Type: placement.SingleGPU}, "", "77824 tokens, below the minimum of 204800 per agent. The GPUs have no room for more with these settings; a smaller quantization or more free GPU memory gives more."},
+		{"layers in RAM", big, placement.Strategy{ContextSize: 77824, Type: placement.DenseCPUOffload}, "q8_0", full},
+		{"no GPU", big, placement.Strategy{ContextSize: 77824, Type: placement.CPUOnly}, "q8_0", full},
+		{"experts, too little RAM", experts, placement.Strategy{ContextSize: 77824, Type: placement.MoEOffload}, "q8_0", full},
+		{"experts, cache in RAM", experts, placement.Strategy{ContextSize: 204800, Type: placement.MoEOffload, KVPlacement: "cpu", Fallback: shorter}, "q8_0", "204800 tokens, the minimum per agent, with its cache in host RAM, which is slower. --ctx-size 77824 keeps the cache on the GPUs."},
+		{"experts, cache in RAM without the minimum too", experts, placement.Strategy{ContextSize: 204800, Type: placement.MoEOffload, KVPlacement: "cpu", Fallback: &placement.ContextFit{ContextSize: 77824, KVPlacement: "cpu"}}, "q8_0", ""},
+		{"dense model, cache in RAM", big, placement.Strategy{ContextSize: 204800, Type: placement.DenseCPUOffload, KVPlacement: "cpu", Fallback: shorter}, "q8_0", ""},
+		{"several slots", big, placement.Strategy{ContextSize: 77824, Parallel: 2, Type: placement.SingleGPU}, "q8_0", ""},
 	} {
+		holds := func() (string, bool) { return strings.TrimPrefix(c.ram, "q8_0"), c.ram != "" }
 		c.s.ContextAuto = true
-		got := contextMinimumNote(c.model, &c.s)
-		if (got == "") != (c.want == "") || !strings.Contains(got, c.want) || strings.Contains(got, "\n") {
-			t.Errorf("%s: %q, want one line with %q", c.name, got, c.want)
+		got := contextMinimumNote(c.model, &c.s, holds)
+		if (got == "") != (c.want == "") || !strings.HasSuffix(got, c.want) || strings.Contains(got, "\n") {
+			t.Errorf("%s: %q, want one line that ends with %q", c.name, got, c.want)
 		}
 		c.s.ContextAuto = false
-		if got := contextMinimumNote(c.model, &c.s); got != "" {
+		if got := contextMinimumNote(c.model, &c.s, holds); got != "" {
 			t.Errorf("%s with a typed context: %q", c.name, got)
 		}
 	}
 	// One launch says a line once, and a changed one again.
-	req, s := &launchRequest{}, &placement.Strategy{ContextAuto: true, ContextSize: 77824}
-	first, second := newContextMinimumNote(req, big, s), newContextMinimumNote(req, big, s)
+	req, s := &launchRequest{}, &placement.Strategy{ContextAuto: true, ContextSize: 77824, Type: placement.CPUOnly}
+	say := func() string { return newContextMinimumNote(req, &config.Config{}, big, &backendInfo{}, nil, s) }
+	first, second := say(), say()
 	s.ContextSize = 65536
-	if third := newContextMinimumNote(req, big, s); first == "" || second != "" || third == "" || third == first {
+	if third := say(); first == "" || second != "" || third == "" || third == first {
 		t.Errorf("lines %q, %q, %q", first, second, third)
 	}
 }
 
-// Recovery inside a raised plan keeps the minimum with its cache type and
-// place. It cuts a context that has room above the minimum, and a cut below it
-// is not taken: the plan then gives way as a whole.
-func TestRecoveryKeepsTheMinimumOfARaisedPlan(t *testing.T) {
-	model, caps, be := fitTestModel(262144, 2500), fitTestCaps(14000), fitTestBackend()
-	req := &launchRequest{CtxFlag: "fit", Parallel: 1, ParallelSet: true, RAMLimitPercent: 95}
-	cfg := &config.Config{CacheDir: t.TempDir()}
-	raised, err := placement.Compute(caps, model, placementOptionsFromRequest(req, model, be, cfg.CacheDir))
-	if err != nil {
-		t.Fatal(err)
+// The start that the line names for a dense model runs: the memory check, which
+// finds no room for that cache on the card, takes it.
+func TestNamedStartOfTheMinimumRuns(t *testing.T) {
+	launchOrderTestEnv(t)
+	oneLaunchFakeSMI(t)
+	model, host := goldenPlanModels["dense-small"], oneLaunchNVIDIA12
+	host.full = "kv && ctx > 80000"
+	start := func(args ...string) (*placement.Strategy, []string, string) {
+		m := model()
+		req, in, _ := oneLaunchInputs(t, host, m, 600, append([]string{m.Path, "--kv-quality", "mid"}, args...))
+		var notes strings.Builder
+		in.Note = func(n planNote) { notes.WriteString(n.Text) }
+		plan, _, refusal, planErr := planDryRun(req, in)
+		if planErr != nil || refusal != nil || plan.Refusal != nil {
+			t.Fatalf("%v is refused: %+v %+v %+v", args, planErr, refusal, plan)
+		}
+		t.Cleanup(plan.discardScratch)
+		return plan.Strategy, plan.ServerArgv, notes.String()
 	}
-	if raised.Fallback == nil || raised.KVType != "q4_0" || raised.KVPlacement != "gpu" || raised.ContextSize < placement.AgentContextMinimum+8192 {
-		t.Fatalf("the fixture needs a raised plan with room above the minimum: %+v", raised)
+	short, _, note := start()
+	_, named, found := strings.Cut(note, "which is slower: ")
+	named, _, _ = strings.Cut(named, "\n")
+	if !found || short.Type != placement.SingleGPU {
+		t.Fatalf("the case needs a dense model below the minimum on its card: %+v\n%s", short, note)
 	}
-	args := buildLaunchServerArgs(req, cfg, be, caps, model, raised)
-	recoverFrom := func(deficitMB int) (*placement.Strategy, string, error) {
-		outcome := preflightOutcome{Device: 0, DeficitMB: deficitMB, DoesNotFit: true, Evidence: memoryPlanEvidence{Level: memoryEvidenceOraclePlanned}}
-		next, _, method, err := recoverPreflightOOM(req, cfg, model, be, caps, caps, nil, raised, args, map[int]int{}, outcome, nil)
-		return next, method, err
+	if _, args, _ := start(strings.Fields(named)...); argValue(args, "--ctx-size") != strconv.Itoa(placement.MinimumContext(model())) || !slices.Contains(args, "--no-kv-offload") {
+		t.Errorf("%s starts %q", named, args)
 	}
-	next, method, err := recoverFrom(200)
-	if err != nil || method != "context-replanned" || next.ContextSize >= raised.ContextSize || next.ContextSize < placement.AgentContextMinimum {
-		t.Fatalf("a small deficit: %s %+v %v, want less context down to the minimum", method, next, err)
-	}
-	if next.KVType != raised.KVType || next.KVPlacement != raised.KVPlacement || next.Fallback == nil {
-		t.Errorf("a re-plan lost what the raise chose: %s cache on %s, fallback %+v", next.KVType, next.KVPlacement, next.Fallback)
-	}
-	if next, method, err := recoverFrom(4000); err == nil && next.ContextSize < placement.AgentContextMinimum {
-		t.Errorf("a large deficit: %s cut the context to %d", method, next.ContextSize)
-	}
-	// The measured target has the same floor; a plan that was not raised keeps
-	// the old one.
-	outcome := oracleComputeBoundOutcome(preflightOutcome{Device: 0, DeficitMB: 2400, DoesNotFit: true, DeviceComputeMB: 2500, DeviceContextMB: 5500,
-		Evidence: memoryPlanEvidence{Level: memoryEvidenceOraclePlanned}})
-	if target, ok := automaticContextRecoveryTarget(req, raised, args, outcome); !ok || target != placement.AgentContextMinimum {
-		t.Errorf("the target of a raised plan is %d (%v)", target, ok)
-	}
-	plain := *raised
-	plain.Fallback = nil
-	if target, ok := automaticContextRecoveryTarget(req, &plain, args, outcome); !ok || target >= placement.AgentContextMinimum || target < placement.LastResortContext {
-		t.Errorf("the target of a plan that was not raised is %d (%v)", target, ok)
+}
+
+// Recovery does not cut an automatic context below the minimum per agent: other
+// steps come first, and a plan with its cache in RAM for the minimum keeps the
+// type and the place. Without the rule the old floor is back.
+func TestRecoveryKeepsTheMinimumPerAgent(t *testing.T) {
+	launchOrderTestEnv(t)
+	be := goldenPlanBackend(t, "")
+	for _, tc := range []struct {
+		name, card string
+		raised     bool // for the minimum, with its cache in RAM
+	}{
+		{"at the minimum", "gpu12", true},
+		{"above the minimum", "gpu24", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model, cfg := goldenPlanModels["moe"](), &config.Config{CacheDir: t.TempDir()}
+			req, in, _ := oneLaunchInputs(t, oneLaunchHost{inventory: tc.card, devices: []string{"CUDA0"}}, model, 600, []string{model.Path})
+			caps, err := in.Detect()
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := placement.Compute(caps, model, placementOptionsFromRequest(req, model, be, cfg.CacheDir))
+			if err != nil || (plan.Fallback != nil) != tc.raised || (plan.KVPlacement == "cpu") != tc.raised || (plan.ContextSize == placement.AgentContextMinimum) != tc.raised || heldContext(req, model, plan) != placement.AgentContextMinimum {
+				t.Fatalf("the case needs another plan: %+v %v", plan, err)
+			}
+			args := buildLaunchServerArgs(req, cfg, be, caps, model, plan)
+			short := func(deficitMB int) preflightOutcome {
+				return preflightOutcome{Device: 0, DeficitMB: deficitMB, DoesNotFit: true, DeviceComputeMB: 600, DeviceContextMB: 5500, Evidence: memoryPlanEvidence{Level: memoryEvidenceOraclePlanned}}
+			}
+			recovered := 0
+			for _, deficitMB := range []int{100, 400, 1500, 4000} {
+				current := *plan
+				next, _, method, err := recoverPreflightOOM(req, cfg, model, be, caps, caps, nil, &current, args, map[int]int{}, short(deficitMB), newLaunchMemoryRecovery())
+				if err != nil {
+					continue
+				}
+				recovered++
+				if next.ContextSize < placement.AgentContextMinimum || tc.raised && (next.KVType != plan.KVType || next.KVPlacement != "cpu" || next.Fallback == nil) {
+					t.Errorf("%d MiB short, %s: %d tokens in %s on %s, fallback %+v", deficitMB, method, next.ContextSize, next.KVType, next.KVPlacement, next.Fallback)
+				}
+			}
+			if recovered == 0 {
+				t.Error("no shortage was recovered; the fixture no longer covers the rule")
+			}
+			// The step that cuts the context itself has the same floor.
+			outcome := oracleComputeBoundOutcome(short(550))
+			next, _, err := recomputeAutomaticContextRecovery(req, cfg, model, be, caps, plan, args, outcome, 0, nil)
+			if err == nil && next != nil && next.ContextSize < placement.AgentContextMinimum || tc.raised && (next != nil || err != nil) {
+				t.Errorf("the context is cut to %+v, %v", next, err)
+			}
+			if tc.raised && !req.contextHeld {
+				t.Error("the launch does not know that a smaller context is left to try")
+			}
+			req.contextFallback = true
+			if held := heldContext(req, model, plan); held != 0 {
+				t.Errorf("%d tokens are held without the rules", held)
+			}
+			if target, ok := automaticContextRecoveryTarget(req, plan, args, outcome); !ok || target >= plan.ContextSize || target < placement.LastResortContext {
+				t.Errorf("without the rule the context is cut to %d (%v)", target, ok)
+			}
+		})
 	}
 }
 

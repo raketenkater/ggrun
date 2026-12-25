@@ -1,11 +1,9 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 
-	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/detect"
 	"github.com/raketenkater/ggrun/pkg/placement"
 )
@@ -67,20 +65,6 @@ func runProbeReset(args []string) error {
 	if err != nil {
 		return fmt.Errorf("compute placement scope: %w", err)
 	}
-	if strategy.Fallback == nil {
-		return clearLearnedGrowth(req, cfg, model, be, caps, strategy)
-	}
-	// The launch may have served the plan that this one falls back to.
-	req.contextFallback = true
-	fallback, err := placement.Compute(caps, model, placementOptionsFromRequest(req, model, be, cfg.CacheDir))
-	if err != nil {
-		return fmt.Errorf("compute placement scope: %w", err)
-	}
-	return errors.Join(clearLearnedGrowth(req, cfg, model, be, caps, strategy), clearLearnedGrowth(req, cfg, model, be, caps, fallback))
-}
-
-// clearLearnedGrowth clears the runtime growth learned under one plan.
-func clearLearnedGrowth(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, strategy *placement.Strategy) error {
 	claudeCodeSlotAdjust(strategy, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
 	tag := placement.SparseLookupScopedTag(
 		placement.CardSubsetScopedTag(scopedProbeBackendTag(req, model, be), strategy), strategy.SparseLookupPolicy)

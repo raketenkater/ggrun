@@ -669,11 +669,8 @@ func recoverPreflightOOMOnce(
 		candidate = holdExpertResidency(caps, model, replanOpts, candidate, recovery.expertResidencyFloor(), outcome.Device)
 	}
 
-	// A plan raised to the minimum context per agent keeps it. When nothing else
-	// helps it gives way as a whole (startWithContextFallback): less context than
-	// that is for the plan search, which prefers the cache on the GPUs.
-	if candidate != nil && strategy.Fallback != nil && strategy.ContextAuto && candidate.ContextSize < placement.MinimumContext(model) {
-		candidate = nil
+	if candidate != nil && candidate.ContextSize < heldContext(req, model, strategy) {
+		candidate, req.contextHeld = nil, true
 	}
 
 	var candidateArgs []string
@@ -1299,9 +1296,6 @@ func automaticContextRecoveryTargetWithKV(req *launchRequest, current *placement
 		currentCtx = current.ContextSize
 	}
 	minimum := placement.LastResortContext
-	if current.Fallback != nil {
-		minimum = min(current.ContextSize, placement.AgentContextMinimum)
-	}
 	if req.ClaudeCode {
 		slots := maxPreflightInt(current.Parallel, 1)
 		minimum = maxPreflightInt(minimum, slots*claudeSlotMin)
@@ -1361,6 +1355,12 @@ func recomputeAutomaticContextRecovery(req *launchRequest, cfg *config.Config, m
 	target, ok := automaticContextRecoveryTargetWithKV(req, current, currentArgs, outcome, deviceKVShareMB(model, currentArgs, outcome.Device))
 	if !ok || cfg == nil || model == nil || be == nil || caps == nil {
 		return nil, nil, nil
+	}
+	if held := heldContext(req, model, current); target < held {
+		target, req.contextHeld = held, true
+		if target >= current.ContextSize {
+			return nil, nil, nil
+		}
 	}
 	opts := placementOptionsFromRequest(req, model, be, cfg.CacheDir)
 	opts.ContextSize = target

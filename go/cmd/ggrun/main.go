@@ -871,8 +871,10 @@ type launchRequest struct {
 	// launch (card_subset.go); nil when it is off.
 	cardSubset *cardSubsetState
 	// contextFallback plans what Strategy.Fallback names, without the rules for
-	// the context (context_minimum.go); contextNote is the last line about it.
+	// the context (context_minimum.go). contextHeld says that they kept recovery
+	// from a smaller one; contextNote is the last line about it.
 	contextFallback bool
+	contextHeld     bool
 	contextNote     string
 	// verifiedScopeKey is this launch's verified-config key, fixed at the
 	// first computation so lookup and save agree.
@@ -3173,7 +3175,9 @@ func warnIfContextForcesOffload(caps *detect.Capabilities, model *placement.Mode
 		}
 	}
 	fitOpts.ContextSize = 0
-	fitOpts.PlanFallback = true // the raise may use RAM; this asks about VRAM
+	if opts.KVPlacement != "cpu" {
+		fitOpts.KVPlacement = "gpu" // the minimum may move the cache to RAM; this asks about VRAM
+	}
 	// A prompt hook would block on a background comparison, and this must never
 	// ask the user anything.
 	fitOpts.DenseCPUOffloadPrompt = nil
@@ -4284,21 +4288,27 @@ func confirmLiveMemoryProbe(req *launchRequest, reason string, input io.Reader, 
 		return nil
 	}
 	if !interactive {
-		return fmt.Errorf("%s; rerun with --allow-live-memory-probe", reason)
+		return &liveProbeDeclinedError{fmt.Errorf("%s; rerun with --allow-live-memory-probe", reason)}
 	}
 	fmt.Fprintf(output, "%s. Run one contained live memory probe? This can take as long as loading the model. [y/N] ", reason)
 	answer, err := bufio.NewReader(input).ReadString('\n')
 	if err != nil && len(answer) == 0 {
-		return fmt.Errorf("read live memory probe confirmation: %w", err)
+		return &liveProbeDeclinedError{fmt.Errorf("read live memory probe confirmation: %w", err)}
 	}
 	switch strings.ToLower(strings.TrimSpace(answer)) {
 	case "y", "yes":
 		req.AllowLiveMemoryProbe = true
 		return nil
 	default:
-		return fmt.Errorf("live memory probe declined")
+		return &liveProbeDeclinedError{errors.New("live memory probe declined")}
 	}
 }
+
+// liveProbeDeclinedError ends a launch whose live memory probe nobody approved.
+type liveProbeDeclinedError struct{ err error }
+
+func (e *liveProbeDeclinedError) Error() string { return e.err.Error() }
+func (e *liveProbeDeclinedError) Unwrap() error { return e.err }
 
 // rememberLiveMemoryProbeConsent persists an approval made at the interactive
 // prompt. A command-line --allow-live-memory-probe remains a one-launch
@@ -8724,7 +8734,7 @@ func cmdKVProbe(args []string) {
 		os.Exit(1)
 	}
 	placementOpts := placementOptionsFromRequest(req, model, be, cfg.CacheDir)
-	placementOpts.PlanFallback = true // the raise may put the cache in RAM; this measures it in VRAM
+	placementOpts.PlanFallback = true // the minimum may move the cache to RAM; this measures it in VRAM
 	strategy, err := placement.Compute(caps, model, placementOpts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error computing placement: %s\n", placementErrorMessage(err))
@@ -9879,7 +9889,7 @@ func computeServerArgs(modelPath string, port int) ([]string, error) {
 	}
 	opts := placement.Options{
 		// The daemon checks no plan against the backend and has no second try, so
-		// it keeps the plan a raise to the minimum context would fall back to.
+		// it moves no cache to RAM for the minimum context.
 		PlanFallback:            true,
 		ContextSize:             resolveCtxFlag(cfg.CtxValue(), model.CTXTrain),
 		KVPlacement:             cfg.KVPlacement,

@@ -18,49 +18,68 @@ const contextFallbackEnv = "GGRUN_CONTEXT_FALLBACK"
 
 // contextMinimumNote is the launch's one line about the minimum context per
 // agent: the plan has less, or it needs host RAM to have it. "" when there is
-// nothing to say. It speaks of an automatic context on one slot.
-func contextMinimumNote(model *placement.ModelProfile, s *placement.Strategy) string {
-	if s == nil || !s.ContextAuto || s.Parallel > 1 {
+// nothing to say. It speaks of an automatic context on one slot. cacheInRAM
+// answers for the start that the line names (placement.CacheInRAM).
+func contextMinimumNote(model *placement.ModelProfile, s *placement.Strategy, cacheInRAM func() (quality string, ok bool)) string {
+	if model == nil || s == nil || !s.ContextAuto || s.Parallel > 1 {
 		return ""
 	}
-	if minimum := placement.MinimumContext(model); s.ContextSize < minimum {
-		limit, saved := "", ""
-		if minimum < placement.AgentContextMinimum {
-			limit = " (this model's limit)"
+	minimum := placement.MinimumContext(model)
+	if s.ContextSize >= minimum {
+		if model.IsMoE && s.KVPlacement == "cpu" && s.Fallback != nil && s.Fallback.KVPlacement == "gpu" {
+			return fmt.Sprintf("context: %d tokens, the minimum per agent, with its cache in host RAM, which is slower. --ctx-size %d keeps the cache on the GPUs.",
+				s.ContextSize, s.Fallback.ContextSize)
 		}
-		if s.VerifiedConfigReused {
-			saved = " This is the saved plan of an earlier launch; --no-cached-config plans anew."
-		}
-		return fmt.Sprintf("context: %d tokens, below the minimum of %d per agent%s: GPU memory and RAM hold no more for this model with these settings. A smaller quantization or more free memory gives more; --ctx-size sets it by hand.%s",
-			s.ContextSize, minimum, limit, saved)
-	}
-	if s.Fallback == nil || s.ContextFitTier == "gpu-resident" || s.Type == placement.CPUOnly {
 		return ""
 	}
-	instead := "needs less of it"
-	switch {
-	case s.Fallback.Tier != "gpu-resident":
-	case s.Type == placement.MoEOffload:
-		instead = "keeps the cache on the GPUs"
-	default:
-		instead = "stays on the GPUs"
+	full, memory := "This computer has", "memory"
+	if !model.IsMoE && (s.Type == placement.SingleGPU || s.Type == placement.MultiGPUDense) {
+		if quality, ok := cacheInRAM(); ok {
+			if quality != "" {
+				quality = " --kv-quality " + quality
+			}
+			return fmt.Sprintf("context: %d tokens, the most that stays on the GPUs. The minimum of %d per agent needs its cache in host RAM, which is slower: --ctx-size %d --kv-placement cpu%s",
+				s.ContextSize, minimum, minimum, quality)
+		}
+		full, memory = "The GPUs have", "GPU memory"
 	}
-	return fmt.Sprintf("context: %d tokens, the minimum per agent, needs host RAM here, which is slower. --ctx-size %d %s and is faster.",
-		s.ContextSize, s.Fallback.ContextSize, instead)
+	return fmt.Sprintf("context: %d tokens, below the minimum of %d per agent. %s no room for more with these settings; a smaller quantization or more free %s gives more.",
+		s.ContextSize, minimum, full, memory)
 }
 
-// replacedPlanRule names, for a plan with a Fallback, the rule that made it.
-func replacedPlanRule(s *placement.Strategy) string {
+// heldContext is the context that recovery does not cut an automatic plan below:
+// the minimum per agent, or, in a plan that has less, what the plan had that it
+// took the place of. Experts leave the GPUs and the microbatch shrinks instead.
+// When that is not enough, the launch is planned once more without the rules
+// (startWithContextFallback). 0 is no such limit.
+func heldContext(req *launchRequest, model *placement.ModelProfile, s *placement.Strategy) int {
+	if req == nil || req.contextFallback || !s.ContextAuto {
+		return 0
+	}
+	if minimum := maxPreflightInt(s.Parallel, 1) * placement.MinimumContext(model); s.ContextSize >= minimum {
+		return minimum
+	}
+	if s.Fallback != nil {
+		return s.Fallback.ContextSize
+	}
+	return 0
+}
+
+// contextRule names what a plan gives up when it is planned without the rules
+// for the context.
+func contextRule(s *placement.Strategy) string {
 	if s.ContextAuto {
-		return fmt.Sprintf("the minimum context per agent (%d tokens)", s.ContextSize)
+		return fmt.Sprintf("%d tokens of context", s.ContextSize)
 	}
 	return "the whole cache on the GPUs"
 }
 
 // newContextMinimumNote is contextMinimumNote unless this launch gave that line
 // already.
-func newContextMinimumNote(req *launchRequest, model *placement.ModelProfile, s *placement.Strategy) string {
-	note := contextMinimumNote(model, s)
+func newContextMinimumNote(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, s *placement.Strategy) string {
+	note := contextMinimumNote(model, s, func() (string, bool) {
+		return placement.CacheInRAM(caps, model, placementOptionsFromRequest(req, model, be, cfg.CacheDir), placement.MinimumContext(model))
+	})
 	if note == req.contextNote {
 		return ""
 	}
@@ -68,10 +87,11 @@ func newContextMinimumNote(req *launchRequest, model *placement.ModelProfile, s 
 	return note
 }
 
-// startWithContextFallback starts a plan. One that took the place of another
-// (Strategy.Fallback: the minimum context per agent, the cache of a typed
-// context on the GPUs) and does not start gives way to that one, with a fresh
-// recovery record and a fresh window: the rule may cost a try, never the launch.
+// startWithContextFallback starts a plan. When it does not start, and the rules
+// for the context made it (Strategy.Fallback) or kept recovery from a smaller
+// context (heldContext), the launch is planned once more without them, with a
+// fresh recovery record and a fresh window: the rules may cost a try, never the
+// launch.
 func startWithContextFallback(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, strategy *placement.Strategy, be *backendInfo, caps *detect.Capabilities, serverArgs []string, timeout time.Duration, memoryRecovery *launchMemoryRecovery) (*server.Process, *placement.Strategy, []string, error) {
 	if memoryRecovery == nil {
 		memoryRecovery = newLaunchMemoryRecovery()
@@ -83,31 +103,34 @@ func startWithContextFallback(req *launchRequest, cfg *config.Config, model *pla
 	start := func(s *placement.Strategy, args []string) (*server.Process, *placement.Strategy, []string, error) {
 		p, served, servedArgs, err := startLaunchWithCUDAOOMRecoveryStateMode(req, cfg, model, s, be, caps, args, timeout, memoryRecovery, false, false)
 		if err == nil {
-			if note := newContextMinimumNote(req, model, served); note != "" {
+			if note := newContextMinimumNote(req, cfg, model, be, caps, served); note != "" {
 				fmt.Fprintf(os.Stderr, "%s %s\n", tag, note)
 			}
 		}
 		return p, served, servedArgs, err
 	}
-	if req == nil || strategy == nil || strategy.Fallback == nil {
+	if req == nil || strategy == nil || strategy.Fallback == nil && heldContext(req, model, strategy) == 0 {
 		if req != nil {
-			// Recovery must not apply the rule to a plan with nothing to fall back to.
+			// Recovery must not apply the rules to a plan with nothing to fall back to.
 			req.contextFallback = true
 		}
 		return start(strategy, serverArgs)
 	}
+	// Recovery changes the plan in place.
+	rule, ruled := contextRule(strategy), strategy.Fallback != nil
+	req.contextHeld = false
 	var baseline *detect.Capabilities
 	if !dry {
 		baseline = captureLaunchResourceBaseline(req, caps)
 	}
 	p, last, lastArgs, err := start(strategy, serverArgs)
-	if err == nil || !contextFallbackApplies(err) {
+	if err == nil || !ruled && !req.contextHeld || !contextFallbackApplies(err) {
 		return p, last, lastArgs, err
 	}
 	if releaseErr := releaseReplacedPlan(p, baseline, failedStartReleaseWait); releaseErr != nil {
 		return p, last, lastArgs, fmt.Errorf("%w (after %w)", releaseErr, err)
 	}
-	fmt.Fprintf(os.Stderr, "%s the plan with %s does not start: %v; planning without it\n", tag, replacedPlanRule(strategy), err)
+	fmt.Fprintf(os.Stderr, "%s the plan with %s does not start: %v; planning without it\n", tag, rule, err)
 	next, nextArgs, planErr := planContextFallback(req, cfg, model, be, caps, dry)
 	if planErr != nil {
 		return nil, last, lastArgs, fmt.Errorf("%w (after %w)", planErr, err)
@@ -122,7 +145,7 @@ func startWithContextFallback(req *launchRequest, cfg *config.Config, model *pla
 	return start(next, nextArgs)
 }
 
-// releaseReplacedPlan stops a plan with a Fallback that failed and waits for the
+// releaseReplacedPlan stops a failed plan that gives way and waits for the
 // cards' memory. RAM is back when the process is gone, and the check of the next
 // plan waits for what a driver still holds. Card memory that another program
 // took meanwhile never comes back: once the process is gone that does not end
@@ -142,16 +165,17 @@ func releaseReplacedPlan(process *server.Process, baseline *detect.Capabilities,
 }
 
 // contextFallbackApplies reports whether a failed start may be about the plan.
-// A canceled start, a temperature stop, cards in another order and a model file
-// the backend cannot read are not.
+// A canceled start, a memory probe nobody approved, a temperature stop, cards in
+// another order and a model file the backend cannot read are not.
 func contextFallbackApplies(err error) bool {
+	var declined *liveProbeDeclinedError
 	var order *deviceOrderMismatchError
 	var format *backendModelFormatError
-	return !errors.Is(err, server.ErrStartCanceled) && !errors.As(err, &order) && !errors.As(err, &format) && amdStopReason() == ""
+	return !errors.Is(err, server.ErrStartCanceled) && !errors.As(err, &declined) && !errors.As(err, &order) && !errors.As(err, &format) && amdStopReason() == ""
 }
 
-// planContextFallback plans the launch as Strategy.Fallback names it, with the
-// steps planLaunch takes after placement.
+// planContextFallback plans the launch without the rules for the context, with
+// the steps planLaunch takes after placement.
 func planContextFallback(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, dry bool) (*placement.Strategy, []string, error) {
 	req.contextFallback = true
 	compute := func(candidate *launchRequest) (*placement.Strategy, error) {
@@ -181,7 +205,7 @@ func planContextFallback(req *launchRequest, cfg *config.Config, model *placemen
 // relaunchAfterFailedVerification starts the launch once more after a plan that
 // loaded and then failed its first requests. What the failure taught comes first
 // (relaunchAfterVerificationOOM). When that has nothing to offer, a plan with a
-// Fallback gives way to it. It returns only when the launch ends here.
+// Fallback gives way. It returns only when the launch ends here.
 func relaunchAfterFailedVerification(req *launchRequest, learned bool, strategy *placement.Strategy, process *server.Process, baseline *detect.Capabilities, cleanup func()) {
 	if strategy == nil || strategy.Fallback == nil || req.contextFallback || learned && os.Getenv(verifyOOMReplanEnv) == "" {
 		relaunchAfterVerificationOOM(req, learned, process, baseline, cleanup)
@@ -191,7 +215,7 @@ func relaunchAfterFailedVerification(req *launchRequest, learned bool, strategy 
 		fmt.Fprintf(os.Stderr, "[launch] not relaunching: %v\n", err)
 		return
 	}
-	fmt.Fprintf(os.Stderr, "[launch] relaunching without %s\n", replacedPlanRule(strategy))
+	fmt.Fprintf(os.Stderr, "[launch] relaunching without %s\n", contextRule(strategy))
 	if cleanup != nil {
 		cleanup()
 	}

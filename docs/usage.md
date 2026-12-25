@@ -75,13 +75,17 @@ without wrapper changes.
 
 ## Context size
 
-Without `--ctx-size`, a launch with one slot gives the model at least 204,800 tokens, or
-the model's own limit if that is lower. ggrun first looks for a plan with the cache on the
-GPUs, with a smaller cache type or more experts in RAM if needed, then for one with the
-cache in RAM, which is slower. A machine that holds neither gets the largest context that
-fits. One line of the launch and of `ggrun dry-run` says when the context is below the
-minimum or needs RAM, and what changes that. If a plan with the minimum does not start,
-ggrun starts the plan it would have used without it.
+Without `--ctx-size`, a launch with one slot aims for at least 204,800 tokens, or the
+model's own limit if that is lower. ggrun looks for them in this order:
+
+1. with the cache on the GPUs, in every allowed cache type and with more experts in RAM;
+2. with the cache in RAM, which is slower. A dense model that fits on the GPUs skips this
+   step and stays there;
+3. otherwise it takes the largest context that fits.
+
+One line of the launch and of `ggrun dry-run` says when the context is below the minimum or
+needs RAM, and names the start that changes that. If the memory check refuses a plan, more
+experts go to RAM and the microbatch shrinks before the context goes below the minimum.
 
 A typed `--ctx-size` is used as it is. Its cache follows the same order: on the GPUs if
 any allowed cache type fits there, with experts in RAM as needed, otherwise in RAM. A
