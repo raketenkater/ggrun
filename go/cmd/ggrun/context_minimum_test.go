@@ -24,21 +24,22 @@ import (
 
 var oneLaunchNVIDIA12 = oneLaunchHost{inventory: "gpu12", devices: []string{"CUDA0"}}
 
-// A plan with the minimum context per agent, or with the cache of a typed one
-// on the GPUs, that the memory check refuses gives way to the plan of before:
-// dry run and launch then show and start exactly the argv they have without
-// that rule.
+// A plan with the minimum context per agent, or for a typed one with its cache on
+// the GPUs or with fewer slots, that the memory check refuses gives way to the
+// plan of before: dry run and launch then show and start exactly the argv they
+// have without that rule.
 func TestRefusedPlanStartsThePlanOfBefore(t *testing.T) {
 	launchOrderTestEnv(t)
 	oneLaunchFakeSMI(t)
 	for _, tc := range []struct {
 		name, full string
 		typed      []string
-		cache      string // of the plan that is refused
+		mark       string // in the argv of the plan that is refused only
 		says       []string
 	}{
 		{"minimum", "(ctx >= 204800) * 90000", nil, "--no-kv-offload", []string{"the plan with 204800 tokens of context does not start", "below the minimum of 204800 per agent"}},
 		{"typed", "kv * 90000", []string{"--ctx-size", "32768"}, "--kv-offload", []string{"the plan with the whole cache on the GPUs does not start"}},
+		{"typed, slots", "(np < 2) * 90000", []string{"--claude-code", "--claude-reviewer", "off", "--ctx-size", "131072"}, "--parallel 1", []string{"does not start"}},
 	} {
 		for _, launch := range []bool{false, true} {
 			launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: fmt.Sprintf("%s/launch=%v", tc.name, launch)}}, func(t *testing.T) {
@@ -48,7 +49,7 @@ func TestRefusedPlanStartsThePlanOfBefore(t *testing.T) {
 				before, _ := oneLaunchArgv(t, oneLaunchNVIDIA12, model(), 600, launch, args)
 				t.Setenv(contextFallbackEnv, "")
 				ruled, _ := oneLaunchArgv(t, oneLaunchNVIDIA12, model(), 600, launch, args)
-				if !slices.Contains(ruled, tc.cache) || slices.Contains(before, tc.cache) || tc.typed == nil && argValue(ruled, "--ctx-size") != strconv.Itoa(placement.AgentContextMinimum) {
+				if has := func(argv []string) bool { return strings.Contains(strings.Join(argv, " ")+" ", tc.mark+" ") }; !has(ruled) || has(before) || tc.typed == nil && argValue(ruled, "--ctx-size") != strconv.Itoa(placement.AgentContextMinimum) {
 					t.Fatalf("the case needs another plan than before:\n%q\n%q", ruled, before)
 				}
 				full := oneLaunchNVIDIA12

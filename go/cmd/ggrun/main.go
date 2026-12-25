@@ -3336,6 +3336,11 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		opts.ContextMinimum = max(opts.ContextMinimum, claudeSlotMin)
 	}
 	minimum := placement.MinimumContext(model, opts.ContextMinimum)
+	if req.contextFallback && opts.ContextSize > 0 && automaticSlots(req) {
+		// Without the rules a typed context has more, shorter slots.
+		minimum = min(minimum, placement.UsefulContext)
+		opts.ContextMinimum = minimum
+	}
 	opts.Parallel = claudeCodeSlotsForPlacement(
 		requestedParallel,
 		opts.ContextSize, minimum, req.ClaudeCode, req.ParallelSet,

@@ -91,6 +91,18 @@ func contextRule(s *placement.Strategy) string {
 	return "the whole cache on the GPUs"
 }
 
+// typedContextWithFewerSlots reports a plan whose automatic number of slots went
+// down for the minimum per agent on a typed context. With more, shorter ones the
+// microbatch is smaller, so that plan may start where this one does not.
+func typedContextWithFewerSlots(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, s *placement.Strategy) bool {
+	if s == nil || s.ContextAuto || !automaticSlots(req) || req.contextFallback {
+		return false
+	}
+	before := *req
+	before.contextFallback = true
+	return placementOptionsFromRequest(&before, model, be, cfg.CacheDir).Parallel > maxPreflightInt(s.Parallel, 1)
+}
+
 // newContextMinimumNote is contextMinimumNote unless this launch gave that line
 // already.
 func newContextMinimumNote(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, s *placement.Strategy) string {
@@ -147,7 +159,8 @@ func startWithContextFallback(req *launchRequest, cfg *config.Config, model *pla
 		}
 		return p, served, servedArgs, err
 	}
-	if req == nil || strategy == nil || strategy.Fallback == nil && !usesCardSubset(strategy) && heldContext(req, model, strategy) == 0 {
+	fewerSlots := typedContextWithFewerSlots(req, cfg, model, be, strategy)
+	if req == nil || strategy == nil || strategy.Fallback == nil && !fewerSlots && !usesCardSubset(strategy) && heldContext(req, model, strategy) == 0 {
 		if req != nil {
 			// Recovery must not apply the rules to a plan with nothing to fall back
 			// to. After a card plan it may end with one of the general planner, which has.
@@ -157,7 +170,10 @@ func startWithContextFallback(req *launchRequest, cfg *config.Config, model *pla
 	}
 	// Recovery changes the plan in place.
 	rule := contextRule(strategy)
-	req.contextRuled = strategy.Fallback != nil
+	if strategy.Fallback == nil && fewerSlots {
+		rule = "fewer, longer slots"
+	}
+	req.contextRuled = strategy.Fallback != nil || fewerSlots
 	var baseline *detect.Capabilities
 	if !dry {
 		baseline = captureLaunchResourceBaseline(req, caps)

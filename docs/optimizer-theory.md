@@ -129,8 +129,10 @@ Recovery after a refused memory check does not cut an automatic context below
 the minimum: experts leave the GPUs and the microbatch shrinks instead. When such
 a launch still does not start, or the plan fails its first requests, it is
 planned once more without these rules (`Options.PlanFallback`), so the minimum
-can cost a round of tries but never a launch. A saved context below the minimum
-is planned anew when clearly more RAM is free than on the day it was saved.
+can cost a round of tries but never a launch. A typed context with an automatic
+number of slots gets more, shorter slots in that plan. A saved context below the
+minimum is planned anew when clearly more RAM is free than on the day it was
+saved.
 
 A typed context is planned in the same order: with the cache on the GPUs in
 every allowed cache type first, then as before, where an MoE model larger than

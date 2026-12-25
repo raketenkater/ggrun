@@ -52,12 +52,13 @@ func oneLaunchBackend(t *testing.T, arch string, devices []string, computeMB, ho
 	cuda := "echo \"$CUDA_DEVICE_ORDER $CUDA_SCALE_LAUNCH_QUEUES\" >> '" + filepath.Join(dir, "cuda") + "'\n"
 	script := "#!/bin/sh\n" + cuda + "for a in \"$@\"; do [ \"$a\" = --version ] && exit 0; done\n" +
 		"[ -e '" + started + "' ] || printf '%s\\n' \"$@\" > '" + started + "'\nexit 1\n\x00" + arch + "\x00\n"
-	oracle := "#!/bin/sh\n" + cuda + `ub=512; ctx=0; kv=1; dev=` + strings.Join(devices, ",") + `; prev=; set=; more=0
+	oracle := "#!/bin/sh\n" + cuda + `ub=512; ctx=0; np=1; kv=1; dev=` + strings.Join(devices, ",") + `; prev=; set=; more=0
 for a in "$@"; do
   [ "$a" = --no-kv-offload ] && kv=0
   case $prev in
     -ub|--ubatch-size) ub=$a ;;
     -c|--ctx-size) ctx=$a ;;
+    -np|--parallel) np=$a ;;
     -dev|--device) dev=$a; set=1 ;;
     --n-cpu-moe) [ -n "$set" ] && [ -e "${0%/*}/cards-only" ] && more=30000 ;;
   esac
@@ -90,7 +91,7 @@ type oneLaunchHost struct {
 	reserved  bool   // beside a reserved NVIDIA card: RESERVED_GPUS, not --gpus, selects the AMD cards
 	cardsOnly bool   // the oracle refuses card plans with experts in RAM
 	usedMB    []int  // memory in use on the AMD cards, by card
-	full      string // MiB the oracle adds to every card's cache: a shell expression on ctx, ub and kv (1: on the card)
+	full      string // MiB the oracle adds to every card's cache: a shell expression on ctx, ub, np and kv (1: on the card)
 }
 
 var (
