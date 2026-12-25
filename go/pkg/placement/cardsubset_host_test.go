@@ -45,6 +45,38 @@ func saveServed(t *testing.T, opts Options, model *ModelProfile, s *Strategy) {
 	}
 }
 
+// A start with a card in use or with little free RAM does not hold the later
+// ones to its plan.
+func TestHostExpertsForgetABadDay(t *testing.T) {
+	caps, model, opts := hostSubsetTest(t, 8, 8, 4, 4, 16, 8)
+	opts.VerifiedConfigScopeKey = "launch-scope"
+	recordSteps(t, caps, model, opts, mustCompute(t, caps, model, opts), map[int]int{512: 400, 1024: 700, 2048: 1400})
+	good := mustCompute(t, caps, model, opts)
+	args := func(s *Strategy) string { return strings.Join(s.Args("m.gguf", 1), " ") }
+	for name, day := range map[string]detect.Capabilities{
+		"a card in use": {GPUs: slices.Clone(caps.GPUs), RAM: caps.RAM, CPU: caps.CPU},
+		"little RAM":    {GPUs: caps.GPUs, RAM: detect.RAMInfo{TotalMB: caps.RAM.TotalMB, FreeMB: good.PlannedHostFootprintMB - 1}, CPU: caps.CPU},
+	} {
+		saveServed(t, opts, model, good)
+		if name == "a card in use" {
+			day.GPUs[5].VRAMUsedMB = 27000
+		}
+		anew := opts
+		anew.SkipVerifiedConfig = true // as after the memory check refused the good plan
+		bad := mustCompute(t, &day, model, anew)
+		if bad.NCPUMoE == 0 || len(bad.Devices) == len(good.Devices) && bad.UBatchSize == good.UBatchSize {
+			t.Fatalf("%s changes nothing: %s", name, args(bad))
+		}
+		saveServed(t, opts, model, bad)
+		if s := mustCompute(t, &day, model, opts); !s.VerifiedConfigReused || args(s) != args(bad) {
+			t.Errorf("%s, once more (%s)\n%s\nafter\n%s", name, s.LayoutNote, args(s), args(bad))
+		}
+		if s := mustCompute(t, caps, model, opts); args(s) != args(good) {
+			t.Errorf("%s is over, but (%s)\n%s\ninstead of\n%s", name, s.LayoutNote, args(s), args(good))
+		}
+	}
+}
+
 // A model whose weights fit, but by the estimate not its buffers: the memory
 // check is asked with every expert on the cards, with one card and with three, at
 // a typed batch size too. Only what it measures sends experts to RAM.

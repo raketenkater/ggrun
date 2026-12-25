@@ -535,7 +535,8 @@ func (p *subsetPlanner) asLaunched(context, parallel int, req subsetRequest, bat
 // expert on the cards (hostLayers 0) or some in RAM (1). Planned anew it could
 // come out otherwise: what that start saw refused is forgotten, and its load
 // changed the measured buffers. The memory check of the launch still decides.
-// nil when there is no such plan or the core does not replay it.
+// nil when there is no such plan or the core does not replay it, as when much
+// more card memory is free now; a smaller step also when much more RAM is.
 func (p *subsetPlanner) served(hostLayers int) *Strategy {
 	key := cardSubsetScopeKey(p.opts.VerifiedConfigScopeKey, hostLayers)
 	if key == "" || p.opts.SkipCachedConfig || p.opts.SkipVerifiedConfig {
@@ -543,6 +544,9 @@ func (p *subsetPlanner) served(hostLayers int) *Strategy {
 	}
 	vc, err := LoadVerifiedConfig(p.opts.CacheDir, key)
 	if err != nil || len(vc.Devices) < p.minCard || len(vc.Devices) > p.maxCard || len(vc.TensorSplit) != len(p.gpus) {
+		return nil
+	}
+	if hostLayers > 0 && vc.UBatchSize < hostExpertSteps[0] && !p.opts.UBatchSizeExplicit && p.caps.RAM.FreeMB > vc.PlanFreeRAMMB+planFreeVRAMSlackMB {
 		return nil
 	}
 	view, _ := deviceView(&Strategy{Devices: vc.Devices, TensorSplit: vc.TensorSplit}, nil)
