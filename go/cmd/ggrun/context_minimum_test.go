@@ -458,12 +458,17 @@ func TestContextMinimumNote(t *testing.T) {
 		{"experts, cache in RAM without the minimum too", experts, placement.Strategy{ContextSize: 204800, Type: placement.MoEOffload, KVPlacement: "cpu", Fallback: &placement.ContextFit{ContextSize: 77824, KVPlacement: "cpu"}}, "q8_0", ""},
 		{"dense model, cache in RAM", big, placement.Strategy{ContextSize: 204800, Type: placement.DenseCPUOffload, KVPlacement: "cpu", Fallback: shorter}, "q8_0", ""},
 		{"two slots with the minimum", big, placement.Strategy{ContextSize: 409600, Parallel: 2, Type: placement.SingleGPU}, "q8_0", ""},
-		{"two slots on one GPU", big, placement.Strategy{ContextSize: 155648, Parallel: 2, Type: placement.SingleGPU}, "q8_0", "155648 tokens, 77824 for each of 2 slots, the most that stays on the GPUs. The minimum of 204800 per agent needs its cache in host RAM, which is slower: --ctx-size 409600 --kv-placement cpu"},
+		{"two slots on one GPU", big, placement.Strategy{ContextSize: 262144, Parallel: 2, Type: placement.SingleGPU}, "q8_0", "262144 tokens, 131072 for each of 2 slots, the most that stays on the GPUs. The minimum of 204800 per agent needs its cache in host RAM, which is slower: --ctx-size 409600 --kv-placement cpu"},
 		{"two slots, no GPU", big, placement.Strategy{ContextSize: 155648, Parallel: 2, Type: placement.CPUOnly}, "q8_0", "155648 tokens, 77824 for each of 2 slots, below the minimum of 204800 per agent. This computer has no room for more with these settings; fewer slots (--parallel), a smaller quantization or more free memory gives more."},
 		{"a smaller chosen minimum", big, placement.Strategy{ContextSize: 77824, ContextMinimum: 65536, Type: placement.CPUOnly}, "q8_0", ""},
 		{"a larger chosen minimum", big, placement.Strategy{ContextSize: 204800, ContextMinimum: 230000, Type: placement.SingleGPU}, "q8_0", "The minimum of 230400 per agent needs its cache in host RAM, which is slower: --ctx-size 230400 --kv-placement cpu"},
 	} {
-		holds := func(int) (string, bool) { return strings.TrimPrefix(c.ram, "q8_0"), c.ram != "" }
+		holds := func(context int) (string, bool) {
+			if want := max(c.s.Parallel, 1) * placement.MinimumContext(c.model, c.s.ContextMinimum); context != want {
+				t.Errorf("%s: asked for a start with %d tokens, want %d", c.name, context, want)
+			}
+			return strings.TrimPrefix(c.ram, "q8_0"), c.ram != ""
+		}
 		c.s.ContextAuto = true
 		got := contextMinimumNote(c.model, &c.s, holds)
 		if (got == "") != (c.want == "") || !strings.HasSuffix(got, c.want) || strings.Contains(got, "\n") {
@@ -591,6 +596,7 @@ func TestRecoveryKeepsTheMinimumOnEverySlot(t *testing.T) {
 		slots, held int
 	}{
 		{"--claude-code", 1, placement.AgentContextMinimum},
+		{"--claude-code --parallel 2", 2, 2 * placement.AgentContextMinimum},
 		{"--parallel 2", 2, 2 * placement.AgentContextMinimum},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
@@ -601,7 +607,7 @@ func TestRecoveryKeepsTheMinimumOnEverySlot(t *testing.T) {
 				t.Fatal(err)
 			}
 			plan, err := placement.Compute(caps, model, placementOptionsFromRequest(req, model, be, cfg.CacheDir))
-			if err != nil || plan.Parallel < 2 || plan.ContextSize <= plan.Parallel*placement.AgentContextMinimum {
+			if err != nil || plan.Parallel < 2 || plan.ContextSize < plan.Parallel*placement.AgentContextMinimum {
 				t.Fatalf("the case needs several slots with more than the minimum: %+v %v", plan, err)
 			}
 			if held := heldContext(req, model, plan); held != tc.held {
