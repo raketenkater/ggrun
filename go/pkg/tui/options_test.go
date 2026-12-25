@@ -226,6 +226,16 @@ func TestSettingSavedInThisSession(t *testing.T) {
 	if len(m.caps.GPUs) != 0 {
 		t.Errorf("CPU only is saved, but models are sized for %v", m.caps.GPUs)
 	}
+	for label, value := range map[string]string{"Reserved cards": "pci:0000:0a:00.0", "Server program for AMD": "/opt/amd/server"} {
+		before := &detect.Capabilities{}
+		m.caps = before
+		if set(advancedRows(), label, value); m.caps == before {
+			t.Errorf("%s is saved, but the cards are not read again", label)
+		}
+	}
+	if set(advancedRows(), "RAM budget", "24G"); m.ramBudgetMB != 24<<10 {
+		t.Errorf("a RAM budget of 24G is saved, but models are sized for %d MB", m.ramBudgetMB)
+	}
 }
 
 func TestParallelLabelSaysWhereTheNumberIsFrom(t *testing.T) {

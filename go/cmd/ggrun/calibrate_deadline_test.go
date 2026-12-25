@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -268,7 +269,10 @@ func TestSetSearchTimeBoundsTheExperiment(t *testing.T) {
 		if set, usual := launchCalibrationBudget(h.req), calibrationBudgetFor(calibrateAuto); set.MaxCandidates != usual.MaxCandidates || set.MaxFailures != usual.MaxFailures {
 			t.Errorf("CALIBRATE_TIME=%s changes more than the time: %+v", tc.minutes, set)
 		}
-		h.run()
+		_, _, _, decision := h.run()
+		if minutes, _ := strconv.Atoi(tc.minutes); !tc.wantStop && (decision == nil || decision.FinalistMinutes != minutes) {
+			t.Errorf("CALIBRATE_TIME=%s: a search that ran out of time is saved as %+v", tc.minutes, decision)
+		}
 		if stopped := h.count("stop default before") == 1; stopped != tc.wantStop {
 			t.Errorf("CALIBRATE_TIME=%s, baseline workload %s: baseline stopped %v, want %v: %v", tc.minutes, tc.baselineWorkload, stopped, tc.wantStop, h.events)
 		}
@@ -790,17 +794,20 @@ func TestLongerSearchTimeRepeatsASearchThatRanOutOfTime(t *testing.T) {
 	scope := calibrationScope(req, model, be, caps, strategy)
 	saved := func(minutes int) *placement.CalibrationDecision {
 		d := reusePinMeasuredDecision(t, scope, model, first)
+		d.ValidationLevel = placement.CalibrationValidationBaselineBounded
+		if minutes < 0 { // a search that ended in time
+			return d
+		}
 		d.FinalistMinutes = minutes
 		markFinalistUnmeasured(d, nil)
 		d.FinalistAttempts = placement.MaxUnmeasuredFinalistAttempts
-		d.ValidationLevel = placement.CalibrationValidationBaselineBounded
 		return d
 	}
 	for _, c := range []struct {
 		had    int // 0 is the usual time
 		now    string
 		repeat bool
-	}{{0, "auto", false}, {0, "20", false}, {0, "30", true}, {30, "auto", false}, {30, "30", false}, {30, "45", true}} {
+	}{{0, "auto", false}, {0, "20", false}, {0, "30", true}, {30, "auto", false}, {30, "30", false}, {30, "45", true}, {-1, "30", false}} {
 		if _, err := placement.SaveCalibrationDecision(cfg.CacheDir, *saved(c.had)); err != nil {
 			t.Fatal(err)
 		}

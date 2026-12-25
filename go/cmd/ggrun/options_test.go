@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -738,6 +739,22 @@ func TestConfigSetSavesOneSetting(t *testing.T) {
 		if useless := strings.HasPrefix(o.Help, "has no effect"); o.Key != "" && strings.Contains(help, "\n  "+o.Key+" ") == useless {
 			t.Errorf("the help of config set is wrong about %s", o.Key)
 		}
+	}
+}
+
+// Without a value nothing is saved: an empty one takes the setting back.
+func TestConfigSetNeedsAValue(t *testing.T) {
+	if os.Getenv("CONFIG_SET_HELPER") != "" {
+		cmdConfig([]string{"set", "HOST"})
+		return
+	}
+	optionConfigFile(t, "LLM_HOST=10.1.2.3")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestConfigSetNeedsAValue$")
+	cmd.Env = append(os.Environ(), "CONFIG_SET_HELPER=1")
+	out, err := cmd.CombinedOutput()
+	data, readErr := os.ReadFile(config.Path())
+	if cmd.ProcessState.ExitCode() != 2 || !strings.HasPrefix(string(out), "Usage: ggrun config set KEY VALUE\n") || string(data) != "LLM_HOST=10.1.2.3\n" {
+		t.Errorf("%v, the file is now (%v)\n%s\nsaid\n%s", err, readErr, data, out)
 	}
 }
 
