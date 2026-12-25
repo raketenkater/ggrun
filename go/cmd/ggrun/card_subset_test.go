@@ -645,6 +645,10 @@ func TestCardSubsetNeverRepeatsARefusedArgv(t *testing.T) {
 			if !strings.Contains(err.Error(), "every layout was refused in this launch") {
 				t.Fatal(err)
 			}
+			// While serving, the general planner answers then.
+			if next, _, err := replanServingOOM(l.req, l.cfg, l.model, l.be, l.caps, strategy, args, 0, 700, newLaunchMemoryRecovery()); err != nil || usesCardSubset(next) {
+				t.Fatalf("%v: after %v with %d layers in RAM", err, strategy.Devices, strategy.NCPUMoE)
+			}
 			return
 		}
 		if recovery.isRejected(nextArgs) || !usesCardSubset(next) {

@@ -50,13 +50,19 @@ func amdPlanMoELarge(light, heavy int64) *placement.ModelProfile {
 // KV and work memory by context and ubatch. The first card's work memory also
 // holds the experts of one layer, which it copies in; the last card's is never
 // below the output of a whole batch. EXTRA is Python over i, the card's place
-// in the split: MiB of weights the plan does not know of.
+// in the split: MiB of weights the plan does not know of. A plan of the general
+// planner, without --device, fits.
 const moeLargeOracle = `
 import sys
 a = sys.argv[1:]
 open(LOG, "a").write(" ".join(a) + "\n")
 def val(name, short=""):
     return next((a[i + 1] for i in range(len(a) - 1) if a[i] in (name, short)), "")
+if not val("--device"):
+    for i in range(CARDS):
+        print("ROCm%d" % i, 20000, 1000, 900)
+    print("Host", 730, 0, 100)
+    sys.exit()
 EXPERTS = [LIGHT] * 40 + [HEAVY] * 8
 ctx, ub, host = int(val("--ctx-size", "-c")), int(val("--ubatch-size", "-ub")), int(val("--n-cpu-moe") or 0)
 cards, split = val("--device").split(","), [float(v) for v in val("--tensor-split").split(",")]
@@ -89,7 +95,7 @@ func moeLargeDryRun(t *testing.T, model *placement.ModelProfile, usedMB []int, e
 	dir := filepath.Dir(started)
 	log := filepath.Join(dir, "asked")
 	experts := model.ExpertLayerBytes
-	oracle := strings.NewReplacer("LOG", fmt.Sprintf("%q", log), "EXTRA", extra,
+	oracle := strings.NewReplacer("LOG", fmt.Sprintf("%q", log), "EXTRA", extra, "CARDS", fmt.Sprint(len(usedMB)),
 		"LIGHT", fmt.Sprint(experts[0]>>20), "HEAVY", fmt.Sprint(experts[len(experts)-1]>>20)).Replace(moeLargeOracle)
 	for name, text := range map[string]string{
 		"oracle.py":            oracle,
@@ -178,6 +184,27 @@ func TestDryRunKeepsExpertsInRAM(t *testing.T) {
 			saveVerifiedConfigForLaunch(plan.Config, plan.Req, plan.Model, plan.Backend, plan.Caps, plan.Strategy, argv)
 			if again, asked, said := dryRun(); len(asked) != 1 || !slices.Equal(again.ServerArgv, argv) {
 				t.Errorf("after a start with it the memory tool ran %d times\n%s\nargv: %s", len(asked), said, strings.Join(again.ServerArgv, " "))
+			}
+		})
+	}
+}
+
+// When no plan with experts in RAM can go on, the dry run ends as with the
+// general planner alone, whose plan leaves the launch its room in RAM too.
+func TestDryRunHandsOverToTheGeneralPlanner(t *testing.T) {
+	launchOrderTestEnv(t)
+	oneLaunchFakeSMI(t)
+	for _, c := range []struct{ name, extra string }{{"every plan refused", "90000"}, {"every check fails", "1 // 0"}} {
+		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "amd/moe-large/" + c.name}}, func(t *testing.T) {
+			dryRun := moeLargeDryRun(t, amdPlanMoELarge(4160, 5400), make([]int, 6), c.extra, "--ram-budget", "55000", "--cgroup-headroom", "4096")
+			plan, asked, said := dryRun()
+			t.Logf("asked:\n%s\n%s\nargv: %s", strings.Join(asked, "\n"), said, strings.Join(plan.ServerArgv, " "))
+			if !strings.Contains(asked[0], "--device") || plan.Strategy.PlannedHostFootprintMB > 55000-4096 {
+				t.Errorf("first asked %s, %d MiB in RAM", asked[0], plan.Strategy.PlannedHostFootprintMB)
+			}
+			t.Setenv("GGRUN_PLANNER", "general")
+			if alone, _, _ := dryRun(); usesCardSubset(alone.Strategy) || !slices.Equal(alone.ServerArgv, plan.ServerArgv) {
+				t.Errorf("the general planner alone ends with %s", strings.Join(alone.ServerArgv, " "))
 			}
 		})
 	}
@@ -296,6 +323,16 @@ func TestHostExpertPlanFallsBackAfterALoad(t *testing.T) {
 		"sum(1 for _ in open(a[0][:-12] + 'loads')) == 1")
 	_, asked, loaded := l.hostExpertStart(t)
 	if len(loaded) != 2 || loaded[1] != asked[0] || loaded[0] == asked[0] {
+		t.Errorf("loaded %v, asked %v", loaded, asked)
+	}
+}
+
+// No plan with experts in RAM loads, for a reason no plan answers: both that
+// passed have their turn, then the general planner's serves.
+func TestHostExpertPlanHandsOverAfterALoad(t *testing.T) {
+	l := newSubsetLaunch(t, "", "0", "n > 0", "the backend gave up")
+	served, asked, loaded := l.hostExpertStart(t)
+	if len(loaded) != 3 || loaded[1] != asked[0] || loaded[0] == asked[0] || slices.Contains(served, "--device") {
 		t.Errorf("loaded %v, asked %v", loaded, asked)
 	}
 }
