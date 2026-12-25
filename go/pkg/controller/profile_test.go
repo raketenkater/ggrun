@@ -97,17 +97,17 @@ func TestReachedFunctionalSeesDegradedButNotRejected(t *testing.T) {
 			t.Fatalf("transition to %s: %v", state, err)
 		}
 	}
-	if store.IsActive("scope", "args") || !store.ReachedFunctional("scope", "args") {
+	if store.IsActive("scope", "args") || !store.ReachedFunctional("scope", "args", "") || store.ReachedFunctional("scope", "args", "another-build") {
 		t.Fatal("a degraded profile that answered the functional canary was not recognized")
 	}
-	if store.ReachedFunctional("scope", "other-args") {
+	if store.ReachedFunctional("scope", "other-args", "") {
 		t.Fatal("a different argv inherited functional evidence")
 	}
 	q, _ := store.Begin(Profile{Scope: "scope", ArgsHash: "args"})
 	if _, err := store.Transition("scope", q.ID, StateRejected, "failed", "canary"); err != nil {
 		t.Fatal(err)
 	}
-	if store.ReachedFunctional("scope", "args") {
+	if store.ReachedFunctional("scope", "args", "") {
 		t.Fatal("a rejected profile counted as functional")
 	}
 }

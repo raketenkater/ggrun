@@ -70,8 +70,8 @@ func newFakeCard(t *testing.T, root, pci string, critJ int) fakeCard {
 	return c
 }
 
-// Default stops are each card's own critical values; a configured value only
-// lowers them.
+// Default stops are 10 C below the junction critical value and the memory
+// critical value; a configured junction value replaces the margin.
 func TestAMDCardLimits(t *testing.T) {
 	root := t.TempDir()
 	newFakeCard(t, root, wdCardA, 110)
@@ -82,11 +82,15 @@ func TestAMDCardLimits(t *testing.T) {
 		junction [2]int // cards A and B
 		mem      int
 	}{
-		{"defaults", amdLimits{}, [2]int{110, 100}, 95},
+		{"defaults", amdLimits{}, [2]int{100, 90}, 95},
+		{"a set stop replaces the default margin", amdLimits{JunctionStopC: 105}, [2]int{105, 100}, 95},
+		{"a memory stop keeps the default margin", amdLimits{MemStopC: 80}, [2]int{100, 90}, 80},
 		{"lower values win", amdLimits{JunctionStopC: 90, MemStopC: 80}, [2]int{90, 90}, 80},
 		{"between the two critical values", amdLimits{JunctionStopC: 105}, [2]int{105, 100}, 95},
 		{"higher values never raise a stop", amdLimits{JunctionStopC: 150, MemStopC: 150}, [2]int{110, 100}, 95},
 		{"margin", amdLimits{JunctionCritMarginC: 10}, [2]int{100, 90}, 95},
+		{"a smaller margin than the default wins", amdLimits{JunctionCritMarginC: 3}, [2]int{107, 97}, 95},
+		{"a margin set to 0 stops at critical", amdLimits{MarginZero: true}, [2]int{110, 100}, 95},
 		{"margin and ceiling, the lower wins", wdLimits, [2]int{90, 85}, 80},
 	} {
 		for i, pci := range []string{wdCardA, wdCardB} {
@@ -444,11 +448,11 @@ func TestAMDGuardIsOnByDefault(t *testing.T) {
 		return out, err
 	}
 	out, err := install()
-	if err != nil || !strings.Contains(out, wdCardA+": stop at junction 110 C") || !strings.Contains(out, wdCardB+": stop at junction 100 C") {
+	if err != nil || !strings.Contains(out, wdCardA+": stop at junction 100 C") || !strings.Contains(out, wdCardB+": stop at junction 90 C") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	lines, err := host.dryRun(req, nil, nil)
-	if err != nil || len(lines) != 1 || !strings.Contains(lines[0], wdCardB+": stop at junction 100 C (critical 100 C), memory 95 C (critical 95 C)") {
+	if err != nil || len(lines) != 1 || !strings.Contains(lines[0], wdCardB+": stop at junction 90 C (critical 100 C), memory 95 C (critical 95 C)") {
 		t.Fatalf("dry run: %q %v", lines, err)
 	}
 	// The state now refuses the launch and is reported by the dry run.
@@ -457,7 +461,7 @@ func TestAMDGuardIsOnByDefault(t *testing.T) {
 		do, undo func()
 		want     string
 	}{
-		{func() { b.set(t, "temp2_input", 100000) }, func() { b.set(t, "temp2_input", 45000) }, "junction 100 C >= stop 100 C"},
+		{func() { b.set(t, "temp2_input", 100000) }, func() { b.set(t, "temp2_input", 45000) }, "junction 100 C >= stop 90 C"},
 		{func() { writeSysfs(t, dir, "mem_info_vram_used", strconv.Itoa(9000<<20)) },
 			func() { writeSysfs(t, dir, "mem_info_vram_used", "0") }, wdCardB + " already has 9000 MiB in use"},
 	} {
@@ -523,7 +527,7 @@ func TestAMDGuardWithoutSelection(t *testing.T) {
 			}
 			var err error
 			out := captureStderr(t, func() { err = installAMDGuard(req, caps, nil, tc.host, t.TempDir()) })
-			if err != nil || !strings.Contains(out, tc.note) || strings.Contains(out, "stop at junction 100 C") != (len(tc.cards) > 0) {
+			if err != nil || !strings.Contains(out, tc.note) || strings.Contains(out, "stop at junction 90 C") != (len(tc.cards) > 0) {
 				t.Fatalf("%v\n%s", err, out)
 			}
 			if (server.PreStartCheck != nil) != (len(tc.cards) > 0) {
@@ -576,7 +580,7 @@ func TestAMDTripStopsTheServerAndNoRestartFollows(t *testing.T) {
 	}
 	card.set(t, "temp2_input", 40000)
 	again, err := start()
-	if again != nil || err == nil || !strings.Contains(err.Error(), "junction 111 C >= stop 110 C") {
+	if again != nil || err == nil || !strings.Contains(err.Error(), "junction 111 C >= stop 100 C") {
 		t.Fatalf("a restart after a trip: %v %v", again, err)
 	}
 }
@@ -639,7 +643,7 @@ func TestPlanLaunchAMDTemperatureStop(t *testing.T) {
 		}
 		plan, planErr, text := run()
 		if planErr != nil || plan == nil || !strings.Contains(text, "[dry-run] AMD temperature stop: ") ||
-			!strings.Contains(text, mi50Address(0)+": stop at junction 100 C") || !strings.Contains(text, mi50Address(1)+": stop at junction 110 C") {
+			!strings.Contains(text, mi50Address(0)+": stop at junction 90 C") || !strings.Contains(text, mi50Address(1)+": stop at junction 100 C") {
 			t.Fatalf("%+v\n%s", planErr, text)
 		}
 		if err := os.Remove(filepath.Join(second.hwmon(), "temp2_input")); err != nil {
@@ -818,6 +822,9 @@ func TestAMDHostChecks(t *testing.T) {
 		AMDJunctionCritMarginC: 12, AMDMemStopC: 80})
 	if h.Root != "/" || h.FanService != "case-fans" || h.BusyMiB != amdBusyMiB || h.Limits != (amdLimits{JunctionStopC: 90, JunctionCritMarginC: 12, MemStopC: 80, MaxCapW: 150}) {
 		t.Fatalf("from config: %+v", h)
+	}
+	if got := amdHostChecksFromConfig(&config.Config{AMDJunctionCritMarginZero: true}).Limits; got != (amdLimits{MarginZero: true}) {
+		t.Fatalf("a margin of 0 from config: %+v", got)
 	}
 	fans := true
 	h.Root, h.FanActive = root, func(string) (bool, error) { return fans, nil }
@@ -1349,8 +1356,58 @@ func TestAMDTripKeepsTheDaemonFromStarting(t *testing.T) {
 	}
 	card.set(t, "temp2_input", 40000)
 	for _, route := range []string{"/start", "/reload"} {
-		if status, body := call("POST", route); status != http.StatusInternalServerError || !strings.Contains(body, "junction 101 C >= stop 100 C") {
+		if status, body := call("POST", route); status != http.StatusInternalServerError || !strings.Contains(body, "junction 101 C >= stop 90 C") {
 			t.Errorf("%s after a trip: %d %s", route, status, body)
 		}
+	}
+}
+
+// The watchdog process stops where the start check says it does: the limits
+// reach it as they are, a margin of 0 included.
+func TestWatchdogProcessGetsTheConfiguredJunctionStop(t *testing.T) {
+	for name, limits := range map[string]amdLimits{
+		"nothing set": {}, "margin 0": {MarginZero: true}, "margin 3": {JunctionCritMarginC: 3}, "stop 105": {JunctionStopC: 105},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetStartHooks(t)
+			root, logDir := t.TempDir(), t.TempDir()
+			newFakeCard(t, root, wdCardA, 110)
+			want, err := amdCardLimits(root, wdCardA, limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := installAMDGuard(amdRequest(wdCardA), nil, nil, amdHostChecks{Root: root, BusyMiB: amdBusyMiB, Limits: limits}, logDir); err != nil {
+				t.Fatal(err)
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			port := l.Addr().(*net.TCPAddr).Port
+			_ = l.Close()
+			p, err := server.StartWithTimeoutTo([]string{exe, testHealthServerArg, "--port", strconv.Itoa(port)}, port, 30*time.Second, io.Discard, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = p.Stop() }()
+			logs, err := filepath.Glob(filepath.Join(logDir, "amd-watchdog-*.log"))
+			if err != nil || len(logs) != 1 {
+				t.Fatalf("watchdog logs %v %v", logs, err)
+			}
+			line := fmt.Sprintf("watching %s: stop at junction %d C", wdCardA, want.StopJ)
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				data, _ := os.ReadFile(logs[0])
+				if strings.Contains(string(data), line) {
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("want %q in the watchdog log: %s", line, data)
+				}
+			}
+		})
 	}
 }

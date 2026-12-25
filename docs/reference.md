@@ -141,6 +141,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 | `LLM_NGRAM_STAGING` | `GGRUN_NGRAM_STAGING` |
 | `LLM_NGRAM_STAGE_DIR` | `GGRUN_NGRAM_STAGE_DIR` |
 | `LLM_SERVE_HANG_TIMEOUT` | `GGRUN_SERVE_HANG_TIMEOUT` |
+| `LLM_PORT_AUTO` | `GGRUN_PORT_AUTO` |
 
 `RESERVED_GPUS` and `AMD_LLAMA_SERVER` set the [cards and backend of a launch without `--gpus`](usage.md#amd-cards-experimental). The other `AMD_` keys belong to the [temperature stop](usage.md#amd-cards-experimental).
 
@@ -198,6 +199,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `GGRUN_PLANNER`
 - `GGRUN_PLANNER_LAYOUT`
 - `GGRUN_PORT`
+- `GGRUN_PORT_AUTO`
 - `GGRUN_QUEUE_WAIT_SECONDS`
 - `GGRUN_RAM_BUDGET`
 - `GGRUN_RAM_HEADROOM`
@@ -251,6 +253,7 @@ Each sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both
 - `LLM_NGRAM_STAGING`
 - `LLM_PARALLEL`
 - `LLM_PORT`
+- `LLM_PORT_AUTO`
 - `LLM_RAM_BUDGET`
 - `LLM_RAM_HEADROOM`
 - `LLM_RAM_LIMIT_PERCENT`

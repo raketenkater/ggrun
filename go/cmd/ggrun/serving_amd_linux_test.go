@@ -206,12 +206,12 @@ func TestServingAfterAnAMDStop(t *testing.T) {
 		reason   string // what the end after the Claude client names
 	}{
 		"hot": {trip: func(t *testing.T, s *amdServing) { s.card.set(t, "temp2_input", 111000) },
-			want: "junction 111 C >= stop 110 C", reason: "junction 111 C >= stop 110 C"},
+			want: "junction 111 C >= stop 100 C", reason: "junction 111 C >= stop 100 C"},
 		"unreadable, then readable": {trip: func(t *testing.T, s *amdServing) { unreadable(s) },
 			then: func(t *testing.T, s *amdServing) { s.card.set(t, "temp2_input", 45000) }, restarts: 1},
 		"unreadable, then hot": {trip: func(t *testing.T, s *amdServing) { unreadable(s) },
 			then: func(t *testing.T, s *amdServing) { s.card.set(t, "temp2_input", 111000) },
-			want: "junction 111 C >= stop 110 C", reason: "junction 111 C >= stop 110 C"},
+			want: "junction 111 C >= stop 100 C", reason: "junction 111 C >= stop 100 C"},
 		"unreadable, then also hot": {trip: func(t *testing.T, s *amdServing) { unreadable(s) },
 			then: func(t *testing.T, s *amdServing) { s.card.set(t, "temp3_input", 96000) },
 			want: "memory 96 C >= stop 95 C", reason: "memory 96 C >= stop 95 C"},
@@ -298,7 +298,7 @@ func TestServingAfterAnAMDStop(t *testing.T) {
 				s.card.set(t, "temp2_input", 111000)
 				select {
 				case e := <-ended:
-					if e.status != exitNoRestart || !strings.Contains(e.err.Error(), "junction 111 C >= stop 110 C") || len(s.pids) != 2 {
+					if e.status != exitNoRestart || !strings.Contains(e.err.Error(), "junction 111 C >= stop 100 C") || len(s.pids) != 2 {
 						t.Fatalf("status %d after %d servers: %v", e.status, len(s.pids), e.err)
 					}
 				case <-time.After(60 * time.Second):

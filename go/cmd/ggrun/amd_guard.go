@@ -22,12 +22,17 @@ import (
 // AMD card by address (amd:<n>, pci:<address>) is
 // watched: each card stops at its own critical junction and memory
 // temperature (hwmon temp2_crit, temp3_crit), or lower where the config says
-// so. A selected card whose temperature or critical value cannot be read is
+// so; with no junction stop configured, the junction stop is
+// amdDefaultCritMarginC below critical. A selected card whose temperature or critical value cannot be read is
 // refused. The same readings are checked before every backend start; while
 // one runs, a watchdog process reads them (amd_watchdog_linux.go).
 
 // amdWatchdogCommand is the hidden subcommand the watchdog runs as.
 const amdWatchdogCommand = "__amd-watchdog"
+
+// amdDefaultCritMarginC is the junction margin below critical when neither
+// AMD_JUNCTION_STOP_C nor AMD_JUNCTION_CRIT_MARGIN_C is set.
+const amdDefaultCritMarginC = 10
 
 // Watchdog exit codes (the guard reads them).
 const (
@@ -67,12 +72,14 @@ func parseAMDTrip(data string) (code int, why string) {
 }
 
 // amdLimits are the configured limits; zero is unset. They only lower a
-// card's own critical values.
+// card's own critical values; with both junction limits unset the margin is
+// amdDefaultCritMarginC.
 type amdLimits struct {
-	JunctionStopC       int // AMD_JUNCTION_STOP_C
-	JunctionCritMarginC int // AMD_JUNCTION_CRIT_MARGIN_C: each card's temp2_crit minus this
-	MemStopC            int // AMD_MEM_STOP_C
-	MaxCapW             int // AMD_POWER_CAP_W
+	JunctionStopC       int  // AMD_JUNCTION_STOP_C
+	JunctionCritMarginC int  // AMD_JUNCTION_CRIT_MARGIN_C: each card's temp2_crit minus this
+	MarginZero          bool // AMD_JUNCTION_CRIT_MARGIN_C=0: no built-in margin
+	MemStopC            int  // AMD_MEM_STOP_C
+	MaxCapW             int  // AMD_POWER_CAP_W
 }
 
 // amdCard is one watched card with its stop values.
@@ -247,6 +254,9 @@ func amdCardLimits(root, pci string, l amdLimits) (amdCard, error) {
 	critJ, errJ := c.value("temp2_crit")
 	critM, errM := c.value("temp3_crit")
 	c.CritJ, c.CritM = critJ/1000, critM/1000
+	if l.JunctionStopC <= 0 && l.JunctionCritMarginC <= 0 && !l.MarginZero {
+		l.JunctionCritMarginC = amdDefaultCritMarginC
+	}
 	c.StopJ, c.StopM = l.JunctionStopC, l.MemStopC
 	if errJ == nil {
 		c.StopJ = c.CritJ - l.JunctionCritMarginC
@@ -479,7 +489,7 @@ func amdHostChecksFromConfig(cfg *config.Config) amdHostChecks {
 		BusyMiB: amdBusyMiB,
 	}
 	if cfg != nil {
-		c.Limits = amdLimits{JunctionStopC: cfg.AMDJunctionStopC, JunctionCritMarginC: cfg.AMDJunctionCritMarginC, MemStopC: cfg.AMDMemStopC, MaxCapW: cfg.AMDPowerCapW}
+		c.Limits = amdLimits{JunctionStopC: cfg.AMDJunctionStopC, JunctionCritMarginC: cfg.AMDJunctionCritMarginC, MemStopC: cfg.AMDMemStopC, MaxCapW: cfg.AMDPowerCapW, MarginZero: cfg.AMDJunctionCritMarginZero}
 		c.FanService = strings.TrimSpace(cfg.AMDFanService)
 	}
 	return c

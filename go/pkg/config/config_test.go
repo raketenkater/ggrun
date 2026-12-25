@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -732,5 +733,52 @@ func TestReservedGPUKeysDefaultUnsetAndRoundTrip(t *testing.T) {
 	t.Setenv("LLM_RESERVED_GPUS", "0")
 	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "RESERVED_GPUS") {
 		t.Fatalf("malformed: %v", err)
+	}
+}
+
+// savedAndLoaded writes cfg to a config file and reads it back.
+func savedAndLoaded(t *testing.T, cfg *Config) *Config {
+	t.Helper()
+	t.Setenv("LLM_CONFIG", filepath.Join(t.TempDir(), "config"))
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// A margin set to 0 is a choice and survives a save; an unset one is not.
+func TestJunctionMarginZeroIsKept(t *testing.T) {
+	cfg := Defaults()
+	if savedAndLoaded(t, cfg).AMDJunctionCritMarginZero {
+		t.Fatal("an unset margin was saved as 0")
+	}
+	if err := setConfigValue(cfg, "AMD_JUNCTION_CRIT_MARGIN_C", "0", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if !savedAndLoaded(t, cfg).AMDJunctionCritMarginZero {
+		t.Fatal("a margin of 0 was lost by a save")
+	}
+	// The display tells the choice apart from an unset margin.
+	line := regexp.MustCompile(`AMD_JUNCTION_CRIT_MARGIN_C:\s+(\S+)`)
+	if unset, zero := line.FindStringSubmatch(Defaults().Show()), line.FindStringSubmatch(cfg.Show()); unset == nil || zero == nil || unset[1] != "(empty)" || zero[1] != "0" {
+		t.Fatalf("shown unset %q, set to 0 %q", unset, zero)
+	}
+}
+
+// PORT_AUTO is on unless switched off, and the switch survives a save.
+func TestPortAutoKey(t *testing.T) {
+	cfg := Defaults()
+	if !savedAndLoaded(t, cfg).PortAuto {
+		t.Fatal("PORT_AUTO is off by default")
+	}
+	if err := setConfigValue(cfg, "LLM_PORT_AUTO", "false", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if savedAndLoaded(t, cfg).PortAuto {
+		t.Fatal("LLM_PORT_AUTO=false was lost by a save")
 	}
 }

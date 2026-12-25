@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"net"
+	"net/http"
 
 	"github.com/raketenkater/ggrun/pkg/backends"
 	"github.com/raketenkater/ggrun/pkg/detect"
@@ -198,6 +199,73 @@ func waitForPredecessorPort(host string, port int, timeout time.Duration, warn i
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
+}
+
+// waitForPortUnlessLive is waitForPredecessorPort, skipped for a port that may
+// move and whose server is alive: that one stays, and the memory it holds is
+// already missing from the free memory the plan reads.
+func waitForPortUnlessLive(req *launchRequest, port int, timeout time.Duration, warn io.Writer) bool {
+	if !req.portTyped && !req.portFixed && serverStaysOnPort(req.Host, port) {
+		return true
+	}
+	return waitForPredecessorPort(req.Host, port, timeout, warn)
+}
+
+// serverStaysOnPort reports whether /health on the port answers 200 twice, half
+// a second apart. A server that is going away stops doing that.
+func serverStaysOnPort(host string, port int) bool {
+	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	url := fmt.Sprintf("http://%s:%d/health", server.ClientHost(host), port)
+	for i := range 2 {
+		if i > 0 {
+			time.Sleep(500 * time.Millisecond)
+		}
+		resp, err := client.Get(url)
+		if err != nil {
+			return false
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return false
+		}
+	}
+	return true
+}
+
+// portSearchSpan is how far above a taken port ggrun looks for a free one.
+const portSearchSpan = 20
+
+// moveFromTakenPort gives a launch whose port was not typed or fixed, and on which
+// another server answers, the next free port and prints one line about it. With
+// none free the port stays, and the launch refuses it as it would a typed one.
+func moveFromTakenPort(req *launchRequest, out io.Writer) bool {
+	taken := func(port int) bool {
+		return guardPortFree(port, "launch") != nil || predecessorHoldsPort(net.JoinHostPort(req.Host, strconv.Itoa(port)))
+	}
+	if req.portTyped || req.portFixed || !taken(req.Port) {
+		return false
+	}
+	for port := req.Port + 1; port <= req.Port+portSearchSpan && port <= 65535; port++ {
+		if req.RemoteClaude.Headless && port == req.RemoteClaude.Port {
+			continue // the gateway's own port
+		}
+		if taken(port) || backendPortBusy(net.JoinHostPort(req.Host, strconv.Itoa(port)), bindStyleUnknown) != nil {
+			continue
+		}
+		fmt.Fprintf(out, "[launch] port %d is taken by another server; using port %d instead\n", req.Port, port)
+		req.movedFromPort, req.Port = req.Port, port
+		return true
+	}
+	return false
+}
+
+// evidenceArgs is the server argv as launch evidence is keyed: a port ggrun
+// moved is written back, so the move repeats no first-start check.
+func evidenceArgs(req *launchRequest, args []string) []string {
+	if req == nil || req.movedFromPort == 0 {
+		return args
+	}
+	return setArgValue(args, "--port", strconv.Itoa(req.movedFromPort))
 }
 
 // portBindStyle is the reuse option a backend's HTTP listener sets. On Linux a
@@ -742,7 +810,7 @@ func guardedProbeCoverageComplete(summary memprobe.Summary, guardInstalled, cgro
 }
 
 func runGuardedAllocationPreflight(req *launchRequest, be *backendInfo, cfg *configForPreflight, caps *detect.Capabilities, model *placement.ModelProfile, serverArgs []string) (memoryPlanEvidence, error) {
-	key := memoryEvidenceKey(be, model, caps, serverArgs)
+	key := memoryEvidenceKey(be, model, caps, evidenceArgs(req, serverArgs))
 	if evidence, ok := loadMemoryEvidence(cfg.CacheDir, key); ok {
 		cfg.Work.record(launchWorkRecord{Kind: "cached-evidence", Model: modelBasename(model), Backend: backendIdentity(be),
 			ArgvHash: argvHash(serverArgs), EvidenceKey: key, Outcome: "reused"})

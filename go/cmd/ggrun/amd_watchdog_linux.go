@@ -42,7 +42,7 @@ import (
 // stop or a trip happened, and stops the backend (its whole scope) when the
 // watchdog fails to arm or ends while the backend runs.
 
-// amdStopGrace is short because the default stop is the critical temperature.
+// amdStopGrace is short because a stop may be set at the critical temperature.
 // llama-server ends at once on a second signal. A hot or unreadable card gets
 // amdHotStopGrace, so its server is killed at most 4 s after the reading.
 const (
@@ -346,6 +346,12 @@ func amdWatchdogMain(args []string) int {
 		fmt.Fprintf(os.Stderr, "ggrun %s: %v (internal command of ggrun launch)\n", amdWatchdogCommand, err)
 		return wdExitRefused
 	}
+	// A margin given as 0 is a choice, not an unset one.
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "junction-crit-margin" && l.JunctionCritMarginC == 0 {
+			l.MarginZero = true
+		}
+	})
 	var log io.Writer = io.Discard
 	if *logPath != "" {
 		f, err := os.OpenFile(*logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
@@ -559,6 +565,9 @@ func (g *amdGuard) startWatchdog(p *server.Process, pid int, start string) error
 		if f.v > 0 {
 			args = append(args, f.name, strconv.Itoa(f.v))
 		}
+	}
+	if g.host.Limits.MarginZero {
+		args = append(args, "--junction-crit-margin", "0")
 	}
 	if g.host.Root != "/" {
 		args = append(args, "--sysfs-root", g.host.Root)

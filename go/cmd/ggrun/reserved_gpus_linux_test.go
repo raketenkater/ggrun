@@ -934,7 +934,7 @@ func TestReservedGPUsDefaultNeedsTheTemperatureStop(t *testing.T) {
 	if err := server.PreStartCheck(); err == nil {
 		t.Error("a start with a hot card is allowed")
 	}
-	if got := launch(); !strings.Contains(got.err, "junction 110 C >= stop 110 C") || server.StartGuard != nil {
+	if got := launch(); !strings.Contains(got.err, "junction 110 C >= stop 100 C") || server.StartGuard != nil {
 		t.Errorf("a hot card: %q", got.err)
 	}
 	last.set(t, "temp2_input", 45000)

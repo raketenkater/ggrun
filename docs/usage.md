@@ -4,6 +4,11 @@ The complete list of launch flags and environment variables, generated from the 
 [reference.md](reference.md). Every `LLM_` configuration variable also has a `GGRUN_` spelling
 (`GGRUN_PORT` for `LLM_PORT`), which wins when both are set.
 
+A port from the config (default 8081) that another server holds is left for the next free
+one, at most 20 further, and the launch says so. A server that keeps answering `/health`
+is left at once; otherwise the launch first waits for it to exit. A port given with `--port` is refused
+instead, and `LLM_PORT_AUTO=false` does the same for the configured port.
+
 With no command, `ggrun` opens the interactive TUI. Otherwise it takes a model
 (local path or Hugging Face repo) plus flags.
 
@@ -135,8 +140,8 @@ fail the memory check before the load. `GGRUN_PLANNER=general` plans every launc
 way; `GGRUN_PLANNER_LAYOUT=layer:4` asks for four cards.
 
 **Temperature stop.** A launch on selected AMD cards (`amd:`, `pci:`) always
-runs with one. Each card stops at its own critical junction and memory
-temperature as amdgpu reports them (`temp2_crit` and `temp3_crit` in the card's hwmon
+runs with one. Each card stops 10 °C below its own critical junction temperature and at
+its critical memory temperature, as amdgpu reports them (`temp2_crit` and `temp3_crit` in the card's hwmon
 directory). ggrun reads the cards before every backend start, and a second ggrun process
 (`ggrun __amd-watchdog`) reads them once a second while the backend runs. When a card
 reaches its stop, or can no longer be read (a read that hangs for 3 seconds counts),
@@ -153,7 +158,9 @@ out with `--gpus`. A card the driver has suspended while the server is idle is o
 a fault; the start check wakes it. A card whose temperature or critical value cannot be
 read is refused, and so is a card with more than 512 MiB in use by something else, a
 display included. The dry run prints the stop values and refuses an unreadable card too;
-a hot or busy card it only reports. These config keys tighten the checks:
+a hot or busy card it only reports. These config keys set the checks; with neither `AMD_JUNCTION_STOP_C` nor
+`AMD_JUNCTION_CRIT_MARGIN_C` set, the margin is 10. A set value always wins, also one
+that stops later than the default; `AMD_JUNCTION_CRIT_MARGIN_C=0` stops at critical:
 
 | Key | Effect |
 |---|---|
@@ -163,7 +170,8 @@ a hot or busy card it only reports. These config keys tighten the checks:
 | `AMD_POWER_CAP_W` | refuse, or stop, while a card's power cap is above this |
 | `AMD_FAN_SERVICE` | refuse to start a backend unless this systemd unit is active |
 
-The lowest stop wins; a value above a card's critical temperature changes nothing. On a
+The lowest set stop wins,
+and no stop lies above a card's critical temperature. On a
 host where detection knows the AMD GPUs only by name (no `amd:` or `pci:` selection),
 the same stop runs when the launch uses all of them and they can be read; otherwise the
 launch starts as before and one line says that no temperature stop runs. There is none

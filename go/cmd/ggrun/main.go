@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -220,7 +221,7 @@ Examples:
   ggrun model.gguf --dry-run
 
 Launch flags:
-  -port int            Server port (default 8081)
+  -port int            Server port (default 8081; if taken and not given here, the next free one)
   -ctx string          Context size: fit|max|token count (default fit)
   -kv string           KV placement: auto|gpu|cpu (default auto)
   --kv-quality, -kv-quality string  KV quality: auto|high|mid|low or an exact llama.cpp type such as q5_1 (default auto)
@@ -961,6 +962,11 @@ type launchRequest struct {
 	// Derived at launch, not parsed from flags: unexported, so request
 	// snapshots (the launch-flag golden) do not carry it.
 	stagedModelPath string
+	// portTyped: the port came from --port, so a taken one is refused.
+	// movedFromPort: the taken port ggrun left for Port; evidence stays keyed on it.
+	portTyped     bool
+	portFixed     bool // PORT_AUTO=false: the configured port is not left either
+	movedFromPort int
 	// argvCacheDir is the saved cache directory while a dry run plans on its
 	// private copy: a path the argv names is the launch's.
 	argvCacheDir string
@@ -990,6 +996,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 	req := &launchRequest{
 		RemoteClaude:         remoteOptions,
 		Port:                 cfg.Port,
+		portFixed:            !cfg.PortAuto,
 		CtxFlag:              cfg.CtxValue(),
 		KVPlacement:          cfg.KVPlacement,
 		KVQuality:            cfg.KVQuality,
@@ -1071,7 +1078,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 				if err != nil {
 					return nil, fmt.Errorf("%s: %w", key, err)
 				}
-				req.Port = port
+				req.Port, req.portTyped = port, true
 				continue
 			case "--ctx", "-ctx", "--ctx-size", "-c":
 				req.CtxFlag = val
@@ -1347,7 +1354,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", a, err)
 			}
-			req.Port = port
+			req.Port, req.portTyped = port, true
 		case "--ctx", "-ctx", "--ctx-size", "-c":
 			v, err := next()
 			if err != nil {
@@ -6952,10 +6959,10 @@ func verifyAndActivateLaunch(req *launchRequest, cfg *config.Config, model *plac
 		return errors.New("incomplete launch profile")
 	}
 	hardware := launchHardwareIdentity(caps)
-	argsHash := controller.HashArgs(serverArgs)
+	argsHash := controller.HashArgs(evidenceArgs(req, serverArgs))
 	scope := launchProfileScope(req, model, be, caps)
 	store := controller.Store{CacheDir: cfg.CacheDir}
-	if store.IsActive(scope, argsHash) {
+	if store.IsActiveBuild(scope, argsHash, be.Identity) {
 		if !req.CalibrationScreened && !req.CalibrationPending && strategy.Type == placement.MoEOffload && strategy.PlacementCachePath != "" {
 			_ = placement.SavePlacementCache(strategy.PlacementCachePath, placement.StrategyToCacheEntry(strategy))
 		}
@@ -7508,8 +7515,15 @@ func cmdLaunch(args []string) {
 	if w := exposedHostWarning(req.Host, launchPort, req.ExtraArgs, os.Getenv); w != "" {
 		fmt.Fprintln(os.Stderr, w)
 	}
-	if !waitForPredecessorPort(req.Host, launchPort, 75*time.Second, os.Stderr) {
+	if !waitForPortUnlessLive(req, launchPort, 75*time.Second, os.Stderr) {
 		fmt.Fprintf(os.Stderr, "[launch] port %d is still occupied after 75s; continuing, but placement may see its VRAM as used and the bind may fail\n", launchPort)
+	}
+	// After the wait, so a previous server that is only shutting down keeps its
+	// port (a live one is not waited for); before planning, so the server command carries the new one.
+	if moveFromTakenPort(req, os.Stdout) {
+		if w := exposedHostWarning(req.Host, req.Port, req.ExtraArgs, os.Getenv); w != "" {
+			fmt.Fprintln(os.Stderr, w)
+		}
 	}
 	if releaseIsPending(cfg.CacheDir) {
 		if pre, perr := detectForLaunch(req, cfg); perr == nil {
@@ -7748,10 +7762,10 @@ func cmdLaunch(args []string) {
 	}
 	if pendingCalibration != nil {
 		scope := launchProfileScope(req, model, be, runtimeCaps)
-		active := controller.Store{CacheDir: cfg.CacheDir}.IsActive(scope, controller.HashArgs(serverArgs))
+		active := controller.Store{CacheDir: cfg.CacheDir}.IsActiveBuild(scope, controller.HashArgs(evidenceArgs(req, serverArgs)), be.Identity)
 		mode := effectiveCalibrationMode(req)
 		if !active {
-			functional := controller.Store{CacheDir: cfg.CacheDir}.ReachedFunctional(scope, controller.HashArgs(serverArgs))
+			functional := controller.Store{CacheDir: cfg.CacheDir}.ReachedFunctional(scope, controller.HashArgs(evidenceArgs(req, serverArgs)), be.Identity)
 			if degradedBaselinePersistable(mode, pendingCalibration, functional) {
 				// Only the decision is kept: the profile did not pass every canary,
 				// so no verified config or placement cache is written for it.
@@ -8392,7 +8406,7 @@ func invalidateRuntimeOOMLaunch(req *launchRequest, cfg *config.Config, model *p
 	}
 	scope := launchProfileScope(req, model, be, caps)
 	store := controller.Store{CacheDir: cfg.CacheDir}
-	if _, err := store.RejectActiveIfMatch(scope, controller.HashArgs(serverArgs), reason, "runtime-oom"); err != nil {
+	if _, err := store.RejectActiveIfMatch(scope, controller.HashArgs(evidenceArgs(req, serverArgs)), reason, "runtime-oom"); err != nil {
 		return fmt.Errorf("revoke active profile: %w", err)
 	}
 	if path := strings.TrimSpace(strategy.PlacementCachePath); path != "" {
@@ -8715,8 +8729,15 @@ func tuiLaunchArgs(req *tui.LaunchRequest, cfg *config.Config) []string {
 	if req == nil {
 		return nil
 	}
-	_ = cfg
-	return req.LaunchArgs()
+	args := req.LaunchArgs()
+	// The TUI always fills in the configured port. Passed on as --port it would
+	// count as typed, and a taken port would be refused instead of moved.
+	if cfg != nil && req.Port == cfg.Port {
+		if i := slices.Index(args, "--port"); i >= 0 && i+1 < len(args) {
+			args = slices.Delete(args, i, i+2)
+		}
+	}
+	return args
 }
 
 func cmdGUI() {
@@ -8906,6 +8927,10 @@ func cmdDryRun(args []string) {
 		plan.discardScratch()
 		os.Exit(plan.Refusal.Code)
 	}
+
+	// Show the command as it is started: the start rewrites the loading flags
+	// for a --load-mode backend.
+	serverArgs = server.LoadModeArgs(serverArgs)
 
 	if req.EmitServerArgvJSON {
 		for _, line := range preflightLines {

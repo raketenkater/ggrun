@@ -219,8 +219,14 @@ func claudeLaunchSession(cfg *config.Config, req *launchRequest, serverArgs []st
 		spec.RouterPort = routerPort
 		// A launch without a router clears the recorded one too: the old port
 		// died with its launch and may later belong to another launch's router.
-		if routerPort != rec.RouterPort && cacheDir != "" {
-			rec.RouterPort = routerPort
+		// The backend port follows as well: a launch whose port was not typed
+		// may be on another one than the recorded launch.
+		port := rec.Port
+		if req.Port > 0 {
+			port = req.Port
+		}
+		if (routerPort != rec.RouterPort || port != rec.Port) && cacheDir != "" {
+			rec.RouterPort, rec.Port = routerPort, port
 			if saveErr := claudesession.Save(cacheDir, rec); saveErr != nil {
 				fmt.Fprintf(os.Stderr, "[claude-code] could not update session record: %v\n", saveErr)
 			}

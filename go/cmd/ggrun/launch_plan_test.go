@@ -705,7 +705,7 @@ func TestLaunchWarnsBeforeItWaits(t *testing.T) {
 	}
 	for _, order := range [][2]string{
 		{"warnModelCompatibility", "stageLookupTables"},
-		{"exposedHostWarning", "waitForPredecessorPort"},
+		{"exposedHostWarning", "waitForPortUnlessLive"},
 		{"exposedHostWarning", "waitForPendingRelease"},
 	} {
 		if at[order[0]] == token.NoPos || at[order[1]] == token.NoPos || at[order[0]] > at[order[1]] {

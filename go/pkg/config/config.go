@@ -83,7 +83,9 @@ type Config struct {
 	// its own critical junction and memory temperature (hwmon temp2_crit,
 	// temp3_crit). The stops below only lower that: AMDJunctionStopC and
 	// AMDMemStopC as absolute values, AMDJunctionCritMarginC as a distance
-	// below the card's critical junction temperature. AMDPowerCapW refuses a
+	// below the card's critical junction temperature; with both junction stops
+	// unset the margin is 10 C, and a margin set to 0
+	// (AMDJunctionCritMarginZero) stops at critical. AMDPowerCapW refuses a
 	// card whose power cap is above it; AMDFanService is a systemd unit that
 	// must be active. Zero or empty is unset.
 	AMDFanService          string `json:"amd_fan_service,omitempty"`
@@ -91,6 +93,12 @@ type Config struct {
 	AMDJunctionStopC       int    `json:"amd_junction_stop_c,omitempty"`
 	AMDJunctionCritMarginC int    `json:"amd_junction_crit_margin_c,omitempty"`
 	AMDMemStopC            int    `json:"amd_mem_stop_c,omitempty"`
+	// PortAuto lets a launch leave a configured or default port that another
+	// server holds for the next free one; a typed --port never moves.
+	PortAuto bool `json:"port_auto"`
+
+	// AMDJunctionCritMarginZero tells a margin set to 0 from an unset one.
+	AMDJunctionCritMarginZero bool `json:"amd_junction_crit_margin_zero,omitempty"`
 
 	// NgramStaging copies a split model's lookup-table shard (n-gram or
 	// per-layer embedding table, read row by row) once to a persistent
@@ -125,7 +133,7 @@ var DefaultKeys = []string{
 	"SEARCH_BACKEND", "SEARCH_SEARXNG_URL",
 	"RESERVED_GPUS", "AMD_LLAMA_SERVER",
 	"AMD_JUNCTION_STOP_C", "AMD_JUNCTION_CRIT_MARGIN_C", "AMD_MEM_STOP_C", "AMD_POWER_CAP_W", "AMD_FAN_SERVICE",
-	"NGRAM_STAGING", "NGRAM_STAGE_DIR", "SERVE_HANG_TIMEOUT",
+	"NGRAM_STAGING", "NGRAM_STAGE_DIR", "SERVE_HANG_TIMEOUT", "PORT_AUTO",
 }
 
 // Defaults returns the built-in defaults.
@@ -133,6 +141,7 @@ func Defaults() *Config {
 	home, _ := os.UserHomeDir()
 	return &Config{
 		Port:            8081,
+		PortAuto:        true,
 		Ctx:             "fit",
 		MaxRestarts:     5,
 		KeepAlive:       0,
@@ -342,7 +351,7 @@ var EnvKeys = []string{
 	"LLM_SEARCH_BACKEND", "LLM_SEARCH_SEARXNG_URL",
 	"LLM_RESERVED_GPUS", "LLM_AMD_LLAMA_SERVER",
 	"LLM_AMD_JUNCTION_STOP_C", "LLM_AMD_JUNCTION_CRIT_MARGIN_C", "LLM_AMD_MEM_STOP_C", "LLM_AMD_POWER_CAP_W", "LLM_AMD_FAN_SERVICE",
-	"LLM_NGRAM_STAGING", "LLM_NGRAM_STAGE_DIR", "LLM_SERVE_HANG_TIMEOUT",
+	"LLM_NGRAM_STAGING", "LLM_NGRAM_STAGE_DIR", "LLM_SERVE_HANG_TIMEOUT", "LLM_PORT_AUTO",
 }
 
 // GGRUNAlias is the GGRUN_ spelling of an EnvKeys name.
@@ -439,6 +448,8 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 			return err
 		}
 		cfg.Port = n
+	case "PORT_AUTO":
+		cfg.PortAuto = parseBool(val)
 	case "CTX_SIZE":
 		if err := cfg.SetCtxValue(val); err != nil {
 			return err
@@ -580,7 +591,7 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 		case "AMD_JUNCTION_STOP_C":
 			cfg.AMDJunctionStopC = n
 		case "AMD_JUNCTION_CRIT_MARGIN_C":
-			cfg.AMDJunctionCritMarginC = n
+			cfg.AMDJunctionCritMarginC, cfg.AMDJunctionCritMarginZero = n, n == 0
 		default:
 			cfg.AMDMemStopC = n
 		}
@@ -878,10 +889,11 @@ func (c *Config) Save() error {
 		{"LLM_AMD_FAN_SERVICE", c.AMDFanService != "", strconv.Quote(c.AMDFanService)},
 		{"LLM_AMD_POWER_CAP_W", c.AMDPowerCapW > 0, strconv.Itoa(c.AMDPowerCapW)},
 		{"LLM_AMD_JUNCTION_STOP_C", c.AMDJunctionStopC > 0, strconv.Itoa(c.AMDJunctionStopC)},
-		{"LLM_AMD_JUNCTION_CRIT_MARGIN_C", c.AMDJunctionCritMarginC > 0, strconv.Itoa(c.AMDJunctionCritMarginC)},
+		{"LLM_AMD_JUNCTION_CRIT_MARGIN_C", c.AMDJunctionCritMarginC > 0 || c.AMDJunctionCritMarginZero, strconv.Itoa(c.AMDJunctionCritMarginC)},
 		{"LLM_AMD_MEM_STOP_C", c.AMDMemStopC > 0, strconv.Itoa(c.AMDMemStopC)},
 		{"LLM_NGRAM_STAGING", c.NgramStaging != "" && c.NgramStaging != NgramStagingOff, strconv.Quote(c.NgramStaging)},
 		{"LLM_NGRAM_STAGE_DIR", c.NgramStageDir != "", strconv.Quote(c.NgramStageDir)},
+		{"LLM_PORT_AUTO", !c.PortAuto, "false"},
 		{"LLM_SERVE_HANG_TIMEOUT", c.ServeHangTimeout != "" && c.ServeHangTimeout != ServeHangTimeoutAuto, c.ServeHangTimeout},
 	} {
 		if kv.set {
@@ -1011,7 +1023,10 @@ func (c *Config) Show() string {
 		case "AMD_JUNCTION_STOP_C":
 			val = strconv.Itoa(c.AMDJunctionStopC)
 		case "AMD_JUNCTION_CRIT_MARGIN_C":
-			val = strconv.Itoa(c.AMDJunctionCritMarginC)
+			// Unset means the built-in margin; 0 switches it off.
+			if c.AMDJunctionCritMarginC > 0 || c.AMDJunctionCritMarginZero {
+				val = strconv.Itoa(c.AMDJunctionCritMarginC)
+			}
 		case "AMD_MEM_STOP_C":
 			val = strconv.Itoa(c.AMDMemStopC)
 		case "NGRAM_STAGING":
@@ -1020,6 +1035,8 @@ func (c *Config) Show() string {
 			val = c.NgramStageDir
 		case "SERVE_HANG_TIMEOUT":
 			val = c.ServeHangTimeout
+		case "PORT_AUTO":
+			val = strconv.FormatBool(c.PortAuto)
 		}
 		if val == "" {
 			val = "(empty)"

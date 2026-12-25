@@ -24,7 +24,7 @@
   work on hosts whose GPUs are all AMD, and identical AMD cards can be selected on
   a Vulkan build, each with its own memory admission.
 - Card choice for MoE models that fit in the memory of the selected AMD cards (`amd:`, `pci:` or `RESERVED_GPUS`): the launch uses the fewest cards that hold the model and its context, or the fastest layout saved with `ggrun layout-result add` (one on fewer cards if it is at most 3% slower), and says which and why; `GGRUN_PLANNER=general` turns it off.
-- Temperature stop on every launch that selects AMD cards (Linux): each card stops at its own critical junction and memory temperature, or lower with `AMD_JUNCTION_STOP_C`, `AMD_JUNCTION_CRIT_MARGIN_C` and `AMD_MEM_STOP_C`; a card that cannot be read or is in use is refused; `AMD_POWER_CAP_W` and `AMD_FAN_SERVICE` add checks. After a stop ggrun exits with status 4.
+- Temperature stop on every launch that selects AMD cards (Linux): each card stops 10 °C below its own critical junction temperature and at its critical memory temperature; `AMD_JUNCTION_STOP_C` or `AMD_JUNCTION_CRIT_MARGIN_C` replace that margin and `AMD_MEM_STOP_C` lowers the memory stop; a card that cannot be read or is in use is refused; `AMD_POWER_CAP_W` and `AMD_FAN_SERVICE` add checks. After a stop ggrun exits with status 4.
 - `RESERVED_GPUS` (GPU UUIDs or `pci:<address>`) keeps cards free of launches without `--gpus`; when only AMD cards are left, plain `ggrun <model>` runs on them with the `llama-server` that `AMD_LLAMA_SERVER` names (Linux).
 
 - A backend that dies or hangs while serving, also beside Claude Code, is restarted with the same command, at most 3 times an hour and only after its process is gone and its cards have room for it; `SERVE_HANG_TIMEOUT` (seconds, default `auto`, 0 = off) sets the hang limit.
@@ -33,6 +33,7 @@
 
 ### Changed
 
+- A launch whose configured or default port is taken by another server uses the next free one (up to 20 further) and says so; a port given with `--port` is still refused, and `LLM_PORT_AUTO=false` keeps the configured one too.
 - A numeric `--gpus` is refused while `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` driver, or is installed at all when `RESERVED_GPUS` is set: the number could name an AMD card.
 - A launch on selected cards (`--gpus`, `RESERVED_GPUS`, `--cpu`) no longer waits for or fails on memory in use on the other cards.
 - Launches on selected AMD cards with a HIP (ROCm) build no longer set `CUDA_DEVICE_ORDER` and `CUDA_SCALE_LAUNCH_QUEUES`.
@@ -55,6 +56,8 @@
 
 ### Fixed
 
+- The dry run prints the server command with the loading flags the start passes (`--load-mode`).
+- After an engine update the first-start check runs again, also when the server command is unchanged.
 - Backends loaded through the library hub find the rocBLAS and hipBLASLt kernel folders that lie beside their libraries.
 - An out-of-memory failure of a ROCm (HIP) backend at the start, during warm-up or while serving is recognized like a CUDA one and starts the same recovery.
 - `ggrun dry-run` runs the launch's memory preflight on the argv it prints and shows the per-device result; it exits 1 when the preflight fails closed. It starts no server and writes no measurements.

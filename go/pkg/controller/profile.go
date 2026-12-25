@@ -192,6 +192,13 @@ func (s Store) IsActive(scope, argsHash string) bool {
 	return err == nil && record.Active != nil && record.Active.State == StateActive && record.Active.ArgsHash == argsHash
 }
 
+// IsActiveBuild is IsActive for a profile that this engine build passed: the
+// scope is shared by every build of a backend family, the evidence is not.
+func (s Store) IsActiveBuild(scope, argsHash, backendIdentity string) bool {
+	record, err := s.Load(scope)
+	return err == nil && s.IsActive(scope, argsHash) && record.Active.BackendIdentity == backendIdentity
+}
+
 // RejectActiveIfMatch revokes an LKG only when the exact active argv has since
 // proved unsafe at runtime. Ordinary candidate failures must keep the LKG, but
 // a post-health OOM is evidence about the active profile itself.
@@ -332,17 +339,17 @@ func cloneProfile(profile Profile) Profile {
 	return copy
 }
 
-// ReachedFunctional reports whether the profile for this exact argv answered
-// the functional canary, whatever its final state. A degraded profile serves
+// ReachedFunctional reports whether the profile for this exact argv and engine
+// build answered the functional canary, whatever its final state. A degraded profile serves
 // correctly but could not prove cache reuse; it is not active, yet a baseline
 // decision measured on it is still worth keeping. A rejected profile is not.
-func (s Store) ReachedFunctional(scope, argsHash string) bool {
+func (s Store) ReachedFunctional(scope, argsHash, backendIdentity string) bool {
 	record, err := s.Load(scope)
 	if err != nil {
 		return false
 	}
 	for _, p := range []*Profile{record.Active, record.Candidate} {
-		if p == nil || p.ArgsHash != argsHash || p.State == StateRejected {
+		if p == nil || p.ArgsHash != argsHash || p.BackendIdentity != backendIdentity || p.State == StateRejected {
 			continue
 		}
 		for _, e := range p.Events {
