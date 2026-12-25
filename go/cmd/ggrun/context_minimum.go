@@ -216,6 +216,7 @@ func contextFallbackApplies(err error) bool {
 // the steps planLaunch takes after placement.
 func planContextFallback(req *launchRequest, cfg *config.Config, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities, recovery *launchMemoryRecovery) (*placement.Strategy, []string, error) {
 	req.contextFallback = true
+	model.MeasuredComputeCoefficient = 0 // it was read for the replaced plan, in its cache type
 	compute := func(candidate *launchRequest) (*placement.Strategy, error) {
 		next, err := placement.Compute(caps, model, startBoundaryReplanOptions(placementOptionsFromRequest(candidate, model, be, cfg.CacheDir)))
 		if err != nil {

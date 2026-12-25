@@ -5862,11 +5862,12 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 				next = retainTunedBatch(next)
 				claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
 				nextArgs := buildLaunchServerArgs(req, cfg, be, caps, model, next)
-				if memoryRecovery.undoesProvenExpertRelief(next) {
+				if memoryRecovery.undoesProvenExpertRelief(next) || next.ContextSize < heldContext(req, model, strategy) {
 					// The recompute would return expert layers an exact preflight has
-					// already proved must stay on the CPU. Its argv differs from the
+					// already proved must stay on the CPU, or give up the minimum
+					// context that this plan was proven with. Its argv differs from the
 					// rejected one, so the identity ledger cannot catch it.
-					fmt.Fprintln(os.Stderr, "[launch] backend-measured recompute would undo proven expert relief; retaining the verified-safe placement")
+					fmt.Fprintln(os.Stderr, "[launch] backend-measured recompute would undo proven expert relief or the minimum context; retaining the verified-safe placement")
 					if preflight.Evidence.Level == memoryEvidenceAllocated {
 						measuredProductionArgs = formatCommand(serverArgs)
 					}

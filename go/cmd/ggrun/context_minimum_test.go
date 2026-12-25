@@ -95,6 +95,54 @@ func TestRecoveryAboveTheMinimumLosesNoStart(t *testing.T) {
 	})
 }
 
+// The memory check accepts a plan with the minimum and measures a compute buffer
+// that an estimate would rather meet with less context: the accepted plan stays.
+func TestAcceptedMinimumIsNotPlannedAway(t *testing.T) {
+	launchOrderTestEnv(t)
+	oneLaunchFakeSMI(t)
+	for _, launch := range []bool{false, true} {
+		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: fmt.Sprintf("launch=%v", launch)}}, func(t *testing.T) {
+			model := goldenPlanModels["moe"]()
+			args := []string{model.Path, "--port", strconv.Itoa(oneLaunchFreePort(t))}
+			var argv []string
+			log := captureStderr(t, func() { argv, _ = oneLaunchArgv(t, oneLaunchNVIDIA12, model, 4000, launch, args) })
+			if !strings.Contains(log, "recompute would undo proven expert relief or the minimum context") {
+				t.Fatalf("the case needs an estimate with less context:\n%s", log)
+			}
+			if got := argValue(argv, "--ctx-size"); got != strconv.Itoa(placement.AgentContextMinimum) {
+				t.Errorf("starts with %s tokens:\n%s", got, log)
+			}
+		})
+	}
+}
+
+// What the check of the replaced plan taught about compute buffers holds for its
+// cache type. The plan without the rules reads its own.
+func TestPlanWithoutTheRulesReadsItsOwnBuffers(t *testing.T) {
+	launchOrderTestEnv(t)
+	plan := func(learned float64) *placement.Strategy {
+		model := goldenPlanModels["moe"]()
+		req, in, _ := oneLaunchInputs(t, oneLaunchNVIDIA24, model, 600, []string{model.Path})
+		caps, err := in.Detect()
+		if err != nil {
+			t.Fatal(err)
+		}
+		model.MeasuredComputeCoefficient = learned
+		recovery := newLaunchMemoryRecovery()
+		recovery.dryRun = &dryRunAdmission{}
+		// The error is about the backend, which has no program to ask here.
+		next, _, err := planContextFallback(req, &config.Config{CacheDir: t.TempDir()}, model, goldenPlanBackend(t, ""), caps, recovery)
+		if next == nil {
+			t.Fatal(err)
+		}
+		return next
+	}
+	if fresh, after := plan(0), plan(40); after.ContextSize != fresh.ContextSize || after.UBatchSize != fresh.UBatchSize || after.NCPUMoE != fresh.NCPUMoE {
+		t.Errorf("%d tokens, microbatch %d, %d layers in RAM; without a replaced plan %d, %d, %d",
+			after.ContextSize, after.UBatchSize, after.NCPUMoE, fresh.ContextSize, fresh.UBatchSize, fresh.NCPUMoE)
+	}
+}
+
 // The warning about a typed context comes only when the GPUs do not hold it.
 func TestTypedContextWarnsOnlyWhenTheCacheLeavesTheGPUs(t *testing.T) {
 	launchOrderTestEnv(t)
