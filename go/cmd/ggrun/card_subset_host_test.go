@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,15 +11,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/raketenkater/ggrun/pkg/backends"
 	"github.com/raketenkater/ggrun/pkg/placement"
 )
 
-// amdPlanMoELarge is about 210 GiB of weights, more than six cards hold, with
-// small layers beside their experts and heavier experts at the end. Every sixth
-// layer keeps the whole context, the others a window of it.
-func amdPlanMoELarge() *placement.ModelProfile {
+// amdPlanMoELarge is an MoE of 48 layers with light MiB of experts in each of
+// the first 40, heavy MiB in the others and little beside them; 4160 and 5400
+// make 210 GiB of weights, more than six cards hold. Every sixth layer keeps the
+// whole context, the others a window of it.
+func amdPlanMoELarge(light, heavy int64) *placement.ModelProfile {
 	const layers, rest, embedding = 48, 90 << 20, 730 << 20
 	m := &placement.ModelProfile{
 		Path: "synthetic/moe-large.gguf", Basename: "moe-large", ModelArch: "qwen3moe", QuantType: "Q4_K_M", IsMoE: true,
@@ -26,7 +29,7 @@ func amdPlanMoELarge() *placement.ModelProfile {
 		HiddenSize: 4096, EmbeddingLength: 4096, FeedForwardLength: 8192, ExpertFF: 2048,
 		HeadCount: 64, HeadCountKV: 8, KeyLength: 128, ValueLength: 128, VocabSize: 200000, SlidingWindow: 1024,
 		NonExpertBytes: layers*rest + 2*embedding, TokenEmbdBytes: embedding, OutputBytes: embedding,
-		ExpertLayerBytes: amdPlanRuns(40, 4160<<20, 8, 5400<<20), NonExpertLayerBytes: amdPlanRuns(layers, rest),
+		ExpertLayerBytes: amdPlanRuns(40, light<<20, 8, heavy<<20), NonExpertLayerBytes: amdPlanRuns(layers, rest),
 	}
 	m.RoutedExpertLayerBytes = m.ExpertLayerBytes
 	for il, b := range m.ExpertLayerBytes {
@@ -54,35 +57,40 @@ a = sys.argv[1:]
 open(LOG, "a").write(" ".join(a) + "\n")
 def val(name, short=""):
     return next((a[i + 1] for i in range(len(a) - 1) if a[i] in (name, short)), "")
+EXPERTS = [LIGHT] * 40 + [HEAVY] * 8
 ctx, ub, host = int(val("--ctx-size", "-c")), int(val("--ubatch-size", "-ub")), int(val("--n-cpu-moe") or 0)
 cards, split = val("--device").split(","), [float(v) for v in val("--tensor-split").split(",")]
 edges = [sum(split[:i + 1]) / sum(split) for i in range(len(split))]
 owner = [next(i for i, e in enumerate(edges) if slot / 49 < e) for slot in range(49)]
 for i, card in enumerate(cards):
     mine = [il for il in range(48) if owner[il] == i]
-    model = sum(90 + (0 if il < host else 4160 if il < 40 else 5400) for il in mine) + (730 if owner[48] == i else 0) + (EXTRA)
+    model = sum(90 + (0 if il < host else EXPERTS[il]) for il in mine) + (730 if owner[48] == i else 0) + (EXTRA)
     kv = sum(2176 * (ctx if il % 6 == 5 else 1024 + ub) for il in mine) >> 20
     work = 6 * ctx * ub // 2**20 + (800 + 40 * i) * ub // 2048
     if i == 0 and host > 0:
-        work += 4160 - 500 * ub // 2048
+        work += EXPERTS[0] - 500 * ub // 2048
     if owner[48] == i:
         work = max(work, 3200 * ub // 2048)
     print(card, model, kv, work)
-print("Host", 730 + sum(4160 if il < 40 else 5400 for il in range(host)), 0, 6 * ctx * ub // 2**20 + 100 * ub // 2048)
+print("Host", 730 + sum(EXPERTS[:host]), 0, 6 * ctx * ub // 2**20 + 100 * ub // 2048)
 `
 
-// moeLargeDryRun is a dry run of the large model on the six cards. asked are the
-// argvs the memory tool was given.
-func moeLargeDryRun(t *testing.T, model *placement.ModelProfile, extra string, args ...string) (plan *launchPlan, asked []string, said string) {
+// moeLargeDryRun is a dry run of such a model on cards with so much memory in
+// use, to be run once or again. asked are the argvs the memory tool was given.
+func moeLargeDryRun(t *testing.T, model *placement.ModelProfile, usedMB []int, extra string, args ...string) (dryRun func() (plan *launchPlan, asked []string, said string)) {
 	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 runs the memory tool")
 	}
 	const amd = "amd:0,amd:1,amd:2,amd:3,amd:4,amd:5"
-	req, in, started := oneLaunchInputs(t, oneLaunchAMD6, model, 0, append([]string{model.Path, "--gpus", amd}, args...))
+	host := oneLaunchHost{devices: oneLaunchAMD6.devices[:len(usedMB)], usedMB: usedMB}
+	args = append([]string{model.Path, "--gpus", amd[:6*len(usedMB)-1]}, args...)
+	_, in, started := oneLaunchInputs(t, host, model, 0, args)
 	dir := filepath.Dir(started)
 	log := filepath.Join(dir, "asked")
-	oracle := strings.NewReplacer("LOG", fmt.Sprintf("%q", log), "EXTRA", extra).Replace(moeLargeOracle)
+	experts := model.ExpertLayerBytes
+	oracle := strings.NewReplacer("LOG", fmt.Sprintf("%q", log), "EXTRA", extra,
+		"LIGHT", fmt.Sprint(experts[0]>>20), "HEAVY", fmt.Sprint(experts[len(experts)-1]>>20)).Replace(moeLargeOracle)
 	for name, text := range map[string]string{
 		"oracle.py":            oracle,
 		backends.FitParamsTool: "#!/bin/sh\nexec python3 '" + filepath.Join(dir, "oracle.py") + "' \"$@\"\n\x00" + model.ModelArch + "\x00\n",
@@ -91,13 +99,21 @@ func moeLargeDryRun(t *testing.T, model *placement.ModelProfile, extra string, a
 			t.Fatal(err)
 		}
 	}
-	in.Note = func(n planNote) { said += n.Text }
-	plan, lines, refusal, planErr := planDryRun(req, in)
-	if planErr != nil || refusal != nil || plan.Refusal != nil {
-		t.Fatalf("refusal %+v, error %+v, plan %+v", refusal, planErr, plan)
+	return func() (plan *launchPlan, asked []string, said string) {
+		t.Helper()
+		_ = os.Remove(log)
+		req, err := parseLaunchArgs(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.Note = func(n planNote) { said += n.Text }
+		plan, lines, refusal, planErr := planDryRun(req, in)
+		if planErr != nil || refusal != nil || plan.Refusal != nil {
+			t.Fatalf("refusal %+v, error %+v, plan %+v", refusal, planErr, plan)
+		}
+		t.Cleanup(plan.discardScratch)
+		return plan, loadedArgvs(t, log), said + strings.Join(lines, "\n")
 	}
-	t.Cleanup(plan.discardScratch)
-	return plan, loadedArgvs(t, log), said + strings.Join(lines, "\n")
 }
 
 // A model the cards cannot hold with the context floor: the plan keeps all
@@ -107,27 +123,41 @@ func moeLargeDryRun(t *testing.T, model *placement.ModelProfile, extra string, a
 func TestDryRunKeepsExpertsInRAM(t *testing.T) {
 	launchOrderTestEnv(t)
 	oneLaunchFakeSMI(t)
+	// The memory tool refuses every plan but the first one, 1024 with 22 layers.
+	const refusing = "0 if (ub, host) == (1024, 22) or i > 0 else "
 	for _, c := range []struct {
-		name  string
-		args  []string
-		extra string
-		want  map[string]string // besides the devices, no override and -b 2048
-		asked int               // runs of the memory tool
+		name       string
+		usedMB     [6]int
+		args       []string
+		extra      string
+		ctx, ub, n string
+		asked      int // runs of the memory tool
 	}{
 		// The first plan, two other steps, the final plan.
-		{"auto", nil, "0", map[string]string{"--ctx-size": "204800", "-ub": "2048", "--n-cpu-moe": "16"}, 4},
+		{name: "auto", extra: "0", ctx: "204800", ub: "2048", n: "16", asked: 4},
 		// 11 layers fit by the driver's reading of the free memory, not by the
 		// lower one of the backend's device list: refused once.
-		{"typed context", []string{"--ctx-size", "65536"}, "0", map[string]string{"--ctx-size": "65536", "-ub": "2048", "--n-cpu-moe": "12"}, 5},
-		{"typed ubatch", []string{"-ub", "512"}, "0", map[string]string{"--ctx-size": "204800", "-ub": "512", "--n-cpu-moe": "11"}, 2},
+		{name: "typed context", args: []string{"--ctx-size", "65536"}, extra: "0", ctx: "65536", ub: "2048", n: "12", asked: 5},
+		{name: "typed ubatch", args: []string{"-ub", "512"}, extra: "0", ctx: "204800", ub: "512", n: "11", asked: 2},
+		// The minimum counts for each of the slots the user typed.
+		{name: "two slots", args: []string{"--parallel", "2"}, extra: "0", ctx: "409600", ub: "2048", n: "21", asked: 4},
 		// One card needs more than planned: one more layer in RAM, no less context.
-		{"refused", nil, "1000 if i == 0 else 0", map[string]string{"--ctx-size": "204800", "-ub": "2048", "--n-cpu-moe": "17"}, 5},
+		{name: "refused", extra: "1000 if i == 0 else 0", ctx: "204800", ub: "2048", n: "17", asked: 5},
+		// One of the identical cards is partly in use: it gets fewer layers, the
+		// others are full.
+		{name: "one card in use", usedMB: [6]int{3: 6000}, extra: "0", ctx: "204800", ub: "2048", n: "18", asked: 4},
+		// Every re-plan is refused, by more each time or once by less, or its
+		// check fails: the launch goes back to the plan that passed.
+		{name: "re-plans used up", extra: refusing + "5000 * (host - 15)", ctx: "204800", ub: "1024", n: "22", asked: 9},
+		{name: "refusals used up", extra: refusing + "4200 * (host - 10)", ctx: "204800", ub: "1024", n: "22", asked: 9},
+		{name: "check fails", extra: "0 if host == 22 else 1 // 0", ctx: "204800", ub: "1024", n: "22", asked: 5},
 	} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "amd/moe-large/" + c.name}}, func(t *testing.T) {
-			plan, asked, said := moeLargeDryRun(t, amdPlanMoELarge(), c.extra, c.args...)
+			dryRun := moeLargeDryRun(t, amdPlanMoELarge(4160, 5400), c.usedMB[:], c.extra, c.args...)
+			plan, asked, said := dryRun()
 			argv := plan.ServerArgv
-			c.want["--device"], c.want["-b"], c.want["-ot"] = "ROCm4,ROCm0,ROCm1,ROCm2,ROCm3,ROCm5", "2048", ""
-			for flag, want := range c.want {
+			for flag, want := range map[string]string{"--device": "ROCm4,ROCm0,ROCm1,ROCm2,ROCm3,ROCm5", "-b": "2048", "-ot": "",
+				"--ctx-size": c.ctx, "-ub": c.ub, "--n-cpu-moe": c.n} {
 				if got := argValue(argv, flag); got != want {
 					t.Errorf("%s %q, want %q", flag, got, want)
 				}
@@ -139,6 +169,108 @@ func TestDryRunKeepsExpertsInRAM(t *testing.T) {
 				t.Errorf("the memory tool ran %d times, want %d", len(asked), c.asked)
 			}
 			t.Logf("asked:\n%s\n%s\nargv: %s", strings.Join(asked, "\n"), said, strings.Join(argv, " "))
+
+			// Once it served, a dry run shows it again after one check, as a
+			// launch starts it.
+			saveVerifiedConfigForLaunch(plan.Config, plan.Req, plan.Model, plan.Backend, plan.Caps, plan.Strategy, argv)
+			if again, asked, said := dryRun(); len(asked) != 1 || !slices.Equal(again.ServerArgv, argv) {
+				t.Errorf("after a start with it the memory tool ran %d times\n%s\nargv: %s", len(asked), said, strings.Join(again.ServerArgv, " "))
+			}
 		})
+	}
+}
+
+// A model whose weights fit, but by the estimate not its work memory: the memory
+// tool is asked with every expert on the cards before any go to RAM, with one
+// card and with three. Only its refusal costs experts.
+func TestDryRunAsksForTheCardsFirst(t *testing.T) {
+	launchOrderTestEnv(t)
+	oneLaunchFakeSMI(t)
+	for _, c := range []struct {
+		name      string
+		cards     int
+		expertsMB int64
+		extra     string
+		args      []string
+		ubatch    string
+		inRAM     bool
+		asked     int // runs of the memory tool
+	}{
+		{"one card", 1, 440, "0", nil, "512", false, 1},
+		{"three cards", 3, 1600, "0", nil, "512", false, 1},
+		{"one card is short", 3, 1500, "2000 if i == 2 else 0", nil, "512", false, 2},
+		{"every card is short", 3, 1600, "4000", nil, "2048", true, 0},
+		{"typed step", 1, 440, "0", []string{"-ub", "2048"}, "2048", true, 0},
+	} {
+		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "amd/moe-near/" + c.name}}, func(t *testing.T) {
+			plan, asked, said := moeLargeDryRun(t, amdPlanMoELarge(c.expertsMB, c.expertsMB), make([]int, c.cards), c.extra, c.args...)()
+			argv := plan.ServerArgv
+			if got := argValue(argv, "--n-cpu-moe"); (got != "") != c.inRAM || argValue(argv, "-ub") != c.ubatch || argValue(argv, "--ctx-size") != "204800" {
+				t.Errorf("experts of %q layers in RAM", got)
+			}
+			if len(asked) != c.asked || strings.Contains(asked[0], "--n-cpu-moe") || !strings.Contains(asked[0], "-ub "+cmp.Or(argValue(c.args, "-ub"), "512")) {
+				t.Errorf("the memory tool ran %d times, want %d, first with %s", len(asked), c.asked, asked[0])
+			}
+			t.Logf("asked:\n%s\n%s\nargv: %s", strings.Join(asked, "\n"), said, strings.Join(argv, " "))
+		})
+	}
+}
+
+// hostExpertStart starts the fixture's model on one of its cards, which leaves
+// experts in RAM, and returns the served argv and the argvs the memory tool and
+// the server were given meanwhile.
+func (l *subsetLaunch) hostExpertStart(t *testing.T) (served, asked, loaded []string) {
+	t.Helper()
+	_, _ = os.Remove(l.fits), os.Remove(l.loads)
+	l.req.cardSubset = &cardSubsetState{mode: "layer", cards: 1}
+	strategy, err := placement.Compute(l.caps, l.model, placementOptionsFromRequestCaps(l.req, l.model, l.be, l.cfg.CacheDir, l.caps))
+	if err != nil || !hostExpertCardPlan(strategy) {
+		t.Fatalf("not a card plan with experts in RAM: %v", err)
+	}
+	args := buildLaunchServerArgs(l.req, l.cfg, l.be, l.caps, l.model, strategy)
+	p, strategy, args, err := startLaunchWithCUDAOOMRecoveryState(l.req, l.cfg, l.model, strategy, l.be, l.caps, args, 30*time.Second, newLaunchMemoryRecovery())
+	if err != nil {
+		t.Fatalf("%v, asked %v", err, layouts(t, l.fits))
+	}
+	defer p.Stop()
+	// What a promoted launch files: the buffers its log shows, here smaller than
+	// the memory tool's, and its configuration.
+	recordMeasuredLaunchProbes(l.req, l.cfg, l.model, strategy, l.be, l.caps, p.LogBuf.String()+"sched_reserve: ROCm4 compute buffer size = 300.00 MiB\n", nil, 0)
+	saveVerifiedConfigForLaunch(l.cfg, l.req, l.model, l.be, l.caps, strategy, args)
+	return args, layouts(t, l.fits), layouts(t, l.loads)
+}
+
+// memoryToolRun is Python for the number of the memory tool's run in a start.
+const memoryToolRun = "sum(1 for _ in open(a[0][:-16] + 'fits'))"
+
+// The second start of a request serves the plan the first one ended with, after
+// one run of the memory tool, although a refusal led there and the load changed
+// the measured buffers.
+func TestHostExpertPlanIsServedAgain(t *testing.T) {
+	l := newSubsetLaunch(t, "", "3000 if "+memoryToolRun+" == 4 else 0", "False")
+	first, asked, loaded := l.hostExpertStart(t)
+	if len(asked) != 5 || len(loaded) != 1 {
+		t.Fatalf("the case is not set up: asked %v, loaded %v", asked, loaded)
+	}
+	second, asked, loaded := l.hostExpertStart(t)
+	if len(asked) != 1 || len(loaded) != 1 || !slices.Equal(second, first) {
+		t.Errorf("asked %v, loaded %v\nfirst  %v\nsecond %v", asked, loaded, first, second)
+	}
+	// Without the record the evidence leads to another plan.
+	if err := os.RemoveAll(filepath.Join(l.cfg.CacheDir, "verified-configs")); err != nil {
+		t.Fatal(err)
+	}
+	if third, _, _ := l.hostExpertStart(t); slices.Equal(third, first) {
+		t.Error("the plan is the same without the record: the case shows nothing")
+	}
+}
+
+// The better plan runs out of memory at the load and no other of its kind
+// passes: the launch goes back to the first plan, which had passed.
+func TestHostExpertPlanFallsBackAfterALoad(t *testing.T) {
+	l := newSubsetLaunch(t, "", "90000 if val('-ub') == '2048' and "+memoryToolRun+" > 4 else 0", "val('-ub') == '2048'")
+	_, asked, loaded := l.hostExpertStart(t)
+	if len(loaded) != 2 || loaded[1] != asked[0] || loaded[0] == asked[0] {
+		t.Errorf("loaded %v, asked %v", loaded, asked)
 	}
 }

@@ -85,9 +85,10 @@ exit 0
 type oneLaunchHost struct {
 	inventory string // goldenPlanInventories; "" is the AMD host
 	devices   []string
-	contract  bool // a local loader contract covers the backend and prefers paged tables
-	reserved  bool // beside a reserved NVIDIA card: RESERVED_GPUS, not --gpus, selects the AMD cards
-	cardsOnly bool // the oracle refuses card plans with experts in RAM
+	contract  bool  // a local loader contract covers the backend and prefers paged tables
+	reserved  bool  // beside a reserved NVIDIA card: RESERVED_GPUS, not --gpus, selects the AMD cards
+	cardsOnly bool  // the oracle refuses card plans with experts in RAM
+	usedMB    []int // memory in use on the AMD cards, by card
 }
 
 var (
@@ -135,7 +136,7 @@ func oneLaunchInputs(t *testing.T, host oneLaunchHost, model *placement.ModelPro
 		t.Fatalf("parse %v: %v", args, err)
 	}
 	in = goldenPlanInputs(t, model.Basename, model, be(), nil)
-	root := fakeMI50Sysfs(t, len(amdPlanLinks), false)
+	root := fakeMI50Sysfs(t, len(amdPlanLinks), false, host.usedMB...)
 	name := host.inventory
 	if name == "" {
 		name = "gpu24" // amdPlanHost takes only the CPU from it
@@ -155,7 +156,11 @@ func oneLaunchInputs(t *testing.T, host oneLaunchHost, model *placement.ModelPro
 			newFakeCard(t, root, mi50Address(k), 110)
 		}
 		resetStartHooks(t)
-		fakeAdmissionListing(t, mi50HIPListing(make([]int, len(host.devices))), nil)
+		listing := strings.SplitAfter(mi50HIPListing(make([]int, len(host.devices))), "\n")
+		for k, used := range host.usedMB {
+			listing[k+1] = strings.Replace(listing[k+1], "32700 MiB free", fmt.Sprintf("%d MiB free", 32700-used), 1)
+		}
+		fakeAdmissionListing(t, strings.Join(listing, ""), nil)
 	}
 	if reserved != nil {
 		reserved.use(t, &in)
