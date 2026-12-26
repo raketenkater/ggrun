@@ -19,10 +19,15 @@ func setSysProcAttr(cmd *exec.Cmd) {
 // scope wrapper's parent watch already end the backend with ggrun.
 func bindToParentLifetime(*exec.Cmd) (func(), error) { return nil, nil }
 
-// killProcessTree sends SIGTERM then SIGKILL to the process group.
+// killProcessTree sends SIGTERM to the process group, and SIGKILL to what is
+// left of it after 2 seconds. It returns as soon as the group is empty.
 func killProcessTree(pid int) {
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	time.Sleep(2 * time.Second)
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if syscall.Kill(-pid, 0) == syscall.ESRCH {
+			return
+		}
+	}
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }
 

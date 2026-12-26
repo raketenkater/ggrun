@@ -24,6 +24,10 @@ import (
 // its pid (= its process group, setsid'd by the wrapper) before it sleeps.
 const termIgnoringChild = `trap '' TERM; echo $$ > "$1"; exec sleep 60`
 
+// The same with a child in its group. Process.Stop kills the leader of an
+// unscoped backend at once, so only the child makes the stop take its 2 s.
+const termIgnoringGroup = `trap '' TERM; sleep 60 & echo $$ > "$1"; exec sleep 60`
+
 // alive treats a zombie as dead: it holds no resources and waits for a reaper.
 func alive(pid int) bool {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
@@ -210,7 +214,7 @@ func TestGuardHelperProcess(t *testing.T) {
 	if mode == "" {
 		t.Skip("helper process only")
 	}
-	args := []string{"/bin/sh", "-c", termIgnoringChild, "child", os.Getenv("GGRUN_GUARD_PID_FILE")}
+	args := []string{"/bin/sh", "-c", termIgnoringGroup, "child", os.Getenv("GGRUN_GUARD_PID_FILE")}
 	port, _ := strconv.Atoi(os.Getenv("GGRUN_GUARD_PORT"))
 	start := func() {
 		_, _ = StartWithTimeoutToOptions(args, port, time.Minute, io.Discard, io.Discard, StartOptions{})
@@ -321,8 +325,8 @@ func TestShutdownSignalDuringLoadWaitStopsBackend(t *testing.T) {
 	if err := h.wait(t, 30*time.Second); !diedOf(err, syscall.SIGTERM) {
 		t.Fatalf("helper ended with %v, want death by SIGTERM", err)
 	}
-	if alive(h.backend) {
-		t.Fatalf("backend pid %d outlived ggrun's SIGTERM during the load-wait", h.backend)
+	if !groupGone(h.backend) {
+		t.Fatalf("backend group %d outlived ggrun's SIGTERM during the load-wait", h.backend)
 	}
 }
 
@@ -349,7 +353,7 @@ func TestGuardKeepsInheritedIgnoredSIGHUP(t *testing.T) {
 	}
 }
 
-// An unscoped Process.Stop takes at least 2 s (TERM, 2 s, KILL). With a
+// An unscoped Process.Stop of this backend takes 2 s (TERM, 2 s, KILL). With a
 // 300 ms deadline the guard must end ggrun long before that.
 func TestGuardStopIsBounded(t *testing.T) {
 	h := startGuardHelper(t, "deadline", false)
