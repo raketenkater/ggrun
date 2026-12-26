@@ -1045,11 +1045,16 @@ func TestReservedGPUsInOtherCommands(t *testing.T) {
 }
 
 // A separate reviewer model is off beside the default selection, unless it was
-// asked for by name: then the selection refuses it, as a typed one does.
+// typed by name: then the selection refuses it. A saved one stands for every
+// launch, so it steps back here with the line.
 func TestReservedGPUsClaudeReviewer(t *testing.T) {
 	launchOrderTestEnv(t)
 	h := newReservedHost(t, map[string]string{synthNV0: reservedUUID})
 	cfg := loadConfigOrExit()
+	saved := config.Defaults()
+	if err := saved.SetOption("CLAUDE_REVIEWER", "qwen", "config"); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		name     string
 		req      launchRequest
@@ -1060,6 +1065,7 @@ func TestReservedGPUsClaudeReviewer(t *testing.T) {
 		{"automatic reviewer", launchRequest{ClaudeCode: true}, true, true},
 		{"already off", launchRequest{ClaudeCode: true, ClaudeReviewerDisabled: true}, true, false},
 		{"named reviewer", launchRequest{ClaudeCode: true, ClaudeReviewerOverride: "reviewer.gguf"}, false, false},
+		{"reviewer from the config", launchRequest{ClaudeCode: true, ClaudeReviewerOverride: "qwen", config: saved}, true, true},
 	} {
 		_, notes, err := selectDefaultGPUs(&c.req, cfg, h.detect(t), h.readers(t))
 		if err != nil || c.req.ClaudeReviewerDisabled != c.disabled || strings.Contains(strings.Join(notes, "\n"), "reviewer off") != c.note {
@@ -1237,7 +1243,7 @@ func TestOtherCardsMemoryNeitherDelaysNorFailsALaunch(t *testing.T) {
 func TestRecoveryIgnoresTheMemoryOfOtherCards(t *testing.T) {
 	for name, used := range map[string][2]int{"loads": {2000, 9000}, "unloads": {9000, 2000}} {
 		t.Run(name, func(t *testing.T) {
-			req, model, strategy, be, caps, args, loads := warmupFixture(t, fmt.Sprint(oneLaunchFreePort(t)), "512")
+			req, model, strategy, be, caps, args, loads := warmupFixture(t, "512")
 			own := caps.GPUs[0]
 			own.Index = 1
 			caps.GPUs = []detect.GPU{{Index: 0, Name: "NVIDIA other card", VRAMTotalMB: 24576, VRAMUsedMB: used[0], BandwidthMBps: 15760}, own}

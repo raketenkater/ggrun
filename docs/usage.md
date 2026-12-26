@@ -1,8 +1,9 @@
 # Usage
 
-The complete list of launch flags and environment variables, generated from the code, is in
-[reference.md](reference.md). Every `LLM_` configuration variable also has a `GGRUN_` spelling
-(`GGRUN_PORT` for `LLM_PORT`), which wins when both are set.
+All options with their flags, config keys and automatic values, and every environment variable,
+are in [reference.md](reference.md), generated from the code. Every `LLM_` configuration
+variable also has a `GGRUN_` spelling (`GGRUN_PORT` for `LLM_PORT`), which wins when both are
+set.
 
 A port from the config (default 8081) that another server holds is left for the next free
 one, at most 20 further, and the launch says so. A server that keeps answering `/health`
@@ -16,6 +17,44 @@ The TUI starts without a network prompt, detects each GGUF architecture from
 metadata, and uses the same placement planner as the CLI. Use `/` to search a
 large model directory and `u` when you explicitly want to update ggrun and its
 backends.
+
+ggrun chooses every value itself unless you set it. A flag wins over the config file, the
+config file over the automatic value, and `auto` gives a value back to ggrun
+(`--flash-attn auto` and `--gpu-layers auto` leave it to the server, which knows the word):
+
+```bash
+ggrun model.gguf --ubatch-size 1024     # for this launch
+ggrun model.gguf --ubatch-size auto     # for this launch, whatever the config file says
+ggrun config set UBATCH_SIZE 1024       # for every launch; auto takes it back
+ggrun                                   # the same file from the TUI: s (Settings), then a (Advanced)
+```
+
+`ggrun config set` alone lists the keys. It and the TUI change only the line of that key in the
+config file; `ggrun config edit` opens the file.
+
+A switch such as `--vision` takes no second word: `--vision=off` or `--vision=auto` sets it to
+that value. A set option gives a launch its own saved plan and measurements, so the first start
+after a change plans and may measure again.
+
+A `llama-server` flag that ggrun does not plan with, such as `--tensor-split 3,1`, still
+reaches the server; the launch names it in one line. It takes the place of ggrun's own flag.
+`-ot` rules come before ggrun's, which place the tensors yours leave open; `--n-cpu-moe` and
+`--cpu-moe` replace ggrun's rules.
+
+What fits one model only, such as a layer split or the file of a draft model, has no config key,
+because a saved value would hit every model. In the TUI it is behind `o` (More options) on the
+page of the model, for the next launch.
+
+A saved option of the server, such as `CACHE_REUSE=256`, is passed on in the spelling of the
+chosen backend. If the backend or the model cannot do it, the launch leaves it out and names it;
+a flag you type is always passed on, and a server that does not know it refuses to start.
+
+`ggrun config show` prints every setting: your value, or `auto` and what ggrun does then. A
+launch names the settings you made that decide something in it, and a key in the file that is
+no setting or has a value ggrun cannot use.
+
+A flag wins over a saved value, also over one that contradicts it under another name: with
+`UBATCH_SIZE=1024` in the config, `-b 512` runs without that step and the launch says so.
 
 ```bash
 # Backends
@@ -76,8 +115,9 @@ without wrapper changes.
 ## Context size
 
 Without `--ctx-size`, a launch aims for at least 204,800 tokens for every slot
-(`--parallel`), or the model's own limit if that is lower. ggrun looks for them in this
-order:
+(`--parallel`), or the model's own limit if that is lower. `--ctx-min N` (`CTX_MIN` in the
+config) sets another minimum; with a smaller one fewer experts go to RAM. ggrun looks for
+these tokens in this order:
 
 1. with the cache on the GPUs, in every allowed cache type and with more experts in RAM;
 2. with the cache in RAM, which is slower. A dense model that fits on the GPUs skips this
@@ -95,6 +135,9 @@ GPUs before more context. A typed `--parallel` is kept.
 A typed `--ctx-size` is used as it is. Its cache follows the same order: on the GPUs if
 any allowed cache type fits there, with experts in RAM as needed, otherwise in RAM. A
 typed `--kv-placement` or `--kv-quality` is always kept.
+
+`ggrun daemon` plans without a minimum, also when `CTX_MIN` is set: it has no second try
+for a plan that does not start.
 
 ## AMD cards (experimental)
 
@@ -150,12 +193,14 @@ numbers are `nvidia-smi`'s, and could name an AMD card then.
 
 **Which of the cards a model uses.** An MoE model that fits in the memory of the selected
 AMD cards goes on the fewest of them that hold it with 204,800 tokens of context (or the
-model's own limit, if that is lower) for each slot of a typed `--parallel`, the cards
-with the fastest links first, and gets the largest context those cards hold. The others
-stay free. With `--ctx-size` the cards are chosen for that context instead. A layout
-measured earlier and saved with `ggrun layout-result add` goes before this rule: the
-fastest that fits, or one on fewer cards that is at most 3% slower. One line of the
-launch and of `ggrun dry-run` names the cards and the reason.
+model's own limit, if that is lower) for each slot of a typed `--parallel`, the cards with
+the fastest links first, and gets the largest context those cards hold. The others stay
+free. With `--ctx-size` the cards are chosen for that context instead. A layout measured
+earlier and saved with `ggrun layout-result add` goes before this rule: the fastest that
+fits, or one on fewer cards that is at most 3% slower. It counts only with the `-b`, `-ub`
+and cache type it was measured with; if this launch has others, it is left out. One line of
+the launch and of `ggrun dry-run` names the cards and the reason, also for a result left
+out.
 
 An MoE model that does not fit there with this context goes on all selected cards, the
 one with the fastest link first. Every layer and its context stay on the cards; only the
@@ -174,8 +219,8 @@ need more RAM than is free, an automatic context capped below that size, and lau
 with a draft model, a vision projector, `--kv cpu` or placement flags such as
 `--tensor-split`. So is a launch whose layouts all fail the memory check before the load,
 and one whose plans with experts in RAM pass it but do not load.
-`GGRUN_PLANNER=general` plans every launch that way; `GGRUN_PLANNER_LAYOUT=layer:4` asks
-for four cards.
+`--planner general` plans every launch that way; `--planner-layout layer:4` asks for four
+cards.
 
 **Temperature stop.** A launch on selected AMD cards (`amd:`, `pci:`) always
 runs with one. Each card stops 10 °C below its own critical junction temperature and at
@@ -196,17 +241,17 @@ out with `--gpus`. A card the driver has suspended while the server is idle is o
 a fault; the start check wakes it. A card whose temperature or critical value cannot be
 read is refused, and so is a card with more than 512 MiB in use by something else, a
 display included. The dry run prints the stop values and refuses an unreadable card too;
-a hot or busy card it only reports. These config keys set the checks; with neither `AMD_JUNCTION_STOP_C` nor
+a hot or busy card it only reports. These flags and config keys set the checks; with neither `AMD_JUNCTION_STOP_C` nor
 `AMD_JUNCTION_CRIT_MARGIN_C` set, the margin is 10. A set value always wins, also one
 that stops later than the default; `AMD_JUNCTION_CRIT_MARGIN_C=0` stops at critical:
 
-| Key | Effect |
-|---|---|
-| `AMD_JUNCTION_STOP_C` | stop at this junction temperature |
-| `AMD_JUNCTION_CRIT_MARGIN_C` | stop this many degrees below each card's critical junction temperature |
-| `AMD_MEM_STOP_C` | stop at this memory temperature |
-| `AMD_POWER_CAP_W` | refuse, or stop, while a card's power cap is above this |
-| `AMD_FAN_SERVICE` | refuse to start a backend unless this systemd unit is active |
+| Flag | Key | Effect |
+|---|---|---|
+| `--amd-junction-stop` | `AMD_JUNCTION_STOP_C` | stop at this junction temperature |
+| `--amd-junction-margin` | `AMD_JUNCTION_CRIT_MARGIN_C` | stop this many degrees below each card's critical junction temperature |
+| `--amd-mem-stop` | `AMD_MEM_STOP_C` | stop at this memory temperature |
+| `--amd-power-cap` | `AMD_POWER_CAP_W` | refuse, or stop, while a card's power cap is above this |
+| `--amd-fan-service` | `AMD_FAN_SERVICE` | refuse to start a backend unless this systemd unit is active |
 
 The lowest set stop wins,
 and no stop lies above a card's critical temperature. On a
@@ -395,7 +440,8 @@ larger 1024/2048 MoE ubatches, a separately computed MoE KV placement, or an
 inverted dense split where applicable. Roomy MoE candidates also include every
 feasible sole-backbone owner while other cards remain complete-expert storage;
 sustained per-device imbalance may redirect the one finalist to that computed
-topology. `off` ignores optimizer decisions.
+topology. `off` ignores optimizer decisions. `--calibrate-time N` (`CALIBRATE_TIME`) sets
+other minutes than these; with more than last time a search that ran out of time is repeated.
 
 Exact allocation evidence authorizes only the exact argv that produced it. If
 measured data yields a genuinely denser placement, ggrun subjects that new argv
@@ -481,7 +527,8 @@ nothing.
 ggrun watches the backend it serves, also while Claude Code runs. When the backend
 crashes, is killed, or hangs, ggrun starts it again with the same command: at once the
 first time, then after 30 seconds, then after 5 minutes, and at most 3 times within an
-hour. The request that was running fails and can be sent again. Before each restart the
+hour. `--restarts-per-hour N` (`RESTARTS_PER_HOUR` in the config) sets another number, 0 is
+never. The request that was running fails and can be sent again. Before each restart the
 old process must be gone and each of its cards must have room for the same server again,
 also when another program has taken memory there meanwhile. ggrun waits up to 5 minutes
 for that; otherwise it gives up and names the card, the memory it needs and what is free.
@@ -490,11 +537,11 @@ most twice.
 
 A hang means that a request is being processed and none of its token counters in the
 backend's `/slots` moves for 10 minutes, or longer with a very large batch size.
-`SERVE_HANG_TIMEOUT` in the config file sets that limit in seconds; `0` turns hang
-detection off. A server that stops answering altogether and uses no CPU for 3 minutes
+`--serve-hang-timeout` (`SERVE_HANG_TIMEOUT` in the config) sets that limit in seconds; `0`
+turns hang detection off. A server that stops answering altogether and uses no CPU for 3 minutes
 counts as hung as well. A backend without usable `/slots` counters (ik_llama.cpp) and one
 started with `--sleep-idle-seconds` get only this second check; the launch says so. Set
-`SERVE_HANG_TIMEOUT=0` when you use live audio sessions (`/v1/realtime`): one in which
+the limit to 0 when you use live audio sessions (`/v1/realtime`): one in which
 nobody speaks looks like a request without progress.
 
 ggrun does not restart the backend when you stop ggrun (Ctrl+C, `kill`, leaving Claude
@@ -502,9 +549,9 @@ Code) or stop the backend yourself with SIGINT or SIGTERM. When a GPU has droppe
 PCI bus, ggrun names it, stops the server and exits with status 4 instead of loading the
 model on fewer cards. It uses the same status when a card has no room for the same
 server, when the old backend cannot be killed, when the [temperature
-stop](#amd-cards-experimental) of an AMD card ended the server, and when the 3 restarts
-are used up. Only a temperature stop for an unreadable sensor is followed by a restart,
-which counts as one of the 3. The example systemd unit does not start ggrun again after
+stop](#amd-cards-experimental) of an AMD card ended the server, and when the restarts of an
+hour are used up. Only a temperature stop for an unreadable sensor is followed by a restart,
+which counts as one of them. The example systemd unit does not start ggrun again after
 status 4.
 
 ## Tuning

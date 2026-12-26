@@ -1141,6 +1141,7 @@ var preflightBoolFlags = map[string]bool{
 	"-kvo":       true, "--kv-offload": true, "-nkvo": true, "--no-kv-offload": true,
 	"-kvu": true, "--kv-unified": true, "-no-kvu": true, "--no-kv-unified": true,
 	"--op-offload": true, "--no-op-offload": true,
+	"-cmoe": true, "--cpu-moe": true,
 	"--mmap": true, "--no-mmap": true, "--mlock": true,
 	"--repack": true, "-nr": true, "--no-repack": true, "--no-host": true,
 }
@@ -1721,6 +1722,9 @@ func preflightPlacement(req *launchRequest, be *backendInfo, cfg *configForPrefl
 	var draftArgs []string
 	if !allocationProbe {
 		if args := draftPreflightServerArgs(strategy); len(args) > 0 {
+			if flashAttentionOff(req) {
+				args = append(args, "--flash-attn", "off")
+			}
 			var draftErr error
 			draftDevs, _, draftErr = runFitPreflight(fitBin, args)
 			if draftErr != nil {

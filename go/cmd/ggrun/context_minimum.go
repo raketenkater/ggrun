@@ -113,7 +113,7 @@ func slotsGivenUp(req *launchRequest, model *placement.ModelProfile, s *placemen
 		return false
 	}
 	slots := maxPreflightInt(s.Parallel, 1)
-	return slots < claudeCodeParallel(req.Parallel, true, false, req.ClaudeProfile) && s.ContextSize >= (slots+1)*placement.UsefulContext
+	return slots < claudeCodeParallel(req.Parallel, true, req.parallelChosen(), req.ClaudeProfile) && s.ContextSize >= (slots+1)*placement.UsefulContext
 }
 
 // newContextMinimumNote is contextMinimumNote unless this launch gave that line

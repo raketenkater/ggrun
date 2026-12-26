@@ -7,8 +7,10 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -130,6 +132,11 @@ func renderReference(t *testing.T) string {
 		}
 		flags[n] = takesValue
 	}
+	for _, o := range config.Options { // also those a launch reads elsewhere or passes on
+		for _, n := range slices.Concat(o.Flags, o.NoValue) {
+			flags[n] = flagTakesValue(n)
+		}
+	}
 	names := make([]string, 0, len(flags))
 	for n := range flags {
 		names = append(names, n)
@@ -142,6 +149,30 @@ func renderReference(t *testing.T) string {
 		}
 		fmt.Fprintf(&b, "| `%s` | %s |\n", n, v)
 	}
+	b.WriteString("\n## Options\n\nWhat ggrun decides unless you set it: with the flag for one launch, with the key in the config file\n(`ggrun config set KEY VALUE`) for every launch, or in the TUI. `auto` gives a value back to ggrun.\n")
+	cell := strings.NewReplacer("<", "&lt;", "|", "\\|")
+	group, noKey, exceptions := "", map[string][]string{}, ""
+	for _, o := range config.Options {
+		switch {
+		case o.Exception != "":
+			exceptions += "- " + o.Label + ": " + o.Exception + "\n"
+			continue
+		case o.Group != group:
+			group = o.Group
+			b.WriteString("\n### " + group + "\n\n| Flag | Config key | Automatic | What it does |\n|---|---|---|---|\n")
+		}
+		key := "`" + o.Key + "`"
+		if o.Key == "" {
+			key = "none"
+			noKey[o.NoKey] = append(noKey[o.NoKey], "`"+o.Flags[0]+"`")
+		}
+		fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n", o.Flags[0], key, cell.Replace(o.Automatic), cell.Replace(o.Help))
+	}
+	b.WriteString("\nWithout a config key:\n\n")
+	for _, why := range slices.Sorted(maps.Keys(noKey)) {
+		b.WriteString("- " + strings.Join(noKey[why], ", ") + ": " + why + "\n")
+	}
+	b.WriteString("\nNot offered, or not everywhere:\n\n" + exceptions)
 	b.WriteString("\n## Configuration variables\n\nEach sets a config key; the `GGRUN_` spelling wins over the `LLM_` one when both are set.\n\n| Variable | Alias |\n|---|---|\n")
 	for _, k := range config.EnvKeys {
 		fmt.Fprintf(&b, "| `%s` | `%s` |\n", k, config.GGRUNAlias(k))

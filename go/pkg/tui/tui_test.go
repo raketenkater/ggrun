@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/raketenkater/ggrun/pkg/backends"
 	"github.com/raketenkater/ggrun/pkg/config"
@@ -1478,7 +1480,7 @@ func TestPrelaunchClaudeSlotWordingMatchesProfilePolicy(t *testing.T) {
 	parallel := base
 	parallel.claudeProfile = "agent-parallel"
 	view = parallel.viewPrelaunch()
-	if !strings.Contains(view, "Parallel:       agent-parallel (4 workflow slots)") {
+	if !strings.Contains(view, "Parallel:       agent-parallel (up to 4 workflow slots)") {
 		t.Fatalf("parallel prelaunch policy missing or inaccurate: %q", view)
 	}
 }
@@ -2212,31 +2214,84 @@ func TestMainModelDescShowsUsageAndLocation(t *testing.T) {
 	}
 }
 
-func TestClipToFocusedKeepsCursorRowVisible(t *testing.T) {
+// A terminal lower than a screen shows the focused row, the title, the line you
+// type in and the keys. Colours are on, as in a terminal and unlike in the other
+// tests: the row then starts with a colour code.
+func TestLongScreensKeepTheFocusedRow(t *testing.T) {
+	t.Setenv("LLM_CONFIG", filepath.Join(t.TempDir(), "config"))
+	t.Setenv("LLM_APP_HOME", t.TempDir())
+	profile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(0) // true colour
+	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
+	colour := regexp.MustCompile("\x1b\\[[0-9;]*m")
+
+	m := InitialModel()
+	m.models = []ModelItem{{Name: "test.gguf", Path: "/models/test.gguf"}}
+	m.settingsCfg, m.claudeCode, m.claudeHeadless = config.Defaults(), true, true
+	m.width = 100
+	clipped := map[string]bool{}
+	for _, height := range []int{16, 24, 40, 100} {
+		m.height = height
+		check := func(name string, m Model, title, keys, row string) {
+			t.Helper()
+			for _, typing := range []bool{false, true} {
+				m.inputMode = ""
+				if typing {
+					m.inputMode = "setting"
+					m.input.SetValue("typed text")
+				}
+				view := m.View()
+				if !strings.Contains(view, "\x1b[") {
+					t.Fatal("no colours: the test proves nothing")
+				}
+				view = colour.ReplaceAllString(view, "")
+				if n := strings.Count(view, "\n") + 1; n > height {
+					t.Errorf("%s: %d lines in a terminal of %d", name, n, height)
+				}
+				for _, want := range []string{title, keys, "> " + row} {
+					if !strings.Contains(view, want) {
+						t.Errorf("%s, height %d: %q is not visible:\n%s", name, height, want, view)
+					}
+				}
+				if typing && !strings.Contains(view, "typed text") {
+					t.Errorf("%s, height %d: the line to type in is not visible:\n%s", name, height, view)
+				}
+				clipped[title] = clipped[title] || strings.Contains(view, "more rows above/below")
+			}
+		}
+		for _, s := range []struct {
+			screen Screen
+			title  string
+		}{{ScreenSettings, "═══ Settings ═══"}, {ScreenAdvanced, "═══ Advanced ═══"}} {
+			m.screen = s.screen
+			for i, row := range m.screenRows() {
+				m.settingsCursor = i
+				check(s.title+" "+row.label, m, s.title, "Esc back", row.label+":")
+			}
+		}
+		m.screen = ScreenModelConfig
+		for i, key := range m.cfgRows() {
+			m.cfgCursor = i
+			check("launch page "+key, m, "Configure", "Esc to go back", "")
+		}
+	}
+	if !clipped["═══ Settings ═══"] || !clipped["Configure"] {
+		t.Errorf("no screen was longer than the terminal: %v", clipped)
+	}
+}
+
+func TestClipToTailKeepsTheLaunchActions(t *testing.T) {
 	lines := []string{}
 	for i := 0; i < 12; i++ {
 		lines = append(lines, fmt.Sprintf("  row %02d", i))
 	}
-	lines[6] = "  > row 06"
 	body := strings.Join(lines, "\n")
-	clipped, ok := clipToFocused(body, 5)
-	if !ok {
-		t.Fatal("clip must trigger when body exceeds maxLines")
+	clipped, ok := clipToTail(body, 5)
+	if !ok || strings.Count(clipped, "\n") != 4 || !strings.Contains(clipped, "row 11") {
+		t.Fatalf("the clip must keep the last 5 rows, got:\n%s", clipped)
 	}
-	if !strings.Contains(clipped, "> row 06") {
-		t.Fatalf("clip must keep the focused row, got:\n%s", clipped)
-	}
-	if len(strings.Split(clipped, "\n")) != 5 {
-		t.Fatalf("clip must return exactly maxLines rows, got %d", len(strings.Split(clipped, "\n")))
-	}
-	// Tail-first for screens without a cursor marker: keep the launch actions.
-	plain := []string{}
-	for i := 0; i < 12; i++ {
-		plain = append(plain, fmt.Sprintf("  row %02d", i))
-	}
-	clippedTail, _ := clipToFocused(strings.Join(plain, "\n"), 5)
-	if !strings.Contains(clippedTail, "row 11") {
-		t.Fatalf("tail-first clip must keep the last row, got:\n%s", clippedTail)
+	if same, ok := clipToTail(body, 12); ok || same != body {
+		t.Fatal("a screen that fits was clipped")
 	}
 }
 

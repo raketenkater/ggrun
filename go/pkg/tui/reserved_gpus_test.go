@@ -50,6 +50,11 @@ func TestReservedGPUsInTheSession(t *testing.T) {
 		}
 	}
 	SetHardwareRestriction("", false)
+	set(func(c *config.Config) { _ = c.SetOption("CPU_ONLY", "on", "config") })
+	if got := unreservedHardware(caps, read); len(got.GPUs) != 0 {
+		t.Errorf("CPU_ONLY=on leaves the cards %v", got.GPUs)
+	}
+	set(func(c *config.Config) { _ = c.SetOption("CPU_ONLY", "auto", "config") })
 	view := unreservedHardware(caps, read)
 	if got := hwSummary(view); !strings.Contains(got, "2 x AMD Test 32G") || strings.Contains(got, "RTX") {
 		t.Errorf("header %q", got)

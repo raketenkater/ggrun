@@ -34,14 +34,17 @@ const claudeSearchOptOutHint = "pass --no-claude-search or set GGRUN_CLAUDE_SEAR
 // Tests replace it.
 type searchProbe func() (string, error)
 
-// claudeSearchSettings returns the configured search backend and SearXNG URL
-// (config file and LLM_/GGRUN_ environment).
-func claudeSearchSettings() (backend, searxngURL string) {
-	cfg, err := config.Load()
-	if err != nil {
-		return websearch.BackendAuto, ""
+// claudeSearchSettings returns the search backend and SearXNG URL of a launch,
+// whose config holds its flags; without one they come from the config file and
+// the environment.
+func claudeSearchSettings(cfg *config.Config) (backend, searxngURL string) {
+	if cfg == nil {
+		var err error
+		if cfg, err = config.Load(); err != nil {
+			return websearch.BackendAuto, ""
+		}
 	}
-	backend, err = websearch.NormalizeBackend(cfg.SearchBackend)
+	backend, err := websearch.NormalizeBackend(cfg.SearchBackend)
 	if err != nil {
 		backend = websearch.BackendAuto
 	}
@@ -50,8 +53,7 @@ func claudeSearchSettings() (backend, searxngURL string) {
 
 // checkBuiltinSearch is the production launch check: a real query that must
 // return real results. A block page, captcha or rate limit counts as failure.
-func checkBuiltinSearch() (string, error) {
-	backend, searxngURL := claudeSearchSettings()
+func checkBuiltinSearch(backend, searxngURL string) (string, error) {
 	e := websearch.New(websearch.Options{Backend: backend, SearXNGURL: searxngURL, Version: version, SourceTimeout: claudeSearchSourceBudget})
 	ctx, cancel := context.WithTimeout(context.Background(), claudeSearchCheckBudget)
 	defer cancel()
@@ -110,8 +112,8 @@ func claudeSearchExecutable() (string, error) {
 
 // claudeSearchRecipeArgs are the search args for the printed Claude Code
 // recipe, or nil when search is off in the config.
-func claudeSearchRecipeArgs() []string {
-	backend, searxngURL := claudeSearchSettings()
+func claudeSearchRecipeArgs(cfg *config.Config) []string {
+	backend, searxngURL := claudeSearchSettings(cfg)
 	exe, err := claudeSearchExecutable()
 	if backend == websearch.BackendOff || err != nil {
 		return nil
@@ -162,7 +164,7 @@ func runSearchMCPHelper(args []string) {
 }
 
 func cmdSearchMCP() int {
-	backend, searxngURL := claudeSearchSettings()
+	backend, searxngURL := claudeSearchSettings(nil)
 	e := websearch.New(websearch.Options{Backend: backend, SearXNGURL: searxngURL, Version: version})
 	s := &websearch.Server{Engine: e, Fetcher: websearch.NewFetcher(e.UserAgent()), Version: version, Log: os.Stderr}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

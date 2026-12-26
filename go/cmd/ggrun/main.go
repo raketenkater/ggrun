@@ -194,6 +194,7 @@ Commands:
   support              Native optional support expert / optimizer (status, install, doctor)
   models [list|browse|path|rm] List, browse, locate, or safely remove GGUF models
   config [show|edit|path|reset]  Manage settings
+  config set KEY VALUE Save one setting for every launch; "config set" alone lists the keys
   backend [list|add|register|remove]  Manage custom llama.cpp backends and
                        optionally route a model architecture to one
   update, --update     Update ggrun and backends
@@ -221,65 +222,25 @@ Examples:
   ggrun model.gguf --dry-run
 
 Launch flags:
-  -port int            Server port (default 8081; if taken and not given here, the next free one)
-  -ctx string          Context size: fit|max|token count (default fit)
-  -kv string           KV placement: auto|gpu|cpu (default auto)
-  --kv-quality, -kv-quality string  KV quality: auto|high|mid|low or an exact llama.cpp type such as q5_1 (default auto)
-  --cpu, -cpu          Force CPU-only mode
-  --gpus, -gpus string  Comma-separated GPU indices
-  --backend string     auto|llama|ik_llama|registered backend tag
-  --parallel int       Concurrent sequence slots
-  --threads int, -t    CPU threads (default: physical cores)
-  --cache-ram, -cram int  Host prompt-cache budget in MiB; 0 derives it
-  --claude-max-active int  Main-model requests admitted at once in --claude-code mode;
-                       0 removes the limit, and it is capped at --parallel
-  --mmap               Explicitly approve file-backed mmap when placement needs it
-  --no-mmap            Require fully resident model weights
-  --swa-full           Keep the full sliding-window KV cache for more prompt-cache hits
-  --no-swa-full        Disable full SWA cache even when enabled in config
-  --ram-limit-percent int  Maximum whole-host RAM utilisation (default 95)
-  --vram-headroom str  Reserve VRAM the recommender/placement won't use, e.g. 2G
-  --ram-headroom str   Reserve system RAM the recommender/placement won't use, e.g. 8G
-  --allow-live-memory-probe  Approve a contained full-load probe for this launch when no complete dry-run is available
-                       Set LLM_ALLOW_LIVE_MEMORY_PROBE=true to remember approval
-  --vision, -vision    Enable vision (auto-detect mmproj)
-  --claude-code        Serve locally and launch Claude Code with workflows/research
+  --claude-code        Serve locally and launch Claude Code with workflows/research (the other
+                       options whose name begins with --claude need it)
   --install-claude     With --claude-code, install Claude Code with the official installer if missing, without asking
                        (otherwise ggrun asks on a terminal; GGRUN_INSTALL_CLAUDE=1 also opts in)
-  --no-claude-search   With --claude-code, do not wire the DuckDuckGo search MCP (GGRUN_CLAUDE_SEARCH=off does the same)
   --headless           With --claude-code, serve laptop clients without launching Claude here
   --gateway-host str   Remote gateway listener (default 127.0.0.1; transport independent)
   --gateway-port int   Remote gateway port (default 8080)
   --gateway-url str    Advertised client base URL, e.g. an HTTPS reverse proxy
   --gateway-token-file str  Private bearer credential file (created if missing)
-  --claude-profile str Claude Code scheduling (requires --claude-code): agent-interactive|agent-parallel
-  --claude-reviewer str  Local reviewer/worker for Claude Code (requires --claude-code):
-                       auto|qwen|qwen2b|nanbeige|off (default auto). auto and qwen
-                       run the Qwen3.5-4B worker+reviewer; qwen2b the light
-                       Qwen3.5-2B review-only lane; nanbeige the Nanbeige4.2
-                       big-MoE worker; off seats no reviewer and the main model
-                       self-reviews. A yes to the launch-time self-review question
-                       is saved per model and hardware; any value here replaces it
-  --claude-penalties str  Claude Code repetition penalties (requires --claude-code):
-                       off|late|full (default off; config CLAUDE_PENALTIES). off
-                       sends neutral values; late applies repeat 1.05 to the
-                       top-k candidates only (for small models that loop); full
-                       is presence 1.0 + repeat 1.05 over the whole vocabulary
-  --chat-template str   Force a corrected chat template from the data-driven catalog
-                       by entry name (e.g. nanbeige4.2-3b, qwen3.8-27b) for models whose
-                       embedded template llama.cpp's minja engine cannot parse; a value
-                       that is not a catalog entry is passed through as a backend flag
   --claude-resume str  Reopen a recorded Claude Code session (id or "latest") and resume
                        its interrupted workflow from the cached journal
   --claude-resume-force  Resume even though the backend shape changed (unsafe)
-  --calibrate str      Core launch optimization: auto|on|off (default auto; auto runs/replays
-                       a bounded agent-workload search, on widens an explicit screen)
   --worker-benchmark   Load once, measure throughput plus typed support/reviewer decisions,
                        print JSON, and stop
-  --support-expert str Optional native expert/optimizer: off|auto|on (default auto)
-  --support-online     Allow typed official llama.cpp research for support incidents
-  --spec string        Speculative decoding: off|auto|mtp|dflash|eagle3|draft|ngram|ngram-mod|ngram-k4v
-`
+
+Options of a launch. Without one, or with "auto", ggrun decides as the brackets say. The terminal
+interface has a row for each, and "ggrun config set" saves one for every launch and lists those
+it can save. Any other flag goes to the server.
+` + optionsHelp(false)
 }
 
 func knownCommand(cmd string) bool {
@@ -519,16 +480,32 @@ func loadConfigOrExit() *config.Config {
 		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
 		os.Exit(2)
 	}
-	warnLeftoverKeys(cfg)
+	printConfigNotes(cfg)
 	return cfg
 }
 
-var leftoverKeysWarned sync.Once
+// loadConfig is the config the request was parsed with, or the saved one for a
+// request that was not parsed.
+func (req *launchRequest) loadConfig() (*config.Config, error) {
+	if req.config != nil {
+		return req.config, nil
+	}
+	return config.Load()
+}
 
-// warnLeftoverKeys names config keys that no longer do anything, once.
-func warnLeftoverKeys(cfg *config.Config) {
-	if note := cfg.LeftoverNote(); note != "" {
-		leftoverKeysWarned.Do(func() { fmt.Fprintln(os.Stderr, "[config] "+note) })
+var configNotes sync.Map // the lines printed so far
+
+// printConfigNotes prints what the user must know about the config, each line
+// once: a launch parses its arguments more than once.
+func printConfigNotes(cfg *config.Config) {
+	for _, note := range cfg.Notes() {
+		printConfigNote(note)
+	}
+}
+
+func printConfigNote(note string) {
+	if _, printed := configNotes.LoadOrStore(note, true); !printed {
+		fmt.Fprintln(os.Stderr, "[config] "+note)
 	}
 }
 
@@ -686,11 +663,7 @@ func firstPositional(args []string) string {
 			return ""
 		}
 		if strings.HasPrefix(a, "-") {
-			// Must stay in sync with the value-taking flags in parseLaunchArgs.
-			switch a {
-			case "--gateway-host", "--gateway-port", "--gateway-url", "--gateway-token-file", "--model", "-m", "--port", "-port", "--ctx", "-ctx", "--ctx-size", "-c", "--kv", "-kv", "--kv-placement", "--kv-quality", "--gpus", "--host", "--server-bin", "--mmproj", "--backend", "--rounds", "--ram-budget", "--ram-limit-percent", "--vram-headroom", "--ram-headroom", "--spec", "--parallel", "--claude-profile", "--lib-path", "--threads", "-t", "--cache-ram", "-cram", "--batch-size", "-b", "--ubatch-size", "-ub", "--support-expert", "--claude-penalties", "--inventory":
-				skip = true
-			}
+			skip = a == "--lib-path" || flagTakesValue(a)
 			continue
 		}
 		return a
@@ -813,7 +786,8 @@ type launchRequest struct {
 	Parallel         int
 	ParallelSet      bool // --parallel given explicitly; claude-code mode must not override it
 	Threads          int  // --threads; 0 keeps the physical-core default
-	CacheRAMMB       int  // --cache-ram; 0 keeps the derived prompt-cache budget
+	CacheRAMMB       int  // --cache-ram
+	cacheRAMSet      bool // unset, the prompt-cache budget is derived; a set 0 means none
 	// MaxCheckpoints overrides the derived --ctx-checkpoints cap. -1 (the zero
 	// value of "unset" is 0, so the setter uses a bool) keeps the derived value;
 	// the field exists because leaving the flag unparsed let it fall through to
@@ -996,6 +970,13 @@ type launchRequest struct {
 	// argvCacheDir is the saved cache directory while a dry run plans on its
 	// private copy: a path the argv names is the launch's.
 	argvCacheDir string
+	// config is the config this request was parsed with. It holds the flags that
+	// set a config value, so it is never saved.
+	config *config.Config
+	// savedFlags are the server's flags that came from the config file, in
+	// ggrun's spelling. ExtraArgs holds them as the backend reads them
+	// (fitSavedFlags).
+	savedFlags []string
 }
 
 const (
@@ -1009,15 +990,22 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 	if remoteErr != nil {
 		return nil, remoteErr
 	}
-	args, formErr := normalizeLaunchFlagForms(args)
-	if formErr != nil {
-		return nil, formErr
-	}
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
-	warnLeftoverKeys(cfg)
+	args, passedOn, err := cfg.MergeArgs(args)
+	printConfigNotes(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if keys := cfg.InUse(); len(keys) > 0 {
+		printConfigNote("set by you: " + strings.Join(keys, ", ") + " (ggrun config shows the values)")
+	}
+	args, formErr := normalizeLaunchFlagForms(args)
+	if formErr != nil {
+		return nil, formErr
+	}
 	backendExplicit := configuredBackendExplicit(cfg.Backend)
 	req := &launchRequest{
 		RemoteClaude:         remoteOptions,
@@ -1044,6 +1032,9 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 		SupportExpert:        cfg.SupportExpert,
 		SupportOnline:        cfg.SupportOnline,
 		ClaudePenalties:      cfg.ClaudePenalties,
+		ExtraArgs:            passedOn,
+		savedFlags:           slices.Clone(passedOn),
+		config:               cfg,
 		contextFallback:      os.Getenv(contextFallbackEnv) != "",
 	}
 	if cfg.SWAFull {
@@ -1110,6 +1101,13 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			case "--ctx", "-ctx", "--ctx-size", "-c":
 				req.CtxFlag = val
 				continue
+			case "--ctx-min":
+				minimum, err := parsePositiveFlag(key, val)
+				if err != nil {
+					return nil, err
+				}
+				req.contextMinimum = minimum
+				continue
 			case "--kv", "-kv", "--kv-placement":
 				req.KVPlacement = val
 				continue
@@ -1128,7 +1126,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			case "--host":
 				req.Host = val
 				continue
-			case "--mmproj":
+			case "--mmproj", "-mm":
 				if val == "auto" {
 					req.VisionAuto = true
 				} else {
@@ -1189,7 +1187,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			case "--spec":
 				req.SpecMode = val
 				continue
-			case "--parallel":
+			case "--parallel", "-np":
 				parallel, err := parsePositiveFlag(key, val)
 				if err != nil {
 					return nil, err
@@ -1205,13 +1203,13 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 				req.Threads = threads
 				continue
 			case "--cache-ram", "-cram":
-				cram, err := parsePositiveFlag(key, val)
+				cram, err := parseNonNegativeFlag(key, val)
 				if err != nil {
 					return nil, err
 				}
-				req.CacheRAMMB = cram
+				req.CacheRAMMB, req.cacheRAMSet = cram, true
 				continue
-			case "--ctx-checkpoints", "-ctxcp":
+			case "--ctx-checkpoints", "-ctxcp", "--swa-checkpoints":
 				// Without this case the token falls through to ExtraArgs and the
 				// argv carries the coordinate twice — the derived value and this
 				// one. llama.cpp keeps the last, so it appeared to work, but two
@@ -1388,6 +1386,14 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 				return nil, err
 			}
 			req.CtxFlag = v
+		case "--ctx-min":
+			v, err := next()
+			if err != nil {
+				return nil, err
+			}
+			if req.contextMinimum, err = parsePositiveFlag(a, v); err != nil {
+				return nil, err
+			}
 		case "--kv", "-kv", "--kv-placement":
 			v, err := next()
 			if err != nil {
@@ -1482,7 +1488,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			req.ExtraArgs = setPassthroughBoolFlag(req.ExtraArgs, "--swa-full", true)
 		case "--no-swa-full":
 			req.ExtraArgs = setPassthroughBoolFlag(req.ExtraArgs, "--swa-full", false)
-		case "--mmproj":
+		case "--mmproj", "-mm":
 			v, err := next()
 			if err != nil {
 				return nil, err
@@ -1561,7 +1567,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 				return nil, err
 			}
 			req.SpecMode = v
-		case "--parallel":
+		case "--parallel", "-np":
 			v, err := next()
 			if err != nil {
 				return nil, err
@@ -1587,12 +1593,12 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 			if err != nil {
 				return nil, err
 			}
-			cram, err := parsePositiveFlag(a, v)
+			cram, err := parseNonNegativeFlag(a, v)
 			if err != nil {
 				return nil, err
 			}
-			req.CacheRAMMB = cram
-		case "--ctx-checkpoints", "-ctxcp":
+			req.CacheRAMMB, req.cacheRAMSet = cram, true
+		case "--ctx-checkpoints", "-ctxcp", "--swa-checkpoints":
 			v, err := next()
 			if err != nil {
 				return nil, err
@@ -1660,6 +1666,9 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 	if req.ClaudeProfile != "" && !req.ClaudeCode {
 		return nil, fmt.Errorf("--claude-profile requires --claude-code")
 	}
+	if req.ClaudeProfile == config.Auto {
+		req.ClaudeProfile = ""
+	}
 	if req.ClaudePenaltiesSet && !req.ClaudeCode {
 		return nil, fmt.Errorf("--claude-penalties requires --claude-code")
 	}
@@ -1678,29 +1687,57 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 	if req.ClaudeReviewerOverride == claudeReviewerOff {
 		req.ClaudeReviewerDisabled = true
 	}
+	if cfg.PortAuto && cfg.IsExplicit("PORT_AUTO") && userExplicitBackendFlag(req, "--port-auto") {
+		req.portTyped = false // typed as well: --port names the first choice
+	}
 	if err := resolveKVCacheTypeFlags(req); err != nil {
+		return nil, err
+	}
+	if err := fitCacheToFlashAttention(req); err != nil {
 		return nil, err
 	}
 	if req.BatchSizeSet && req.UBatchSizeSet && req.BatchSize < req.UBatchSize {
 		return nil, fmt.Errorf("--batch-size (%d) must be at least --ubatch-size (%d)", req.BatchSize, req.UBatchSize)
 	}
+	if req.GPUsFlag != "" && userExplicitBackendFlag(req, "--reserved-gpus") {
+		return nil, errors.New("--reserved-gpus chooses cards for a launch without --gpus")
+	}
 	if err := validateRemoteClaude(req); err != nil {
 		return nil, err
 	}
 	req.ExtraArgs = normalizePlacementAwareExtraArgs(req, req.ExtraArgs)
-	if req.cardSubset, err = cardSubsetFromEnv(os.Getenv); err != nil {
+	if req.cardSubset, err = cardSubsetFromEnv(plannerSetting(req)); err != nil {
 		return nil, err
 	}
 	return req, nil
 }
 
+// plannerSetting is what cardSubsetFromEnv reads: --planner, --planner-layout and
+// their config keys by the names of the environment. The config has read the
+// environment as well; only a GGRUN_PLANNER it does not know is handed over from
+// there, to be refused.
+func plannerSetting(req *launchRequest) func(string) string {
+	return func(name string) string {
+		key := strings.TrimPrefix(name, "GGRUN_")
+		if v := req.config.Option(key); v != config.Auto {
+			return v
+		}
+		flag := "--" + strings.ToLower(strings.ReplaceAll(key, "_", "-"))
+		o, _ := config.OptionByFlag(flag)
+		if _, err := o.Normalize(os.Getenv(name)); err != nil && !userExplicitBackendFlag(req, flag) {
+			return os.Getenv(name)
+		}
+		return ""
+	}
+}
+
 func parseClaudeProfile(flag, value string) (string, error) {
 	profile := strings.ToLower(strings.TrimSpace(value))
 	switch profile {
-	case claudeProfileInteractive, claudeProfileParallel:
+	case config.Auto, claudeProfileInteractive, claudeProfileParallel:
 		return profile, nil
 	default:
-		return "", fmt.Errorf("%s must be %q or %q, got %q", flag, claudeProfileInteractive, claudeProfileParallel, value)
+		return "", fmt.Errorf("%s must be %q, %q or %q, got %q", flag, config.Auto, claudeProfileInteractive, claudeProfileParallel, value)
 	}
 }
 
@@ -1882,6 +1919,28 @@ func resolveKVCacheTypeFlags(req *launchRequest) error {
 		return fmt.Errorf("--kv-quality: %w", err)
 	}
 	return nil
+}
+
+// fitCacheToFlashAttention gives an automatic cache the one kind of type the
+// server takes without flash attention: an uncompressed one.
+func fitCacheToFlashAttention(req *launchRequest) error {
+	if !flashAttentionOff(req) {
+		return nil
+	}
+	if quality := strings.TrimSpace(req.KVQuality); quality == "" || strings.EqualFold(quality, "auto") {
+		req.KVQuality = "f16"
+	}
+	switch kvType, _ := placement.NormalizeKVType(req.KVQuality); kvType {
+	case "f16", "bf16", "f32":
+		return nil
+	default:
+		return fmt.Errorf("--flash-attn off needs an uncompressed cache: use --kv-quality f16 with it, or leave --flash-attn out (the cache type is %s)", kvType)
+	}
+}
+
+// flashAttentionOff reports that the user runs the server without it.
+func flashAttentionOff(req *launchRequest) bool {
+	return req != nil && config.SaysOff(userValue(req.ExtraArgs, "flash-attn"))
 }
 
 func parsePositiveFlag(name, value string) (int, error) {
@@ -2388,6 +2447,15 @@ func parseBackendFlag(value string) (string, bool) {
 // localhost failed every one of them for a server bound to a LAN address.
 func backendBaseURL(req *launchRequest) string {
 	return fmt.Sprintf("http://%s:%d", server.ClientHost(req.Host), req.Port)
+}
+
+// firstStartTestTime is how long the long prompt of the first-start test may
+// take.
+func firstStartTestTime(cfg *config.Config) time.Duration {
+	if seconds, set := cfg.Number("FIRST_START_TEST_TIME"); set {
+		return time.Duration(seconds) * time.Second
+	}
+	return cacheCanaryPrefillBudget
 }
 
 // cacheCanaryPrefillBudget bounds the prefix-cache check that runs before a new
@@ -3250,6 +3318,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		KVPlacement:             effectiveKVPlacement(req.KVPlacement, req.ExtraArgs),
 		KVQuality:               req.KVQuality,
 		KVQualityV:              req.KVQualityV,
+		FlashAttentionOff:       flashAttentionOff(req),
 		CPUMode:                 req.CPUMode,
 		RamBudgetMB:             req.RamBudgetMB,
 		RAMLimitPercent:         req.RAMLimitPercent,
@@ -3280,9 +3349,10 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		BackendHelp:             be.Help,
 		SpecCandidateValidator:  backendSpecCandidateValidator(be, model.ModelArch),
 		Parallel:                req.Parallel,
-		ParallelExplicit:        req.ParallelSet,
+		ParallelExplicit:        req.parallelChosen(),
 		Threads:                 req.Threads,
 		CacheRAMMB:              req.CacheRAMMB,
+		CacheRAMSet:             req.cacheRAMSet,
 		MaxCheckpoints:          req.MaxCheckpoints,
 		MaxCheckpointsSet:       req.MaxCheckpointsSet,
 		CheckpointReuseRequired: req.SWAFullWithdrawnForCheckpoints,
@@ -3330,7 +3400,7 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 	// could still land on DenseCPUOffload asks the user instead of silently
 	// spilling the model into system RAM.
 	opts.DenseCPUOffloadPrompt = req.DenseOffloadPrompt
-	requestedParallel := claudeCodeParallel(opts.Parallel, req.ClaudeCode, req.ParallelSet, req.ClaudeProfile)
+	requestedParallel := claudeCodeParallel(opts.Parallel, req.ClaudeCode, req.parallelChosen(), req.ClaudeProfile)
 	requestedParallel = claudeHybridSSMSlots(requestedParallel, model, req.ClaudeCode, req.ParallelSet, req.ClaudeProfile)
 	if automaticSlots(req) && opts.ContextMinimum > 0 {
 		opts.ContextMinimum = max(opts.ContextMinimum, claudeSlotMin)
@@ -3379,6 +3449,14 @@ func attachVerifiedScopeKey(opts *placement.Options, req *launchRequest, model *
 		req.verifiedScopeShape = shape
 	}
 	opts.VerifiedConfigScopeKey = req.verifiedScopeKey
+}
+
+// parallelChosen reports a number of parallel requests that the user typed or
+// saved: ggrun starts from it, and its speed search leaves it alone. A saved one
+// can still be lowered where several requests break Claude Code on this model or
+// context; only a typed one (ParallelSet) is kept there too.
+func (req *launchRequest) parallelChosen() bool {
+	return req.ParallelSet || req.config.ParallelChosen()
 }
 
 // claudeCodeSlotsForPlacement applies the same context-driven slot clamp that
@@ -3586,7 +3664,10 @@ func buildLaunchServerArgs(req *launchRequest, cfg *config.Config, be *backendIn
 	serverArgs = append(serverArgs, hy3CompatibilityArgs(req.ExtraArgs, model, be)...)
 	serverArgs = append(serverArgs, hy3TemplateArgs(req.ExtraArgs, be)...)
 	serverArgs = append(serverArgs, catalogTemplateArgs(req, cfg, model)...)
-	serverArgs = append(serverArgs, req.ExtraArgs...)
+	if req.Threads == 0 {
+		serverArgs = fitThreads(serverArgs, userValue(req.ExtraArgs, "cpu-range"))
+	}
+	serverArgs = withUserFlags(serverArgs, req.ExtraArgs)
 	serverArgs = claudeCodeAliasArgs(serverArgs, req.ClaudeCode)
 	var samplingSummary string
 	serverArgs, samplingSummary = claudeCodeSampling(serverArgs, req.ClaudeCode, model, effectiveClaudePenalties(req), claudeSamplersSupported(be))
@@ -3807,7 +3888,8 @@ func backendArgumentDiagnostic(output string) string {
 			strings.Contains(lower, "unrecognized argument") ||
 			strings.Contains(lower, "invalid argument") ||
 			strings.Contains(lower, "unrecognized option") ||
-			strings.Contains(lower, "invalid option") {
+			strings.Contains(lower, "invalid option") ||
+			strings.Contains(lower, "while handling argument") {
 			return trimmed
 		}
 	}
@@ -4349,7 +4431,8 @@ func rememberLiveMemoryProbeConsent(cfg *config.Config, output io.Writer) {
 		return
 	}
 	cfg.AllowLiveMemoryProbe = true
-	if err := cfg.Save(); err != nil {
+	// Not cfg.Save: it also holds this launch's flags and environment.
+	if err := config.SaveOption("ALLOW_LIVE_MEMORY_PROBE", "on"); err != nil {
 		fmt.Fprintf(output, "[config] warning: live memory probe approved for this launch, but the preference could not be saved: %v\n", err)
 		return
 	}
@@ -4400,13 +4483,18 @@ func hostExpertPinningEnv(be *backendInfo, serverArgs []string) []string {
 
 // argsOffloadExpertsToCPU reports whether the generated command line actually
 // parks expert tensors in host memory. Keyed off the emitted argv rather than
-// the strategy so it cannot drift from what the backend is really told.
+// the strategy so it cannot drift from what the backend is really told, the
+// user's own spelling of these flags included.
 func argsOffloadExpertsToCPU(serverArgs []string) bool {
 	for i, a := range serverArgs {
-		if a == "--n-cpu-moe" && i+1 < len(serverArgs) && serverArgs[i+1] != "0" {
+		option := flagOption(a)
+		if option == "cpu-moe" {
 			return true
 		}
-		if a == "-ot" && i+1 < len(serverArgs) && strings.Contains(strings.ToUpper(serverArgs[i+1]), "=CPU") {
+		if option == "n-cpu-moe" && i+1 < len(serverArgs) && serverArgs[i+1] != "0" {
+			return true
+		}
+		if option == "override-tensor" && i+1 < len(serverArgs) && strings.Contains(strings.ToUpper(serverArgs[i+1]), "=CPU") {
 			return true
 		}
 	}
@@ -6887,6 +6975,7 @@ func applyBackendFeatureCompatibility(req *launchRequest, model *placement.Model
 		arch = strings.TrimSpace(model.ModelArch)
 	}
 	isDeepSeek4IK := strings.EqualFold(arch, "deepseek4") && be.IsIK
+	fitSavedFlags(req, model, be)
 	if model != nil {
 		model.FullContextWindowedKV = backendHasNoWindowedKV(be, model)
 		model.ByteWeightedLayerSplit = backendSplitsLayersByBytes(be)
@@ -7040,6 +7129,15 @@ func cacheCanaryGate(canary *benchmark.CacheCanaryResult, canaryErr error) (cont
 	return controller.StateFunctionalVerified, ""
 }
 
+// keepPlacement saves the plan of an MoE model for the next launches. A plan
+// beside a placement the user typed is not theirs: a retry may have lowered it.
+func keepPlacement(req *launchRequest, strategy *placement.Strategy) error {
+	if strategy.Type != placement.MoEOffload || strategy.PlacementCachePath == "" || userPlacedLayers(req) {
+		return nil
+	}
+	return placement.SavePlacementCache(strategy.PlacementCachePath, placement.StrategyToCacheEntry(strategy))
+}
+
 // verifyAndActivateLaunch is the promotion boundary between "the HTTP listener
 // came up" and "this profile may be reused automatically". A cache regression
 // leaves the server available in a clearly reported degraded state, but it does
@@ -7056,13 +7154,19 @@ func verifyAndActivateLaunch(req *launchRequest, cfg *config.Config, model *plac
 	scope := launchProfileScope(req, model, be, caps)
 	store := controller.Store{CacheDir: cfg.CacheDir}
 	if store.IsActiveBuild(scope, argsHash, be.Identity) {
-		if !req.CalibrationScreened && !req.CalibrationPending && strategy.Type == placement.MoEOffload && strategy.PlacementCachePath != "" {
-			_ = placement.SavePlacementCache(strategy.PlacementCachePath, placement.StrategyToCacheEntry(strategy))
+		if !req.CalibrationScreened && !req.CalibrationPending {
+			_ = keepPlacement(req, strategy)
 		}
 		// The already-active fast path is a re-validation of the same profile: the
 		// config was already promoted, so refresh the verified config record too.
 		saveVerifiedConfigForLaunch(cfg, req, model, be, caps, strategy, serverArgs)
 		fmt.Fprintln(os.Stderr, "[verify] exact launch profile is already active; reusing its canary result")
+		return nil
+	}
+
+	// The result of a speed search is kept only when it passed the test.
+	if cfg.Option("FIRST_START_TEST") == "off" && !req.CalibrationPending {
+		fmt.Fprintln(os.Stderr, "[verify] FIRST_START_TEST is off: this server command serves untested, and its plan is not kept as a tested one")
 		return nil
 	}
 
@@ -7117,9 +7221,9 @@ func verifyAndActivateLaunch(req *launchRequest, cfg *config.Config, model *plac
 	runner := &benchmark.Runner{
 		BaseURL:        backendBaseURL(req),
 		Model:          filepath.Base(model.Path),
-		Timeout:        20 * time.Minute,
+		Timeout:        max(20*time.Minute, 2*firstStartTestTime(cfg)),
 		ContextTokens:  canaryContext,
-		PrefillBudget:  cacheCanaryPrefillBudget,
+		PrefillBudget:  firstStartTestTime(cfg),
 		IdleSlotWait:   launchProbeIdleSlotWait,
 		BackendHealthy: backendStillHealthy(backend),
 	}
@@ -7213,8 +7317,8 @@ func verifyAndActivateLaunch(req *launchRequest, cfg *config.Config, model *plac
 		"all required launch checks passed", "profile-controller"); err != nil {
 		return err
 	}
-	if !req.CalibrationScreened && !req.CalibrationPending && strategy.Type == placement.MoEOffload && strategy.PlacementCachePath != "" {
-		if err := placement.SavePlacementCache(strategy.PlacementCachePath, placement.StrategyToCacheEntry(strategy)); err != nil {
+	if !req.CalibrationScreened && !req.CalibrationPending {
+		if err := keepPlacement(req, strategy); err != nil {
 			return fmt.Errorf("persist verified placement: %w", err)
 		}
 	}
@@ -7408,6 +7512,15 @@ func requestedLaunchPolicyIdentity(req *launchRequest, model *placement.ModelPro
 		// Appended only when set, so every existing scope key is unchanged.
 		values = append(values, "lookup-lazy="+req.SparseLookupLazy)
 	}
+	if flashAttentionOff(req) {
+		values = append(values, "flash-attn=off")
+	}
+	if req.cacheRAMSet && req.CacheRAMMB == 0 {
+		values = append(values, "cache-ram=off")
+	}
+	if req.contextMinimum > 0 {
+		values = append(values, "ctx-min="+strconv.Itoa(req.contextMinimum))
+	}
 	return controller.ScopeKey(values...)
 }
 
@@ -7571,7 +7684,7 @@ func cmdLaunch(args []string) {
 		os.Exit(2)
 	}
 
-	cfg := loadConfigOrExit()
+	cfg := req.config
 	remoteService, remoteErr := prepareRemoteClaude(req, cfg)
 	if remoteErr != nil {
 		fmt.Fprintln(os.Stderr, "Error:", remoteErr)
@@ -7900,10 +8013,8 @@ func cmdLaunch(args []string) {
 					strategy.PerformanceTuned = performanceEvidence
 					req.CalibrationPending = false
 					saveVerifiedConfigForLaunch(cfg, req, model, be, runtimeCaps, strategy, serverArgs)
-					if strategy.Type == placement.MoEOffload && strategy.PlacementCachePath != "" {
-						if placeErr := placement.SavePlacementCache(strategy.PlacementCachePath, placement.StrategyToCacheEntry(strategy)); placeErr != nil {
-							fmt.Fprintf(os.Stderr, "[optimize] verified placement cache write failed (launch unaffected): %v\n", placeErr)
-						}
+					if placeErr := keepPlacement(req, strategy); placeErr != nil {
+						fmt.Fprintf(os.Stderr, "[optimize] verified placement cache write failed (launch unaffected): %v\n", placeErr)
 					}
 					if performanceEvidence {
 						fmt.Printf("[optimize] workflow winner %s passed clean relaunch, agent, cache, and lifecycle gates; cached at %s\n",
@@ -7964,7 +8075,7 @@ func cmdLaunch(args []string) {
 	family := familyOf(p)
 	progressLog := &swapLog{}
 	progressLog.set(p)
-	restarts := &restartBudget{}
+	restarts := &restartBudget{config: cfg}
 	startGrowth := func() *servingGrowthRecorder {
 		return startServingGrowthRecorder(cfg.CacheDir, model, strategy, scopedProbeBackendTagForStrategy(req, model, be, strategy),
 			runtimeGrowthCaps(caps, runtimeCaps), visibleToPhysical, serverProcessPID(p))
@@ -8319,7 +8430,7 @@ func cmdLaunch(args []string) {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", sessionErr)
 			os.Exit(1)
 		}
-		sessionSpec.NoSearch = req.ClaudeSearchOff
+		sessionSpec.NoSearch, sessionSpec.config = req.ClaudeSearchOff, req.config
 		// The loop may replace these while the client runs.
 		clientServerArgs, clientCtx := serverArgs, strategy.ContextSize
 		beside := superviseBesideClient(func(stop <-chan struct{}) {
@@ -8378,7 +8489,7 @@ func cmdLaunch(args []string) {
 		// `claude` isn't installed — fall back to the copy-paste recipe.
 		// The serving loop below watches the backend from here on.
 		beside.stop()
-		printClaudeCodeRecipe(clientHost, claudeClientPort, serverArgs, strategy.ContextSize)
+		printClaudeCodeRecipe(req.config, clientHost, claudeClientPort, serverArgs, strategy.ContextSize)
 	}
 
 	fmt.Println("[launch] Press Ctrl+C to stop")
@@ -8734,7 +8845,7 @@ func cmdKVProbe(args []string) {
 		fmt.Fprintln(os.Stderr, "kv-probe needs at least one GPU (it measures KV via VRAM delta)")
 		os.Exit(1)
 	}
-	cfg := loadConfigOrExit()
+	cfg := req.config
 	if err := reservedGPUsUnsupported("kv-probe", "", cfg, req, caps, detect.HostCards); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
@@ -8779,8 +8890,7 @@ func cmdKVProbe(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	serverArgs := append([]string{be.Path}, strategy.Args(req.ModelPath, req.Port)...)
-	serverArgs = append(serverArgs, req.ExtraArgs...)
+	serverArgs := withUserFlags(append([]string{be.Path}, strategy.Args(req.ModelPath, req.Port)...), req.ExtraArgs)
 
 	fmt.Printf("[kv-probe] Measuring KV for %s at cache-type %s — two short launches; a big model takes a few minutes each.\n", model.Basename, strategy.KVType)
 	if placement.ProbeKVViaVRAMDelta(be.Path, serverArgs[1:], caps.GPUs, cfg.CacheDir, model, strategy.KVType) {
@@ -8825,20 +8935,8 @@ func parseTUIHardwareArgs(args []string) (string, bool, error) {
 	return strings.TrimSpace(*gpus), *cpuOnly, nil
 }
 
-func tuiLaunchArgs(req *tui.LaunchRequest, cfg *config.Config) []string {
-	if req == nil {
-		return nil
-	}
-	args := req.LaunchArgs()
-	// The TUI always fills in the configured port. Passed on as --port it would
-	// count as typed, and a taken port would be refused instead of moved.
-	if cfg != nil && req.Port == cfg.Port {
-		if i := slices.Index(args, "--port"); i >= 0 && i+1 < len(args) {
-			args = slices.Delete(args, i, i+2)
-		}
-	}
-	return args
-}
+// tuiLaunchArgs turns the user's selections into the arguments of cmdLaunch.
+func tuiLaunchArgs(req *tui.LaunchRequest, cfg *config.Config) []string { return req.ArgsBeside(cfg) }
 
 func cmdGUI() {
 	go recommend.MaybeRefresh() // refresh catalog in the background; TUI uses cache-or-embedded
@@ -9171,7 +9269,7 @@ func launchPlanEnvironment(serverArgs []string, envPrefix string, backendPath ..
 // local ggrun endpoint. In Auto mode the port belongs to ggrun's loopback
 // router; normal turns stream to the main llama-server and hidden safety turns
 // go to the dedicated reviewer.
-func printClaudeCodeRecipe(host string, port int, serverArgs []string, resolvedCtx ...int) {
+func printClaudeCodeRecipe(cfg *config.Config, host string, port int, serverArgs []string, resolvedCtx ...int) {
 	actualCtx := 0
 	if len(resolvedCtx) > 0 {
 		actualCtx = resolvedCtx[0]
@@ -9214,7 +9312,7 @@ func printClaudeCodeRecipe(host string, port int, serverArgs []string, resolvedC
 	claudeArgs = claudeCodeWorkflowPromptArgs(claudeArgs)
 	claudeArgs = append(claudeCodePermissionArgs(claudeArgs), claudeArgs...)
 	claudeArgs = append(claudeArgs, "--disallowedTools", "WebSearch")
-	if search := claudeSearchRecipeArgs(); search != nil {
+	if search := claudeSearchRecipeArgs(cfg); search != nil {
 		claudeArgs = append(claudeArgs, search...)
 		fmt.Printf("  %s\n", formatCommand(append([]string{"claude"}, claudeArgs...)))
 	} else {
@@ -9500,8 +9598,13 @@ func runClaudeCodeClient(host string, port int, serverArgs, extraArgs []string, 
 	if !hasArg(extraArgs, "--disallowedTools") {
 		args = append([]string{"--disallowedTools", "WebSearch"}, args...)
 	}
-	searchBackend, searxngURL := claudeSearchSettings()
-	mcp, searchMsg := claudeCodeSearchMCPArgs(extraArgs, spec != nil && spec.NoSearch, searchBackend, searxngURL, checkBuiltinSearch)
+	if spec == nil {
+		spec = &claudeSessionSpec{}
+	}
+	searchBackend, searxngURL := claudeSearchSettings(spec.config)
+	mcp, searchMsg := claudeCodeSearchMCPArgs(extraArgs, spec.NoSearch, searchBackend, searxngURL, func() (string, error) {
+		return checkBuiltinSearch(searchBackend, searxngURL)
+	})
 	args = append(mcp, args...)
 	fmt.Println(searchMsg)
 	sessionArgs, err := claudeSessionArgs(spec, extraArgs, args)
@@ -9870,6 +9973,13 @@ func measuredLaunchVRAMMB(caps *detect.Capabilities, visibleToPhysical map[int]i
 // single source of truth for "how should this model be launched on this
 // box" — used for both the daemon's initial model and any /reload swap.
 func computeServerArgs(modelPath string, port int) ([]string, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
+	}
+	if cfg.Option("CPU_ONLY") == "on" {
+		return nil, errors.New("the daemon does not support CPU_ONLY; use ggrun launch")
+	}
 	caps, err := detect.Detect()
 	if err != nil {
 		return nil, fmt.Errorf("detect hardware: %w", err)
@@ -9877,10 +9987,6 @@ func computeServerArgs(modelPath string, port int) ([]string, error) {
 	model, err := parseModel(modelPath)
 	if err != nil {
 		return nil, fmt.Errorf("parse model: %w", err)
-	}
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, fmt.Errorf("load config: %w", err)
 	}
 	if err := reservedGPUsUnsupported("the daemon", "use ggrun launch", cfg, &launchRequest{}, caps, detect.HostCards); err != nil {
 		return nil, err
@@ -10022,6 +10128,9 @@ func cmdDaemon(args []string) {
 		os.Exit(1)
 	}
 	cfgDaemon := loadConfigOrExit()
+	if keys := unusedByDaemon(cfgDaemon); len(keys) > 0 {
+		fmt.Fprintln(os.Stderr, "[daemon] set in the config, but the daemon does not use it yet: "+strings.Join(keys, ", "))
+	}
 	percent := cfgDaemon.RAMLimitPercent
 	if *ramLimitPercent != 0 {
 		percent = *ramLimitPercent
@@ -10097,7 +10206,7 @@ func cmdConfig(args []string) {
 	}
 	switch sub {
 	case "help", "--help", "-h":
-		fmt.Fprintln(os.Stderr, "Usage: ggrun config [show|edit|path|reset]")
+		fmt.Fprintln(os.Stderr, "Usage: ggrun config [show|set KEY VALUE|edit|path|reset]")
 	case "show", "":
 		cfg, err := config.Load()
 		if err != nil {
@@ -10105,14 +10214,27 @@ func cmdConfig(args []string) {
 			os.Exit(1)
 		}
 		fmt.Println(cfg.Show())
+		printConfigNotes(cfg)
 	case "path":
 		fmt.Println(config.Path())
+	case "set":
+		if len(args) != 3 {
+			fmt.Fprint(os.Stderr, "Usage: ggrun config set KEY VALUE\n\nWith auto as the value ggrun decides again, as the brackets say.\n"+optionsHelp(true))
+			os.Exit(2)
+		}
+		if err := config.SaveOption(args[1], args[2]); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("Saved.")
+		loadConfigOrExit() // names what a launch will not use
 	case "edit":
 		if err := config.Edit(); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
 		fmt.Println("Saved.")
+		loadConfigOrExit() // names what a launch will not use
 	case "reset":
 		if err := config.Reset(); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -10120,7 +10242,7 @@ func cmdConfig(args []string) {
 		}
 		fmt.Println("Config reset. Built-in defaults will be used.")
 	default:
-		fmt.Fprintln(os.Stderr, "Usage: ggrun config [show|edit|path|reset]")
+		fmt.Fprintln(os.Stderr, "Usage: ggrun config [show|set KEY VALUE|edit|path|reset]")
 		os.Exit(2)
 	}
 }

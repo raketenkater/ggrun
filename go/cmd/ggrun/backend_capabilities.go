@@ -88,6 +88,7 @@ func applyCachedBackendCapabilities(req *launchRequest, cacheDir string, model *
 	if record.SparseLookupCapability != "" {
 		be.SparseLookupCapability = placement.NormalizeSparseLookupCapability(string(record.SparseLookupCapability))
 		be.SparseLookupEvidence = record.SparseLookupEvidence
+		fitSavedFlags(req, model, be) // a saved LAZY_MODE depends on it
 	}
 	flags := make([]string, 0, len(record.Disabled))
 	for flag := range record.Disabled {
@@ -288,13 +289,19 @@ func validateAndRepairBackendArgs(req *launchRequest, cfg *config.Config, model 
 	repaired := make(map[string]bool)
 	// One parser attempt per unique allowlisted flag, plus the final successful
 	// validation after the last removal. This remains finite while supporting a
-	// backend dialect that rejects every optional optimization ggrun can emit.
-	for attempt := 0; attempt <= len(repairableGeneratedBackendFlags); attempt++ {
+	// backend dialect that rejects every optional optimization ggrun can emit,
+	// and every option of the config file.
+	removable := len(repairableGeneratedBackendFlags) + len(req.savedFlags)
+	for attempt := 0; attempt <= removable; attempt++ {
 		err := validateBackendLaunchArgs(be, args)
 		if err == nil {
 			return strategy, args, nil
 		}
 		var rejected *backendArgValidationError
+		if errors.As(err, &rejected) && dropSavedFlag(req, rejected.Flag, rejected.Diagnostic) {
+			args = buildLaunchServerArgs(req, cfg, be, caps, model, strategy)
+			continue
+		}
 		if !errors.As(err, &rejected) || rejected.Flag == "" || !repairableGeneratedBackendFlag(rejected.Flag) {
 			return strategy, args, err
 		}
@@ -334,5 +341,5 @@ func validateAndRepairBackendArgs(req *launchRequest, cfg *config.Config, model 
 		fmt.Fprintf(os.Stderr, "[launch] backend parser rejected generated %s; removed it before model load and remembered this exact capability scope\n", rejected.Flag)
 		args = nextArgs
 	}
-	return strategy, args, fmt.Errorf("backend argument repair exceeded %d unique generated flags", len(repairableGeneratedBackendFlags))
+	return strategy, args, fmt.Errorf("backend argument repair exceeded %d removable flags", removable)
 }

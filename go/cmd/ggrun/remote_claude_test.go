@@ -123,7 +123,7 @@ func TestRemoteAndLocalPolicyUseResolvedSlotContext(t *testing.T) {
 		}
 	}
 	capture := captureStdout(t)
-	printClaudeCodeRecipe("127.0.0.1", 8080, args, 262144)
+	printClaudeCodeRecipe(nil, "127.0.0.1", 8080, args, 262144)
 	out := capture()
 	if !strings.Contains(out, "CLAUDE_CODE_MAX_CONTEXT_TOKENS") || !strings.Contains(out, "131072") || strings.Contains(out, "1048576") {
 		t.Fatal("recipe disagrees with resolved policy", out)
@@ -145,7 +145,7 @@ func TestClaudeRecipeSizesOutputBudgetForSmallSlot(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "")
 	args := []string{"--ctx-size", "40960", "--parallel", "1"}
 	capture := captureStdout(t)
-	printClaudeCodeRecipe("127.0.0.1", 8080, args, 40960)
+	printClaudeCodeRecipe(nil, "127.0.0.1", 8080, args, 40960)
 	out := capture()
 	if !strings.Contains(out, "CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192") || !strings.Contains(out, "# Claude Code compacts at about 19768 of 40960 tokens") {
 		t.Fatal("recipe lacks the small-slot output budget or estimate:", out)

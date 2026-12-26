@@ -135,10 +135,10 @@ func ComputeDraft(target *ModelProfile, caps *detect.Capabilities, opts Options)
 		return cfg
 	}
 
+	if SpecLeftOut(target, caps, opts) != "" {
+		return cfg
+	}
 	if isNgramMode(mode) {
-		if target.IsMoE && !opts.ForceSpecMoE {
-			return cfg
-		}
 		configureNgramDraft(cfg, target, opts, mode)
 		return cfg
 	}
@@ -164,10 +164,6 @@ func ComputeDraft(target *ModelProfile, caps *detect.Capabilities, opts Options)
 		return cfg
 	}
 
-	if target.IsMoE && !opts.ForceSpecMoE {
-		return cfg
-	}
-
 	if mode == "eagle3" {
 		configureEagle3Draft(cfg, target, caps, opts, modelDir, true)
 		return cfg
@@ -178,8 +174,28 @@ func ComputeDraft(target *ModelProfile, caps *detect.Capabilities, opts Options)
 		return cfg
 	}
 
-	fmt.Fprintf(os.Stderr, "[spec] unknown speculative decoding mode %q; skipping\n", opts.SpecMode)
+	fmt.Fprintf(os.Stderr, "[spec] unknown speculative decoding mode %q; skipping (--spec and SPEC take off, auto, draft, eagle3, dflash, ngram, ngram-mod, ngram-k4v or mtp)\n", opts.SpecMode)
 	return cfg
+}
+
+// SpecLeftOut says why ComputeDraft does not even try a chosen mode, "" when it
+// does. The launch prints it once; what a try finds ComputeDraft says itself.
+func SpecLeftOut(target *ModelProfile, caps *detect.Capabilities, opts Options) string {
+	mode := normalizeSpecMode(opts.SpecMode)
+	switch {
+	case mode == "off" || mode == "auto" || target == nil:
+		return ""
+	case caps == nil || len(caps.GPUs) == 0:
+		return "it needs a GPU"
+	case mode != "draft" && mode != "eagle3" && !isNgramMode(mode):
+		return ""
+	case target.IsMoE && !opts.ForceSpecMoE:
+		return "for a MoE model --force-spec-moe must allow it"
+	case isNgramMode(mode) && opts.BackendHelp != "" && !backendSupportsMTP(opts.BackendTag) &&
+		!backendHelpSupports(opts.BackendHelp, "ngram-map-k") && !backendHelpSupports(opts.BackendHelp, "ngram-mod"):
+		return "this backend has no n-gram drafting"
+	}
+	return ""
 }
 
 func newDraftConfig(opts Options) *DraftConfig {
@@ -485,6 +501,9 @@ func applyParsedDraftModel(cfg *DraftConfig, target *ModelProfile, caps *detect.
 	// default so a long-context drafter does not consume VRAM that placement
 	// promised to the target model.
 	cfg.KVTypeDraft = defaultDraftKVType
+	if opts.FlashAttentionOff {
+		cfg.KVTypeDraft = "f16"
+	}
 	draftKVMB := computeKVTotalMB(&ModelProfile{
 		HeadCountKV:      draftInfo.HeadCountKV,
 		KeyLength:        draftInfo.KeyLength,

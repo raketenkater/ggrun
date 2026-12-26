@@ -41,7 +41,7 @@ func runProbeReset(args []string) error {
 	if req.ModelPath == "" {
 		return fmt.Errorf("usage: ggrun probe reset <model.gguf> [--ctx-size N] [--parallel N] [--kv cpu|gpu] [--kv-quality Q]")
 	}
-	cfg := loadConfigOrExit()
+	cfg := req.config
 	req.ModelPath = resolveModelPath(req.ModelPath, cfg.ModelDir)
 	model, err := parseModel(req.ModelPath)
 	if err != nil {

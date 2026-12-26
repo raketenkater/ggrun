@@ -100,6 +100,11 @@ func TestAMDCardLimits(t *testing.T) {
 			}
 		}
 	}
+	// A stop set above the critical value does not count, and the launch says so.
+	high, err := amdCardLimits(root, wdCardA, amdLimits{JunctionStopC: 150, MemStopC: 80})
+	if want := wdCardA + ": stop at junction 110 C (critical 110 C; a stop is never higher, so the 150 C that are set do not count), memory 80 C (critical 95 C)"; err != nil || high.describe() != want {
+		t.Errorf("described as %q, %v, want %q", high.describe(), err, want)
+	}
 	// A margin that leaves no stop is refused, not read as "no stop".
 	if _, err := amdCardLimits(root, wdCardB, amdLimits{JunctionCritMarginC: 100}); err == nil || !strings.Contains(err.Error(), "AMD_JUNCTION_CRIT_MARGIN_C") {
 		t.Errorf("margin as large as the critical value: %v", err)

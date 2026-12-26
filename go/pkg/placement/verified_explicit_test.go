@@ -27,6 +27,8 @@ func TestVerifiedConfigExplicitConflict(t *testing.T) {
 		{"kv placement missing from record", &VerifiedConfig{StrategyType: MoEOffload}, Options{KVPlacement: "cpu"}, "--kv-placement cpu"},
 		{"matching cache-ram", saved, Options{CacheRAMMB: 4096}, ""},
 		{"conflicting cache-ram", saved, Options{CacheRAMMB: 8192}, "--cache-ram 8192"},
+		{"no prompt cache wanted", saved, Options{CacheRAMSet: true}, "--cache-ram 0"},
+		{"no prompt cache wanted or saved", &VerifiedConfig{StrategyType: MoEOffload, CRAMSet: true}, Options{CacheRAMSet: true}, ""},
 		{"served zero cache-ram replaces the flag", &VerifiedConfig{StrategyType: MoEOffload, CRAMSet: true}, Options{CacheRAMMB: 8192}, "--cache-ram 8192"},
 		{"legacy record re-derives cache-ram", &VerifiedConfig{StrategyType: MoEOffload}, Options{CacheRAMMB: 8192}, ""},
 		{"matching mmproj", saved, Options{MMProjPath: "/m/proj.gguf"}, ""},

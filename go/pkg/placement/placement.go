@@ -751,7 +751,11 @@ type Options struct {
 	// while KVQuality still sizes the unified plan. Used when a backend rejects
 	// a quantized V cache for an architecture whose K leg may still compress.
 	KVQualityV string
-	GPUs       []int // restrict to specific GPUs
+	// FlashAttentionOff is the user's choice. Without flash attention the server
+	// refuses a compressed V cache, also for a draft model; the caller sets
+	// KVQuality, the plan the draft's type.
+	FlashAttentionOff bool
+	GPUs              []int // restrict to specific GPUs
 	// PlacementPolicy is an internal candidate-generation hint. Empty/"link"
 	// keeps the stable fit-first policy; "memory" and "capacity" are bounded
 	// topology challengers which still pass the full ledger and live gates.
@@ -872,6 +876,8 @@ type Options struct {
 	// the same box. Sizing that correctly needs a measurement per model, so the
 	// override exists to take it.
 	CacheRAMMB int
+	// CacheRAMSet marks a CacheRAMMB of 0 as chosen: no prompt cache in RAM.
+	CacheRAMSet bool
 	// MaxCheckpoints overrides the derived --ctx-checkpoints cap. Zero means
 	// "keep the derived value"; MaxCheckpointsSet distinguishes an explicit 0
 	// (disable checkpoints, which is a real derived decision the emitter must be
@@ -6283,7 +6289,7 @@ func StrategyVRAMHeadroomMB(caps *detect.Capabilities, model *ModelProfile, s *S
 func applyRuntimeCachePolicy(model *ModelProfile, s *Strategy, caps *detect.Capabilities,
 	totalSizeMB, kvTotalMB int, opts Options) {
 	cram, maxCheckpoints := computeCRAM(caps, model, s, totalSizeMB, kvTotalMB)
-	if opts.CacheRAMMB > 0 {
+	if opts.CacheRAMMB > 0 || opts.CacheRAMSet {
 		cram = opts.CacheRAMMB
 	}
 	if opts.MaxCheckpointsSet {
@@ -6461,7 +6467,7 @@ func defaultFlashAttention(model *ModelProfile, opts Options, kvPlacement string
 	// self-contradicting `--flash-attn on --no-kv-offload` command; for
 	// deepseek4 specifically that also silently re-opens the unbounded
 	// compute-buffer growth this flag exists to prevent (see [[Task #10]]).
-	return kvPlacement != "cpu"
+	return kvPlacement != "cpu" && !opts.FlashAttentionOff
 }
 
 func defaultContextSize(model *ModelProfile, caps *detect.Capabilities) int {

@@ -402,6 +402,9 @@ func TestConfirmLiveMemoryProbeRequiresExplicitNonInteractiveConsent(t *testing.
 	if err := confirmLiveMemoryProbe(&launchRequest{}, "full load required", strings.NewReader(""), &output, false); err == nil || !strings.Contains(err.Error(), "--allow-live-memory-probe") {
 		t.Fatalf("non-interactive probe must require an explicit flag, got %v", err)
 	}
+	if err := confirmLiveMemoryProbe(&launchRequest{AllowLiveMemoryProbe: true}, "full load required", strings.NewReader(""), &output, false); err != nil {
+		t.Fatalf("an allowed probe was refused: %v", err)
+	}
 }
 
 func TestRememberLiveMemoryProbeConsentPersistsPreference(t *testing.T) {
@@ -421,6 +424,24 @@ func TestRememberLiveMemoryProbeConsentPersistsPreference(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "future launches will not ask again") {
 		t.Fatalf("saved approval was not reported: %q", output.String())
+	}
+}
+
+// Only the approval is saved, not the environment and the flags of this launch.
+func TestRememberedProbeConsentSavesNothingElse(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("LLM_PORT", "9191")
+	req, err := parseLaunchArgs([]string{"m.gguf", "--yes"})
+	if err != nil || req.config.Port != 9191 || !req.config.AssumeYes {
+		t.Fatalf("the launch's config lacks the environment or the flag: %v", err)
+	}
+	rememberLiveMemoryProbeConsent(req.config, &bytes.Buffer{})
+	saved, err := config.LoadPersisted()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saved.AllowLiveMemoryProbe || saved.Port != config.Defaults().Port || saved.AssumeYes {
+		t.Errorf("saved approval %v, port %d, yes %v; want only the approval", saved.AllowLiveMemoryProbe, saved.Port, saved.AssumeYes)
 	}
 }
 

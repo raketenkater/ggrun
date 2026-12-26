@@ -41,13 +41,13 @@ func cardSubsetFromEnv(getenv func(string) string) (*cardSubsetState, error) {
 	case "general":
 		return nil, nil
 	default:
-		return nil, fmt.Errorf("GGRUN_PLANNER=%q: use general, or subset (the default)", planner)
+		return nil, fmt.Errorf("--planner (or GGRUN_PLANNER) %q: use general, or subset (the default)", planner)
 	}
 	st := &cardSubsetState{}
 	if layout := getenv("GGRUN_PLANNER_LAYOUT"); layout != "" {
 		var err error
 		if st.mode, st.cards, err = placement.ParseCardSubsetLayout(layout); err != nil {
-			return nil, fmt.Errorf("GGRUN_PLANNER_LAYOUT: %w", err)
+			return nil, fmt.Errorf("--planner-layout (or PLANNER_LAYOUT, GGRUN_PLANNER_LAYOUT): %w", err)
 		}
 	}
 	return st, nil
@@ -101,6 +101,29 @@ func (st *cardSubsetState) withoutPlannedDevices(req *launchRequest, args []stri
 		out = append(out, args[i])
 	}
 	return out
+}
+
+// plannerWithoutEffect is the line for a typed --planner-layout or --planner
+// subset on a launch that the card-subset planner does not look at. A saved one
+// is meant for every model and stays silent.
+func plannerWithoutEffect(req *launchRequest, caps *detect.Capabilities, model *placement.ModelProfile) string {
+	opts := placement.Options{CPUMode: req.CPUMode}
+	if indices, err := parseGPUIndices(req.GPUsFlag); err == nil {
+		opts.GPUs = indices
+	}
+	if req.cardSubset == nil || placement.CardSubsetConcerns(caps, model, opts) {
+		return ""
+	}
+	for _, flag := range []string{"--planner-layout", "--planner"} {
+		if !userExplicitBackendFlag(req, flag) {
+			continue
+		}
+		o, _ := config.OptionByFlag(flag)
+		if value := req.config.Option(o.Key); value != config.Auto {
+			return fmt.Sprintf("%s %s has no effect here: only MoE models on AMD cards are placed that way", flag, value)
+		}
+	}
+	return ""
 }
 
 func usesCardSubset(strategy *placement.Strategy) bool {
@@ -241,9 +264,9 @@ func cardSubsetAdvice(strategy *placement.Strategy) string {
 	}
 	cards, more := len(strategy.Devices), ""
 	if cards < len(strategy.TensorSplit) {
-		more = fmt.Sprintf(" GGRUN_PLANNER_LAYOUT=%s:%d,", strategy.SplitMode, cards+1)
+		more = fmt.Sprintf(" --planner-layout %s:%d,", strategy.SplitMode, cards+1)
 	}
-	return fmt.Sprintf("\n[planner] the last layout was %s:%d at %d tokens; try a smaller --ctx-size,%s or GGRUN_PLANNER=general for the general planner",
+	return fmt.Sprintf("\n[planner] the last layout was %s:%d at %d tokens; try a smaller --ctx-size,%s or --planner general",
 		strategy.SplitMode, cards, strategy.ContextSize, more)
 }
 

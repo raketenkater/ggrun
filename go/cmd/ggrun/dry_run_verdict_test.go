@@ -213,7 +213,7 @@ func TestDryRunRefusesWhatGatedAdmissionRefusesBeforeTheOracle(t *testing.T) {
 // printed its first plan. Before the load the launch prints the final
 // placement and the final argv; the plan that was replaced is not what runs.
 func TestAdmissionReplanPrintsFinalPlacementAndArgv(t *testing.T) {
-	req, model, strategy, be, caps, args, loads := warmupFixture(t, "59984", "never")
+	req, model, strategy, be, caps, args, loads := warmupFixture(t, "never")
 	cacheDir := t.TempDir()
 	recovery := newLaunchMemoryRecovery()
 	recovery.plannerDisproved = true // keep the proven fit; only the staged raise re-plans
@@ -247,7 +247,7 @@ func TestAdmissionReplanPrintsFinalPlacementAndArgv(t *testing.T) {
 
 // D17: no re-plan, nothing re-printed: the caller already showed this argv.
 func TestAdmissionWithoutReplanDoesNotReprintTheArgv(t *testing.T) {
-	req, model, strategy, be, caps, args, _ := warmupFixture(t, "59985", "never")
+	req, model, strategy, be, caps, args, _ := warmupFixture(t, "never")
 	req.UBatchSize, req.UBatchSizeSet = 64, true // explicit: no raise
 	cacheDir := t.TempDir()
 	recovery := newLaunchMemoryRecovery()

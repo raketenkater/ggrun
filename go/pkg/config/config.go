@@ -2,6 +2,7 @@ package config
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -113,28 +114,21 @@ type Config struct {
 	// batch size), a number of seconds, or 0 to turn hang detection off.
 	ServeHangTimeout string `json:"serve_hang_timeout,omitempty"`
 
+	// options holds the keys of Options without a field above. A key that is
+	// not here, or "", is left to ggrun.
+	options map[string]string
 	// sources is populated by Load and intentionally not serialized. Keeping
 	// provenance next to the merged value lets `config show` report the source
 	// of each individual setting rather than guessing from file/env existence.
 	sources map[string]string
-	// leftover are the MIXED_ keys that are set but no longer read.
-	leftover []string
+	// leftover are the keys that are set but not read, notes the lines about
+	// wrong values and about saved ones that gave way to a typed flag.
+	leftover, notes []string
+	inUse           []string // see InUse
 }
 
-// DefaultKeys is the stable display order for config show / template generation.
-var DefaultKeys = []string{
-	"PORT", "CTX_SIZE", "MAX_RESTARTS", "KEEP_ALIVE", "HEALTH_TIMEOUT",
-	"MODEL_DIR", "CACHE_DIR", "LOG_DIR",
-	"RAM_BUDGET", "RAM_LIMIT_PERCENT", "VRAM_HEADROOM", "RAM_HEADROOM", "CGROUP_HEADROOM_MB", "KV_PLACEMENT", "KV_QUALITY", "SWA_FULL",
-	"ASSUME_YES", "ALLOW_LIVE_MEMORY_PROBE",
-	"BACKEND", "LLAMA_SERVER", "APP_HOME",
-	"TUNE_ROUNDS", "VISION", "PARALLEL", "HOST", "SPEC",
-	"SUPPORT_EXPERT", "SUPPORT_ONLINE", "SUPPORT_MODEL", "CLAUDE_PENALTIES",
-	"SEARCH_BACKEND", "SEARCH_SEARXNG_URL",
-	"RESERVED_GPUS", "AMD_LLAMA_SERVER",
-	"AMD_JUNCTION_STOP_C", "AMD_JUNCTION_CRIT_MARGIN_C", "AMD_MEM_STOP_C", "AMD_POWER_CAP_W", "AMD_FAN_SERVICE",
-	"NGRAM_STAGING", "NGRAM_STAGE_DIR", "SERVE_HANG_TIMEOUT", "PORT_AUTO",
-}
+// DefaultKeys is the display order for config show.
+var DefaultKeys = optionKeys("")
 
 // Defaults returns the built-in defaults.
 func Defaults() *Config {
@@ -341,18 +335,7 @@ func LoadPersisted() (*Config, error) {
 // EnvKeys are the environment variables that set config values. Each also has
 // a GGRUN_ spelling (GGRUN_PORT for LLM_PORT; GGRUN_LLAMA_SERVER for
 // LLAMA_SERVER) that wins when both are set; the LLM_ names keep working.
-var EnvKeys = []string{
-	"LLM_PORT", "LLM_CTX_SIZE", "LLM_MAX_RESTARTS", "LLM_KEEP_ALIVE",
-	"LLM_HEALTH_TIMEOUT", "LLM_MODEL_DIR", "LLM_CACHE_DIR", "LLM_LOG_DIR",
-	"LLM_RAM_BUDGET", "LLM_RAM_LIMIT_PERCENT", "LLM_VRAM_HEADROOM", "LLM_RAM_HEADROOM", "LLM_CGROUP_HEADROOM_MB", "LLM_KV_PLACEMENT", "LLM_KV_QUALITY", "LLM_SWA_FULL", "LLM_ASSUME_YES", "LLM_ALLOW_LIVE_MEMORY_PROBE",
-	"LLM_BACKEND", "LLAMA_SERVER", "LLM_APP_HOME", "LLM_TUNE_ROUNDS",
-	"LLM_VISION", "LLM_PARALLEL", "LLM_HOST", "LLM_SPEC",
-	"LLM_SUPPORT_EXPERT", "LLM_SUPPORT_ONLINE", "LLM_SUPPORT_MODEL", "LLM_CLAUDE_PENALTIES",
-	"LLM_SEARCH_BACKEND", "LLM_SEARCH_SEARXNG_URL",
-	"LLM_RESERVED_GPUS", "LLM_AMD_LLAMA_SERVER",
-	"LLM_AMD_JUNCTION_STOP_C", "LLM_AMD_JUNCTION_CRIT_MARGIN_C", "LLM_AMD_MEM_STOP_C", "LLM_AMD_POWER_CAP_W", "LLM_AMD_FAN_SERVICE",
-	"LLM_NGRAM_STAGING", "LLM_NGRAM_STAGE_DIR", "LLM_SERVE_HANG_TIMEOUT", "LLM_PORT_AUTO",
-}
+var EnvKeys = optionKeys("LLM_")
 
 // GGRUNAlias is the GGRUN_ spelling of an EnvKeys name.
 func GGRUNAlias(key string) string {
@@ -441,6 +424,20 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 		cfg.sources = defaultSources()
 	}
 	mark := func() { cfg.sources[key] = source }
+	o, known := optionByKey(key)
+	toAuto := known && strings.EqualFold(val, Auto) && !o.knowsAuto()
+	if toAuto {
+		val, source = Defaults().value(key), "default"
+	}
+	if known && slices.Contains(readAsTheyAre, key) {
+		if _, err := o.Normalize(val); err != nil {
+			note := fmt.Sprintf("%s=%s %v", key, val, err)
+			if o.Kind == Switch {
+				note += "; it counts as off"
+			}
+			cfg.notes = append(cfg.notes, note)
+		}
+	}
 	switch key {
 	case "PORT":
 		n, err := ParsePort(val)
@@ -584,14 +581,14 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 		cfg.AMDPowerCapW = n
 	case "AMD_JUNCTION_STOP_C", "AMD_JUNCTION_CRIT_MARGIN_C", "AMD_MEM_STOP_C":
 		n, err := parseNonNegativeInt(val)
-		if err != nil {
+		if err != nil && !toAuto { // an unset margin has no number: 0 is a choice
 			return err
 		}
 		switch key {
 		case "AMD_JUNCTION_STOP_C":
 			cfg.AMDJunctionStopC = n
 		case "AMD_JUNCTION_CRIT_MARGIN_C":
-			cfg.AMDJunctionCritMarginC, cfg.AMDJunctionCritMarginZero = n, n == 0
+			cfg.AMDJunctionCritMarginC, cfg.AMDJunctionCritMarginZero = n, n == 0 && !toAuto
 		default:
 			cfg.AMDMemStopC = n
 		}
@@ -609,11 +606,26 @@ func setConfigValue(cfg *Config, key, raw, source string) error {
 		}
 		cfg.ServeHangTimeout = strings.ToLower(strings.TrimSpace(val))
 	default:
-		return cfg.leftoverKey(key, val)
+		if !known {
+			return cfg.leftoverKey(key, val)
+		}
+		v, err := o.Normalize(val)
+		if err != nil { // the key may be older than its meaning: start without it
+			cfg.notes = append(cfg.notes, fmt.Sprintf("%s=%s is ignored: it %v", key, val, err))
+			return nil
+		}
+		if cfg.options == nil {
+			cfg.options = map[string]string{}
+		}
+		cfg.options[key] = v
 	}
 	mark()
 	return nil
 }
+
+// readAsTheyAre are keys that take a wrong value without an error. They still
+// do, so that every file loads, but now a line says what is allowed.
+var readAsTheyAre = []string{"PORT_AUTO", "KV_PLACEMENT", "SWA_FULL", "ASSUME_YES", "ALLOW_LIVE_MEMORY_PROBE", "VISION", "SUPPORT_ONLINE"}
 
 // leftoverPrefix starts the keys of the mixed NVIDIA + AMD Vulkan mode, which
 // is on the branch mixed-nvidia-amd only.
@@ -625,7 +637,8 @@ var renamedLimits = []string{"FAN_SERVICE", "JUNCTION_CRIT_MARGIN_C", "JUNCTION_
 
 // leftoverKey refuses the key that switched the mode on, because a launch
 // without the mode would start something else, and the old names of the AMD
-// limits, because cards would run without them. It notes the mode's other keys.
+// limits, because cards would run without them. It notes every other key that
+// is no option.
 func (c *Config) leftoverKey(key, val string) error {
 	if key == "MIXED_VENDOR_VULKAN" && parseBool(val) {
 		return errors.New("the mixed NVIDIA + AMD Vulkan mode is only on the branch mixed-nvidia-amd; remove this key to launch without it")
@@ -633,18 +646,10 @@ func (c *Config) leftoverKey(key, val string) error {
 	if limit, ok := strings.CutPrefix(key, leftoverPrefix); ok && slices.Contains(renamedLimits, limit) {
 		return fmt.Errorf("this limit is now read from AMD_%s only; rename the key, otherwise AMD cards run without it", limit)
 	}
-	if strings.HasPrefix(key, leftoverPrefix) && !slices.Contains(c.leftover, key) {
+	if key != "" && !slices.Contains(c.leftover, key) {
 		c.leftover = append(c.leftover, key)
 	}
 	return nil
-}
-
-// LeftoverNote is one line that names the leftover MIXED_ keys, or "".
-func (c *Config) LeftoverNote() string {
-	if len(c.leftover) == 0 {
-		return ""
-	}
-	return "ignored config keys: " + strings.Join(slices.Sorted(slices.Values(c.leftover)), ", ")
 }
 
 func parseNonNegativeInt(val string) (int, error) {
@@ -839,8 +844,7 @@ func (c *Config) Save() error {
 	}
 	c.ClaudePenalties = penalties
 	var b strings.Builder
-	fmt.Fprintf(&b, "# ggrun configuration\n")
-	fmt.Fprintf(&b, "# Precedence: CLI flag > env var > this file > built-in default\n")
+	b.WriteString(fileHeader)
 	fmt.Fprintf(&b, "LLM_PORT=%d\n", c.Port)
 	fmt.Fprintf(&b, "LLM_CTX_SIZE=%q\n", c.CtxValue())
 	fmt.Fprintf(&b, "LLM_MAX_RESTARTS=%d\n", c.MaxRestarts)
@@ -900,7 +904,74 @@ func (c *Config) Save() error {
 			fmt.Fprintf(&b, "%s=%s\n", kv.key, kv.val)
 		}
 	}
+	for _, o := range Options {
+		if v := c.options[o.Key]; v != "" {
+			b.WriteString(o.line(v))
+		}
+	}
 	return writeConfigFile(Path(), []byte(b.String()))
+}
+
+const fileHeader = "# ggrun configuration\n# Precedence: CLI flag > env var > this file > built-in default\n"
+
+// SaveOption checks a value for a key of Options and writes it into the config
+// file; auto takes the key out of it. Every other line of the file stays as it
+// is. The errors do not repeat the value of a key they do not know: it can be a
+// secret.
+func SaveOption(key, value string) error {
+	key = strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(key)), "LLM_")
+	o, known := findOption(func(o Option) bool {
+		return o.Name == strings.ToLower(strings.ReplaceAll(key, "_", "-")) || o.Key == key && key != ""
+	})
+	switch {
+	case !known:
+		return fmt.Errorf("%s is no setting; ggrun config lists them", key)
+	case o.Key == "":
+		return fmt.Errorf("%s is not saved: %s", key, cmp.Or(o.NoKey, o.Exception))
+	}
+	cfg := Defaults()
+	if err := cfg.SetOption(o.Key, value, "file"); err != nil {
+		return fmt.Errorf("%s: %w", o.Key, err)
+	}
+	saved := cfg.value(o.Key)
+	if full, err := filepath.Abs(saved); o.Kind == File && err == nil {
+		saved = full // a relative one would name another file in another folder
+	}
+	line := o.line(saved)
+	if value = strings.TrimSpace(value); value == "" || strings.EqualFold(value, Auto) && !o.autoIsAMode() {
+		line = ""
+	}
+
+	path := Path()
+	if err := migrateLegacyConfig(path); err != nil {
+		return fmt.Errorf("migrate config: %w", err)
+	}
+	old, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		old = []byte(fileHeader)
+	} else if err != nil {
+		return err
+	}
+	var b strings.Builder
+	for _, l := range strings.SplitAfter(string(old), "\n") {
+		name, _, set := strings.Cut(l, "=")
+		if !set || strings.TrimPrefix(strings.TrimSpace(name), "LLM_") != o.Key {
+			b.WriteString(l)
+			continue
+		}
+		b.WriteString(line) // where the key stood first; a further line of it would win
+		line = ""
+	}
+	if line != "" {
+		if s := b.String(); s != "" && !strings.HasSuffix(s, "\n") {
+			b.WriteString("\n")
+		}
+		b.WriteString(line)
+	}
+	if b.String() == string(old) {
+		return nil
+	}
+	return writeConfigFile(path, []byte(b.String()))
 }
 
 // writeConfigFile replaces path atomically: a crash or full disk mid-save
@@ -940,112 +1011,126 @@ func writeConfigFile(path string, data []byte) error {
 	return os.Rename(tmpName, path)
 }
 
-// Show prints the current config with source attribution.
+// value is a setting as the config file spells it.
+func (c *Config) value(key string) string {
+	switch key {
+	case "PORT":
+		return strconv.Itoa(c.Port)
+	case "CTX_SIZE":
+		return c.CtxValue()
+	case "MAX_RESTARTS":
+		return strconv.Itoa(c.MaxRestarts)
+	case "KEEP_ALIVE":
+		return strconv.Itoa(c.KeepAlive)
+	case "HEALTH_TIMEOUT":
+		return strconv.Itoa(c.HealthTimeout)
+	case "MODEL_DIR":
+		return c.ModelDir
+	case "CACHE_DIR":
+		return c.CacheDir
+	case "LOG_DIR":
+		return c.LogDir
+	case "RAM_BUDGET":
+		return c.RamBudget
+	case "RAM_LIMIT_PERCENT":
+		return strconv.Itoa(c.RAMLimitPercent)
+	case "VRAM_HEADROOM":
+		return c.VRAMHeadroom
+	case "RAM_HEADROOM":
+		return c.RAMHeadroom
+	case "CGROUP_HEADROOM_MB":
+		return strconv.Itoa(c.CgroupHeadroomMB)
+	case "KV_PLACEMENT":
+		return c.KVPlacement
+	case "KV_QUALITY":
+		return c.KVQuality
+	case "SWA_FULL":
+		return strconv.FormatBool(c.SWAFull)
+	case "ASSUME_YES":
+		return strconv.FormatBool(c.AssumeYes)
+	case "ALLOW_LIVE_MEMORY_PROBE":
+		return strconv.FormatBool(c.AllowLiveMemoryProbe)
+	case "BACKEND":
+		return c.Backend
+	case "LLAMA_SERVER":
+		return c.LlamaServer
+	case "APP_HOME":
+		return c.AppHome
+	case "TUNE_ROUNDS":
+		return strconv.Itoa(c.TuneRounds)
+	case "VISION":
+		return strconv.FormatBool(c.Vision)
+	case "PARALLEL":
+		return strconv.Itoa(c.Parallel)
+	case "HOST":
+		return c.Host
+	case "SPEC":
+		return c.Spec
+	case "SUPPORT_EXPERT":
+		return c.SupportExpert
+	case "SUPPORT_ONLINE":
+		return strconv.FormatBool(c.SupportOnline)
+	case "SUPPORT_MODEL":
+		return c.SupportModel
+	case "CLAUDE_PENALTIES":
+		return c.ClaudePenalties
+	case "SEARCH_BACKEND":
+		return c.SearchBackend
+	case "SEARCH_SEARXNG_URL":
+		return c.SearchSearXNGURL
+	case "RESERVED_GPUS":
+		return c.ReservedGPUs
+	case "AMD_LLAMA_SERVER":
+		return c.AMDLlamaServer
+	case "AMD_FAN_SERVICE":
+		return c.AMDFanService
+	case "AMD_POWER_CAP_W":
+		return strconv.Itoa(c.AMDPowerCapW)
+	case "AMD_JUNCTION_STOP_C":
+		return strconv.Itoa(c.AMDJunctionStopC)
+	case "AMD_JUNCTION_CRIT_MARGIN_C":
+		// Unset means the built-in margin; 0 switches it off.
+		if c.AMDJunctionCritMarginC == 0 && !c.AMDJunctionCritMarginZero {
+			return ""
+		}
+		return strconv.Itoa(c.AMDJunctionCritMarginC)
+	case "AMD_MEM_STOP_C":
+		return strconv.Itoa(c.AMDMemStopC)
+	case "NGRAM_STAGING":
+		return c.NgramStaging
+	case "NGRAM_STAGE_DIR":
+		return c.NgramStageDir
+	case "SERVE_HANG_TIMEOUT":
+		return c.ServeHangTimeout
+	case "PORT_AUTO":
+		return strconv.FormatBool(c.PortAuto)
+	default: // no field of its own
+		return cmp.Or(c.options[key], Auto)
+	}
+}
+
+// Show prints every setting: the user's value and where it comes from, or auto
+// with what ggrun does.
 func (c *Config) Show() string {
 	var b strings.Builder
 	b.WriteString("ggrun configuration\n")
 	b.WriteString("═══════════════════════\n\n")
-	for _, k := range DefaultKeys {
-		var val string
-		switch k {
-		case "PORT":
-			val = strconv.Itoa(c.Port)
-		case "CTX_SIZE":
-			val = c.CtxValue()
-		case "MAX_RESTARTS":
-			val = strconv.Itoa(c.MaxRestarts)
-		case "KEEP_ALIVE":
-			val = strconv.Itoa(c.KeepAlive)
-		case "HEALTH_TIMEOUT":
-			val = strconv.Itoa(c.HealthTimeout)
-		case "MODEL_DIR":
-			val = c.ModelDir
-		case "CACHE_DIR":
-			val = c.CacheDir
-		case "LOG_DIR":
-			val = c.LogDir
-		case "RAM_BUDGET":
-			val = c.RamBudget
-		case "RAM_LIMIT_PERCENT":
-			val = strconv.Itoa(c.RAMLimitPercent)
-		case "VRAM_HEADROOM":
-			val = c.VRAMHeadroom
-		case "RAM_HEADROOM":
-			val = c.RAMHeadroom
-		case "CGROUP_HEADROOM_MB":
-			val = strconv.Itoa(c.CgroupHeadroomMB)
-		case "KV_PLACEMENT":
-			val = c.KVPlacement
-		case "KV_QUALITY":
-			val = c.KVQuality
-		case "SWA_FULL":
-			val = strconv.FormatBool(c.SWAFull)
-		case "ASSUME_YES":
-			val = strconv.FormatBool(c.AssumeYes)
-		case "ALLOW_LIVE_MEMORY_PROBE":
-			val = strconv.FormatBool(c.AllowLiveMemoryProbe)
-		case "BACKEND":
-			val = c.Backend
-		case "LLAMA_SERVER":
-			val = c.LlamaServer
-		case "APP_HOME":
-			val = c.AppHome
-		case "TUNE_ROUNDS":
-			val = strconv.Itoa(c.TuneRounds)
-		case "VISION":
-			val = strconv.FormatBool(c.Vision)
-		case "PARALLEL":
-			val = strconv.Itoa(c.Parallel)
-		case "HOST":
-			val = c.Host
-		case "SPEC":
-			val = c.Spec
-		case "SUPPORT_EXPERT":
-			val = c.SupportExpert
-		case "SUPPORT_ONLINE":
-			val = strconv.FormatBool(c.SupportOnline)
-		case "SUPPORT_MODEL":
-			val = c.SupportModel
-		case "CLAUDE_PENALTIES":
-			val = c.ClaudePenalties
-		case "SEARCH_BACKEND":
-			val = c.SearchBackend
-		case "SEARCH_SEARXNG_URL":
-			val = c.SearchSearXNGURL
-		case "RESERVED_GPUS":
-			val = c.ReservedGPUs
-		case "AMD_LLAMA_SERVER":
-			val = c.AMDLlamaServer
-		case "AMD_FAN_SERVICE":
-			val = c.AMDFanService
-		case "AMD_POWER_CAP_W":
-			val = strconv.Itoa(c.AMDPowerCapW)
-		case "AMD_JUNCTION_STOP_C":
-			val = strconv.Itoa(c.AMDJunctionStopC)
-		case "AMD_JUNCTION_CRIT_MARGIN_C":
-			// Unset means the built-in margin; 0 switches it off.
-			if c.AMDJunctionCritMarginC > 0 || c.AMDJunctionCritMarginZero {
-				val = strconv.Itoa(c.AMDJunctionCritMarginC)
+	for _, o := range Options {
+		if o.Key == "" {
+			continue
+		}
+		val, source := c.value(o.Key), cmp.Or(c.sources[o.Key], "default")
+		if !c.isSet(o.Key) {
+			source = "default"
+			if !o.autoIsAMode() {
+				does := o.Automatic
+				if o.Group == "Folders" {
+					does = cmp.Or(val, does)
+				}
+				val = strings.TrimSuffix(Auto+": "+does, ": ")
 			}
-		case "AMD_MEM_STOP_C":
-			val = strconv.Itoa(c.AMDMemStopC)
-		case "NGRAM_STAGING":
-			val = c.NgramStaging
-		case "NGRAM_STAGE_DIR":
-			val = c.NgramStageDir
-		case "SERVE_HANG_TIMEOUT":
-			val = c.ServeHangTimeout
-		case "PORT_AUTO":
-			val = strconv.FormatBool(c.PortAuto)
 		}
-		if val == "" {
-			val = "(empty)"
-		}
-		source := "default"
-		if c.sources != nil && c.sources[k] != "" {
-			source = c.sources[k]
-		}
-		b.WriteString(fmt.Sprintf("  %-18s %-20s (%s)\n", k+":", val, source))
+		b.WriteString(fmt.Sprintf("  %-28s %-20s (%s)\n", o.Key+":", val, source))
 	}
 	return b.String()
 }

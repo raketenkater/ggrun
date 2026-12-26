@@ -1,14 +1,17 @@
 package tui
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,6 +62,8 @@ const (
 	ScreenRecommended
 	ScreenChoice
 	ScreenLoading
+	ScreenAdvanced  // opened from ScreenSettings, which it works like
+	ScreenOneLaunch // opened from ScreenModelConfig, works like ScreenSettings
 )
 
 // Model is the Bubble Tea model.
@@ -148,6 +153,14 @@ type Model struct {
 	// Inputs
 	input     textinput.Model
 	inputMode string
+
+	// launchOptions are the values of ScreenOneLaunch by config.Option.Name, for
+	// the model file launchOptionsOf. Replaced and never changed in place: the
+	// Model is copied by value.
+	launchOptions   map[string]string
+	launchOptionsOf string
+	// startCfg is the config this session started with, and what was saved since.
+	startCfg *config.Config
 
 	// Settings screen (arrow-navigable list of all config options)
 	settingsCfg      *config.Config
@@ -325,11 +338,6 @@ func sessionModel() Model {
 	if cfg.Parallel > 0 {
 		parallel = strconv.Itoa(cfg.Parallel)
 	}
-	// Config.Save serializes the built-in one-slot default. Loading it must
-	// not turn automatic Claude scheduling into --parallel 1. Environment
-	// overrides and selections made in the per-model editor remain explicit.
-	parallelExplicit := cfg.Parallel > 0 && cfg.IsExplicit("PARALLEL") &&
-		(cfg.Parallel > 1 || os.Getenv("LLM_PARALLEL") != "")
 	spin := spinner.New()
 	spin.Spinner = spinner.MiniDot
 	spin.Style = titleStyle
@@ -348,14 +356,17 @@ func sessionModel() Model {
 		kvQuality:       cfg.KVQuality,
 		swaFull:         cfg.SWAFull,
 		parallel:        parallel,
-		parallelSet:     parallelExplicit,
+		parallelSet:     cfg.ParallelChosen(),
 		vision:          cfg.Vision,
 		supportExpert:   cfg.SupportExpert,
 		supportOnline:   cfg.SupportOnline,
 		ramLimitPercent: cfg.RAMLimitPercent,
 		ramBudgetMB:     config.ParseBudgetMB(cfg.RamBudget),
 		spinner:         spin,
+		startCfg:        cfg,
 	}
+	m.claudeReviewer, m.claudeProfile = m.saved("CLAUDE_REVIEWER"), m.saved("CLAUDE_PROFILE")
+	m.noCachedConfig = m.saved("NO_CACHED_CONFIG") == "on"
 	m.modelUsage = modelusage.Load(cfg.CacheDir)
 	m.whatsNew = takeWhatsNew(cfg.CacheDir)
 	if m.port <= 0 {
@@ -384,6 +395,17 @@ func sessionModel() Model {
 	return m
 }
 
+// saved is the value of a config key, "" while ggrun decides.
+func (m Model) saved(key string) string {
+	if m.startCfg == nil {
+		return ""
+	}
+	if v := m.startCfg.Option(key); v != config.Auto {
+		return v
+	}
+	return ""
+}
+
 // detectHardware is the hardware a launch from this session uses: all detected
 // GPUs when the TUI was opened with --gpus or --cpu (restrictedCapabilities
 // narrows them) or RESERVED_GPUS is not set, otherwise the cards it leaves.
@@ -396,6 +418,11 @@ func unreservedHardware(caps *detect.Capabilities, read detect.CardReaders) *det
 	cfg, err := config.Load()
 	if err != nil || hardwareRestriction.gpus != "" || hardwareRestriction.cpuOnly {
 		return caps
+	}
+	if caps != nil && cfg.Option("CPU_ONLY") == "on" {
+		cpu := *caps
+		cpu.GPUs = nil
+		return &cpu
 	}
 	free, err := detect.ReserveGPUs(cfg.ReservedGPUs, caps, read)
 	if err != nil {
@@ -813,6 +840,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch m.screen {
 			case ScreenPrelaunch, ScreenRecommended:
 			case ScreenMain:
+			case ScreenAdvanced:
+				m.screen, m.settingsCursor, m.message = ScreenSettings, 0, ""
+				return m, nil
+			case ScreenOneLaunch:
+				m.screen, m.message = ScreenModelConfig, ""
+				return m, nil
 			default:
 				m.screen = ScreenMain
 				m.message = ""
@@ -832,7 +865,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateFirstRun(msg)
 	case ScreenRecommended:
 		return m.updateRecommended(msg)
-	case ScreenSettings:
+	case ScreenSettings, ScreenAdvanced, ScreenOneLaunch:
 		return m.updateSettings(msg)
 	case ScreenChoice:
 		return m.updateChoice(msg)
@@ -901,6 +934,7 @@ func (m Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.screen = ScreenBackend
 					m.inputMode = "modeldir"
 					m.input.SetValue(m.modelDir)
+					m.input.CursorEnd()
 					m.input.Placeholder = "Path to model directory"
 					m.input.Focus()
 				case "backend":
@@ -1083,16 +1117,25 @@ func (m *Model) applyLaunchRequestFields(req *LaunchRequest) {
 	m.claudeCode = req.ClaudeCode
 	m.claudeHeadless = req.ClaudeHeadless
 	m.gatewayHost, m.gatewayPort, m.gatewayURL, m.gatewayTokenFile = req.GatewayHost, req.GatewayPort, req.GatewayURL, req.GatewayTokenFile
-	m.claudeProfile = req.ClaudeProfile
-	m.claudeReviewer = req.ClaudeReviewerOverride
+	m.claudeProfile = cmp.Or(req.ClaudeProfile, m.saved("CLAUDE_PROFILE"))
+	if req.Options["claude-profile"] == config.Auto {
+		m.claudeProfile = ""
+	}
+	m.claudeReviewer = cmp.Or(req.ClaudeReviewerOverride, req.Options["claude-reviewer"], m.saved("CLAUDE_REVIEWER"))
 	if req.SupportSet || req.SupportExpert != "" {
 		m.supportExpert = req.SupportExpert
 		m.supportOnline = req.SupportOnline
 	}
 	m.supportSet = req.SupportSet
-	m.noCachedConfig = req.NoCachedConfig
+	m.noCachedConfig = req.NoCachedConfig || m.saved("NO_CACHED_CONFIG") == "on" && req.Options["no-cached-config"] == ""
 	m.chatTemplate = req.ChatTemplate
 	m.resumeSession, m.resumeRun, m.resumeCached = req.ResumeSession, "", 0
+	m.launchOptions, m.launchOptionsOf = map[string]string{}, req.ModelPath
+	for _, row := range optionRows(config.OneLaunchScreen) {
+		if v, set := req.Options[row.option.Name]; set {
+			m.launchOptions[row.option.Name] = v
+		}
+	}
 }
 
 // cfgRows returns the ordered focusable rows of the Advanced config screen.
@@ -1110,7 +1153,7 @@ func (m Model) cfgRows() []string {
 		rows = append(rows, "gatewayhost", "gatewayport", "gatewayurl", "gatewaytoken")
 	}
 	rows = append(rows, "chattemplate")
-	return append(rows, "benchmark", "launch", "dryrun")
+	return append(rows, "benchmark", "more", "launch", "dryrun")
 }
 
 func (m Model) selectedBackendRecipe() *backends.Recipe {
@@ -1222,6 +1265,7 @@ func (m *Model) openSelectedBackendInstall() bool {
 func (m *Model) openCfgInput(mode, val, placeholder string) {
 	m.inputMode = mode
 	m.input.SetValue(val)
+	m.input.CursorEnd()
 	m.input.Placeholder = placeholder
 	m.input.Focus()
 	// Entering free-text edit mode signals that a config value may follow; clear
@@ -1397,6 +1441,8 @@ func (m Model) activateCfgRow(row string) (tea.Model, tea.Cmd) {
 		m.cycleCfgRow("chattemplate", 1)
 	case "benchmark":
 		m.benchmark = !m.benchmark
+	case "more":
+		m.openOneLaunch()
 	case "launch":
 		if m.openSelectedBackendInstall() {
 			return m, nil
@@ -1495,6 +1541,8 @@ func (m Model) updateModelConfig(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cycleCfgRow("swa", 1)
 	case "b", "B":
 		m.benchmark = !m.benchmark
+	case "o", "O":
+		m.openOneLaunch()
 	case "v", "V":
 		m.vision = !m.vision
 	case "x", "X":
@@ -1539,6 +1587,7 @@ func (m Model) promptDownloadDir(req *LaunchRequest) (tea.Model, tea.Cmd) {
 	m.screen = ScreenDownload
 	m.inputMode = "downloaddir"
 	m.input.SetValue(m.modelDir)
+	m.input.CursorEnd()
 	m.input.Placeholder = "Destination directory"
 	m.input.Focus()
 	m.message = fmt.Sprintf("Destination for %s (Enter keeps %s)", req.DownloadRepo, m.modelDir)
@@ -1569,6 +1618,7 @@ func (m Model) doFirstRunAction(action string) (tea.Model, tea.Cmd) {
 		m.screen = ScreenBackend
 		m.inputMode = "modeldir"
 		m.input.SetValue(m.modelDir)
+		m.input.CursorEnd()
 		m.input.Placeholder = "Path to model directory"
 		m.input.Focus()
 	case "backends":
@@ -1673,7 +1723,7 @@ func (m Model) updateInputScreen(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.modelDir = val
 				m.models = loadRecognizedModels(m.modelDir, m.cacheDir, m.backend, m.caps)
 				m.rebuildMainList()
-				if err := persistConfig(func(c *config.Config) { c.ModelDir = val }); err != nil {
+				if err := config.SaveOption("MODEL_DIR", val); err != nil {
 					m.message = fmt.Sprintf("Warning: Using %s for this session — could not save config: %v", val, err)
 					m.messageType = "warning"
 				} else {
@@ -1734,7 +1784,7 @@ func (m Model) View() string {
 		return m.viewPrelaunch()
 	case ScreenRecommended:
 		return m.viewRecommended()
-	case ScreenSettings:
+	case ScreenSettings, ScreenAdvanced, ScreenOneLaunch:
 		return m.viewSettings()
 	case ScreenChoice:
 		return m.viewChoice()
@@ -1880,8 +1930,11 @@ func (m Model) viewModelConfig() string {
 	if m.cfgCursor < len(rows) {
 		focused = rows[m.cfgCursor]
 	}
+	head := b.Len()
+	focus := head
 	line := func(key, label, value string) {
 		if key == focused {
+			focus = b.Len()
 			b.WriteString(selectedStyle.Render(fmt.Sprintf("  > %-26s %s", label, value)) + "\n")
 		} else {
 			b.WriteString(fmt.Sprintf("    %-26s ", label) + subtitleStyle.Render(value) + "\n")
@@ -1972,6 +2025,7 @@ func (m Model) viewModelConfig() string {
 	}
 	line("chattemplate", "[n] Chat template", m.chatTemplateLabel(model))
 	line("benchmark", "[b] Benchmark mode", boolLabel(m.benchmark))
+	line("more", "[o] More options", truncateCols(cmp.Or(m.launchOptionsLabel(), "cards, layers, experts, draft and projector file"), m.screenWidth()-36))
 
 	section("Launch optimizer")
 	optLabel := placement.FormatCalibrationStatus(nil)
@@ -1990,6 +2044,7 @@ func (m Model) viewModelConfig() string {
 	statline("[y] Clear caches", "drop cached placement/calibration for this model (keep GGUF)")
 	line("launch", "[L] Launch", "▶ start the server")
 	line("dryrun", "[D] Dry run", "print the command, don't run")
+	foot := b.Len()
 
 	b.WriteString("\n" + mutedStyle.Render("  Enter on Launch to start · Esc to go back"))
 
@@ -2008,12 +2063,7 @@ func (m Model) viewModelConfig() string {
 		}
 	}
 
-	// Keep the focused row visible on short terminals: clip the body but add a
-	// hint that more rows exist above/below.
-	if body, clipped := clipToFocused(b.String(), m.viewportLines()); clipped {
-		return body + "\n" + mutedStyle.Render("  (use ↑/↓ — more rows above/below)")
-	}
-	return b.String()
+	return m.fitRows(b.String(), head, focus, foot)
 }
 
 func (m Model) updatePrelaunch(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -2220,6 +2270,9 @@ func (m Model) viewPrelaunch() string {
 	if m.noCachedConfig {
 		b.WriteString("  Cached config:  ignored (fresh derive)\n")
 	}
+	if chosen := m.launchOptionsLabel(); chosen != "" {
+		b.WriteString("  More options:   " + truncateCols(chosen, m.screenWidth()-18) + "\n")
+	}
 	if m.claudeCode && !m.claudeHeadless && m.resumeSession != "" {
 		b.WriteString(fmt.Sprintf("  Resumable:      session %s\n", shortSessionID(m.resumeSession)))
 		if m.resumeRun != "" {
@@ -2268,7 +2321,7 @@ func (m Model) viewPrelaunch() string {
 	}
 	// On short terminals keep the launch actions visible; the tail-first clip
 	// guarantees [Enter]/[r]/[Esc] are never silently cut off.
-	if body, clipped := clipToFocused(b.String(), m.viewportLines()); clipped {
+	if body, clipped := clipToTail(b.String(), m.viewportLines()); clipped {
 		return body + "\n" + mutedStyle.Render("  (use ↑/↓ to review the full summary)")
 	}
 	return b.String()
@@ -2364,17 +2417,11 @@ func (m *Model) setRecommendedHeadroom(kind string, mb int) {
 	if mb > 0 {
 		val = formatHeadroomMB(mb)
 	}
-	label := "VRAM reserve"
+	key, label := "VRAM_HEADROOM", "VRAM reserve"
 	if kind == "ram" {
-		label = "RAM reserve"
+		key, label = "RAM_HEADROOM", "RAM reserve"
 	}
-	if err := persistConfig(func(c *config.Config) {
-		if kind == "vram" {
-			c.VRAMHeadroom = val
-		} else {
-			c.RAMHeadroom = val
-		}
-	}); err != nil {
+	if err := config.SaveOption(key, val); err != nil {
 		m.message = fmt.Sprintf("Warning: %s set for this session — save failed: %v", label, err)
 		m.messageType = "warning"
 	} else {
@@ -2482,40 +2529,31 @@ func (m *Model) refreshRecommendations() {
 	}
 }
 
-// clipToFocused clips a rendered screen to maxLines, keeping the focused row
-// (the line whose trimmed text starts with the "> " cursor marker) visible. A
-// config screen can run to ~30 lines while a 24-row terminal only shows ~20;
-// without this the bottom is silently cut off and Launch becomes unreachable.
-// When no focused marker exists (e.g. the prelaunch screen) it keeps the tail,
-// so the launch actions stay visible. It returns (clipped, clippedFlag).
-func clipToFocused(s string, maxLines int) (string, bool) {
-	if maxLines <= 0 {
-		return s, false
+// fitRows fits a screen with a list into the terminal: rows far from the focused
+// one are left out, the title above and everything below the list stay. The
+// terminal would cut off the top, with the title and often the cursor. head and
+// foot are where the rows start and end in s, focus is where the focused one
+// starts.
+func (m Model) fitRows(s string, head, focus, foot int) string {
+	rows := strings.SplitAfter(strings.TrimSuffix(s[head:foot], "\n"), "\n")
+	room := m.viewportLines() - strings.Count(s[:head], "\n") - strings.Count(s[foot:], "\n")
+	if m.viewportLines() == 0 || len(rows) <= room {
+		return s
 	}
+	room = max(room-1, 1) // the hint takes a line
+	start := min(max(strings.Count(s[head:focus], "\n")-room/2, 0), len(rows)-room)
+	shown := strings.TrimSuffix(strings.Join(rows[start:start+room], ""), "\n")
+	return s[:head] + shown + "\n" + mutedStyle.Render("  (use ↑/↓ — more rows above/below)") + "\n" + s[foot:]
+}
+
+// clipToTail clips a rendered screen without a list to its last maxLines, so
+// that the launch actions stay visible. It reports whether it clipped.
+func clipToTail(s string, maxLines int) (string, bool) {
 	lines := strings.Split(s, "\n")
-	if len(lines) <= maxLines {
+	if maxLines <= 0 || len(lines) <= maxLines {
 		return s, false
 	}
-	focused := -1
-	for i, l := range lines {
-		if strings.HasPrefix(strings.TrimSpace(l), "> ") {
-			focused = i
-			break
-		}
-	}
-	var start int
-	if focused < 0 {
-		start = len(lines) - maxLines
-	} else {
-		start = focused - maxLines/2
-		if start < 0 {
-			start = 0
-		}
-		if start+maxLines > len(lines) {
-			start = len(lines) - maxLines
-		}
-	}
-	return strings.Join(lines[start:start+maxLines], "\n"), true
+	return strings.Join(lines[len(lines)-maxLines:], "\n"), true
 }
 
 // viewportLines returns how many rows a full-screen render may use. The TUI
@@ -3421,19 +3459,6 @@ func (m Model) backendTag() string {
 	}
 }
 
-// persistConfig loads the saved config, applies mutate, and writes it back to
-// the canonical config file, preserving all other settings so GUI changes
-// survive across sessions. It starts from the file, not the environment, so a
-// one-off LLM_* override is never saved as a setting.
-func persistConfig(mutate func(*config.Config)) error {
-	cfg, err := config.LoadPersisted()
-	if err != nil {
-		return err
-	}
-	mutate(cfg)
-	return cfg.Save()
-}
-
 // settingRow describes one editable config setting on the Settings screen.
 // kind is "enum" (pick from options), "bool" (toggle), or "text" (free input).
 type settingRow struct {
@@ -3441,174 +3466,215 @@ type settingRow struct {
 	kind    string
 	options []string
 	get     func(*config.Config) string
-	set     func(*config.Config, string)
+	key     string         // of the config file; empty for one launch
+	option  *config.Option // on a screen that is built from the list
+}
+
+// advancedRows returns the rows of the Advanced screen: the options that no
+// other screen shows, as config.Options lists them.
+func advancedRows() []settingRow { return optionRows(config.AdvancedScreen) }
+
+// optionRows are the rows of a screen that is built from config.Options.
+func optionRows(screen config.Screen) []settingRow {
+	var rows []settingRow
+	for _, o := range config.Options {
+		if o.Screen != screen {
+			continue
+		}
+		row := settingRow{label: o.Label, kind: "text", options: o.Choices(), key: o.Key, option: &o,
+			get: func(c *config.Config) string { return c.Option(o.Key) }}
+		if row.options != nil {
+			row.kind = "enum"
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// screenRows returns the rows of the screen that is open.
+func (m Model) screenRows() []settingRow {
+	switch m.screen {
+	case ScreenAdvanced:
+		return advancedRows()
+	case ScreenOneLaunch:
+		rows, chosen := optionRows(config.OneLaunchScreen), m.chosenOptions()
+		for i, row := range rows {
+			rows[i].get = func(*config.Config) string { return cmp.Or(chosen[row.option.Name], config.Auto) }
+		}
+		return rows
+	}
+	return settingRows()
+}
+
+// openOneLaunch shows the options that are set for one launch and not saved.
+func (m *Model) openOneLaunch() {
+	m.screen, m.settingsCursor, m.message = ScreenOneLaunch, 0, ""
+}
+
+// chosenOptions are the options set for the next launch of the open model.
+func (m Model) chosenOptions() map[string]string {
+	if model := m.currentModel(); model == nil || model.Path != m.launchOptionsOf {
+		return nil
+	}
+	return m.launchOptions
+}
+
+// chooseOption sets an option for the next launch of the open model; auto leaves
+// it to ggrun again.
+func (m *Model) chooseOption(o config.Option, value string) {
+	value, err := o.Normalize(value)
+	if err != nil {
+		m.message, m.messageType = fmt.Sprintf("Warning: %s was not changed: %v", o.Label, err), "warning"
+		return
+	}
+	if rest, ok := strings.CutPrefix(value, "~/"); ok { // no shell does it here
+		if home, err := os.UserHomeDir(); err == nil {
+			value = filepath.Join(home, rest)
+		}
+	}
+	chosen := map[string]string{}
+	maps.Copy(chosen, m.chosenOptions())
+	chosen[o.Name] = value
+	if value == "" {
+		delete(chosen, o.Name)
+	}
+	m.launchOptions, m.launchOptionsOf = chosen, m.currentModel().Path
+	m.message, m.messageType = fmt.Sprintf("For this launch: %s = %s", o.Label, cmp.Or(value, config.Auto)), "info"
+}
+
+// launchOptionsLabel shows the chosen options as they would be typed.
+func (m Model) launchOptionsLabel() string {
+	var args []string
+	chosen := m.chosenOptions()
+	for _, row := range optionRows(config.OneLaunchScreen) {
+		if v, set := chosen[row.option.Name]; set {
+			args = append(args, row.option.Typed(v)...)
+		}
+	}
+	return strings.Join(args, " ")
 }
 
 // settingRows returns every setting shown on the Settings screen, in order.
 func settingRows() []settingRow {
-	atoiSet := func(assign func(*config.Config, int)) func(*config.Config, string) {
-		return func(c *config.Config, v string) {
-			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-				assign(c, n)
-			}
-		}
-	}
 	return []settingRow{
-		{label: "Backend", kind: "enum", options: backendOptions(),
-			get: func(c *config.Config) string { return c.Backend },
-			set: func(c *config.Config, v string) { c.Backend = v }},
-		{label: "Model directory", kind: "text",
-			get: func(c *config.Config) string { return c.ModelDir },
-			set: func(c *config.Config, v string) { c.ModelDir = v }},
-		{label: "Context", kind: "enum", options: []string{"fit", "max"},
-			get: func(c *config.Config) string { return c.CtxValue() },
-			set: func(c *config.Config, v string) {
-				_ = c.SetCtxValue(v)
-			}},
-		{label: "KV placement", kind: "enum", options: []string{"auto", "gpu", "cpu"},
-			get: func(c *config.Config) string { return c.KVPlacement },
-			set: func(c *config.Config, v string) { c.KVPlacement = v }},
-		{label: "KV quality", kind: "enum", options: kvQualityOptions(),
-			get: func(c *config.Config) string { return c.KVQuality },
-			set: func(c *config.Config, v string) { c.KVQuality = v }},
-		{label: "Full SWA cache", kind: "bool",
-			get: func(c *config.Config) string { return boolLabel(c.SWAFull) },
-			set: func(c *config.Config, v string) { c.SWAFull = v == "on" }},
-		{label: "Remember live probes", kind: "bool",
-			get: func(c *config.Config) string { return boolLabel(c.AllowLiveMemoryProbe) },
-			set: func(c *config.Config, v string) { c.AllowLiveMemoryProbe = v == "on" }},
-		{label: "Support expert / optimizer", kind: "enum", options: []string{"auto", "on", "off"},
-			get: func(c *config.Config) string { return c.SupportExpert },
-			set: func(c *config.Config, v string) { c.SupportExpert = v }},
-		{label: "Claude penalties", kind: "enum", options: []string{"off", "late", "full"},
-			get: func(c *config.Config) string { return c.ClaudePenalties },
-			set: func(c *config.Config, v string) { c.ClaudePenalties = v }},
-		{label: "Support online research", kind: "bool",
-			get: func(c *config.Config) string { return boolLabel(c.SupportOnline) },
-			set: func(c *config.Config, v string) { c.SupportOnline = v == "on" }},
-		{label: "VRAM headroom", kind: "text",
-			get: func(c *config.Config) string {
-				if strings.TrimSpace(c.VRAMHeadroom) == "" {
-					return "0"
-				}
-				return c.VRAMHeadroom
-			},
-			set: func(c *config.Config, v string) { c.VRAMHeadroom = strings.TrimSpace(v) }},
-		{label: "RAM headroom", kind: "text",
-			get: func(c *config.Config) string {
-				if strings.TrimSpace(c.RAMHeadroom) == "" {
-					return "0"
-				}
-				return c.RAMHeadroom
-			},
-			set: func(c *config.Config, v string) { c.RAMHeadroom = strings.TrimSpace(v) }},
-		{label: "RAM limit percent", kind: "text",
-			get: func(c *config.Config) string { return strconv.Itoa(c.RAMLimitPercent) },
-			set: atoiSet(func(c *config.Config, n int) { c.RAMLimitPercent = n })},
-		{label: "Speculative", kind: "enum",
-			options: []string{"off", "auto", "draft", "eagle3", "ngram", "ngram-mod", "ngram-k4v", "mtp"},
-			get:     func(c *config.Config) string { return c.Spec },
-			set:     func(c *config.Config, v string) { c.Spec = v }},
-		{label: "Vision", kind: "bool",
-			get: func(c *config.Config) string { return boolLabel(c.Vision) },
-			set: func(c *config.Config, v string) { c.Vision = v == "on" }},
-		{label: "Port", kind: "text",
-			get: func(c *config.Config) string { return strconv.Itoa(c.Port) },
-			set: atoiSet(func(c *config.Config, n int) { c.Port = n })},
-		{label: "Next free port", kind: "bool",
-			get: func(c *config.Config) string { return boolLabel(c.PortAuto) },
-			set: func(c *config.Config, v string) { c.PortAuto = v == "on" }},
-		{label: "Host", kind: "text",
-			get: func(c *config.Config) string { return c.Host },
-			set: func(c *config.Config, v string) { c.Host = strings.TrimSpace(v) }},
-		{label: "Parallel", kind: "text",
-			get: func(c *config.Config) string { return strconv.Itoa(c.Parallel) },
-			set: atoiSet(func(c *config.Config, n int) { c.Parallel = n })},
+		{label: "Backend", key: "BACKEND", kind: "enum", options: backendOptions(),
+			get: func(c *config.Config) string { return cmp.Or(c.Backend, config.Auto) }},
+		{label: "Model directory", key: "MODEL_DIR", kind: "text",
+			get: func(c *config.Config) string { return c.ModelDir }},
+		{label: "Context", key: "CTX_SIZE", kind: "text", options: []string{"fit", "max"},
+			get: func(c *config.Config) string { return c.CtxValue() }},
+		{label: "KV placement", key: "KV_PLACEMENT", kind: "enum", options: []string{"auto", "gpu", "cpu"},
+			get: func(c *config.Config) string { return c.KVPlacement }},
+		{label: "KV quality", key: "KV_QUALITY", kind: "enum", options: kvQualityOptions(),
+			get: func(c *config.Config) string { return c.KVQuality }},
+		{label: "Full SWA cache", key: "SWA_FULL", kind: "bool",
+			get: func(c *config.Config) string { return boolLabel(c.SWAFull) }},
+		{label: "Remember live probes", key: "ALLOW_LIVE_MEMORY_PROBE", kind: "bool",
+			get: func(c *config.Config) string { return boolLabel(c.AllowLiveMemoryProbe) }},
+		{label: "Support expert / optimizer", key: "SUPPORT_EXPERT", kind: "enum", options: []string{"auto", "on", "off"},
+			get: func(c *config.Config) string { return c.SupportExpert }},
+		{label: "Claude penalties", key: "CLAUDE_PENALTIES", kind: "enum", options: []string{"off", "late", "full"},
+			get: func(c *config.Config) string { return c.ClaudePenalties }},
+		{label: "Support online research", key: "SUPPORT_ONLINE", kind: "bool",
+			get: func(c *config.Config) string { return boolLabel(c.SupportOnline) }},
+		{label: "VRAM headroom", key: "VRAM_HEADROOM", kind: "text",
+			get: func(c *config.Config) string { return cmp.Or(strings.TrimSpace(c.VRAMHeadroom), "0") }},
+		{label: "RAM headroom", key: "RAM_HEADROOM", kind: "text",
+			get: func(c *config.Config) string { return cmp.Or(strings.TrimSpace(c.RAMHeadroom), "0") }},
+		{label: "RAM limit percent", key: "RAM_LIMIT_PERCENT", kind: "text",
+			get: func(c *config.Config) string { return strconv.Itoa(c.RAMLimitPercent) }},
+		{label: "Speculative", key: "SPEC", kind: "enum",
+			options: []string{"off", "auto", "draft", "eagle3", "dflash", "ngram", "ngram-mod", "ngram-k4v", "mtp"},
+			get:     func(c *config.Config) string { return c.Spec }},
+		{label: "Vision", key: "VISION", kind: "bool",
+			get: func(c *config.Config) string { return boolLabel(c.Vision) }},
+		{label: "Port", key: "PORT", kind: "text",
+			get: func(c *config.Config) string { return strconv.Itoa(c.Port) }},
+		{label: "Next free port", key: "PORT_AUTO", kind: "bool",
+			get: func(c *config.Config) string { return boolLabel(c.PortAuto) }},
+		{label: "Host", key: "HOST", kind: "text",
+			get: func(c *config.Config) string { return c.Host }},
+		{label: "Parallel", key: "PARALLEL", kind: "text",
+			get: func(c *config.Config) string { return strconv.Itoa(c.Parallel) }},
 	}
 }
 
 // applySetting mutates the in-memory config, persists it to disk, and applies
 // any side effects (re-scan models, refresh tuned counts) for the given row.
 func (m *Model) applySetting(row settingRow, val string) {
-	if err := validateSettingValue(row.label, val); err != nil {
+	if row.key == "" {
+		m.chooseOption(*row.option, val)
+		return
+	}
+	set := func(c *config.Config) { _ = c.SetOption(row.key, val, "file") }
+	if err := config.Defaults().SetOption(row.key, val, "file"); err != nil {
 		m.message = fmt.Sprintf("Warning: %s was not changed: %v", row.label, err)
 		m.messageType = "warning"
 		return
 	}
-	row.set(m.settingsCfg, val)
-	if err := persistConfig(func(c *config.Config) { row.set(c, val) }); err != nil {
+	set(m.settingsCfg)
+	if m.startCfg != nil {
+		set(m.startCfg)
+	}
+	if err := config.SaveOption(row.key, val); err != nil {
 		m.message = fmt.Sprintf("Warning: %s set to %s for this session — save failed: %v", row.label, val, err)
 		m.messageType = "warning"
 	} else {
 		m.message = fmt.Sprintf("Saved: %s = %s", row.label, val)
 		m.messageType = "info"
 	}
-	switch row.label {
-	case "Context":
-		m.setCtx(m.settingsCfg.CtxValue())
-	case "KV placement":
-		m.kvPlacement = val
-	case "KV quality":
-		// Sync the live session too — otherwise the saved value only applies
-		// after a TUI restart while the current session keeps launching with
-		// the startup-time quality.
-		m.kvQuality = val
-	case "Full SWA cache":
-		m.swaFull = m.settingsCfg.SWAFull
-	case "Support expert / optimizer":
-		m.supportExpert = m.settingsCfg.SupportExpert
-	case "Support online research":
-		m.supportOnline = m.settingsCfg.SupportOnline
-	case "VRAM headroom":
-		m.vramHeadroomMB = config.ParseBudgetMB(val)
-		m.refreshRecommendations()
-	case "RAM headroom":
-		m.ramHeadroomMB = config.ParseBudgetMB(val)
-		m.refreshRecommendations()
-	case "RAM limit percent":
-		m.ramLimitPercent = m.settingsCfg.RAMLimitPercent
-		m.refreshRecommendations()
-	case "Backend":
-		m.backend = val
+	// The session goes on with the new value, and fits and recommendations change.
+	cfg := m.settingsCfg
+	switch row.key {
+	case "CPU_ONLY", "RESERVED_GPUS", "AMD_LLAMA_SERVER":
+		m.caps = detectHardware()
+		m.models = loadRecognizedModels(m.modelDir, m.cacheDir, m.backend, m.caps)
 		m.rebuildMainList()
-	case "Model directory":
-		m.modelDir = val
-		m.models = loadRecognizedModels(val, m.cacheDir, m.backend, m.caps)
+		m.refreshRecommendations()
+	case "RAM_BUDGET":
+		m.ramBudgetMB = config.ParseBudgetMB(cfg.RamBudget)
+		m.refreshRecommendations()
+	case "CTX_SIZE":
+		m.setCtx(cfg.CtxValue())
+	case "KV_PLACEMENT":
+		m.kvPlacement = cfg.KVPlacement
+	case "KV_QUALITY":
+		m.kvQuality = cfg.KVQuality
+	case "SWA_FULL":
+		m.swaFull = cfg.SWAFull
+	case "SUPPORT_EXPERT":
+		m.supportExpert = cfg.SupportExpert
+	case "SUPPORT_ONLINE":
+		m.supportOnline = cfg.SupportOnline
+	case "VRAM_HEADROOM":
+		m.vramHeadroomMB = config.ParseBudgetMB(cfg.VRAMHeadroom)
+		m.refreshRecommendations()
+	case "RAM_HEADROOM":
+		m.ramHeadroomMB = config.ParseBudgetMB(cfg.RAMHeadroom)
+		m.refreshRecommendations()
+	case "RAM_LIMIT_PERCENT":
+		m.ramLimitPercent = cfg.RAMLimitPercent
+		m.refreshRecommendations()
+	case "BACKEND":
+		m.backend = cfg.Backend
+		m.rebuildMainList()
+	case "MODEL_DIR":
+		m.modelDir = cfg.ModelDir
+		m.models = loadRecognizedModels(m.modelDir, m.cacheDir, m.backend, m.caps)
 		m.rebuildMainList()
 		if m.messageType != "warning" {
-			m.message = fmt.Sprintf("Saved: Model directory = %s (%d models)", val, len(m.models))
+			m.message = fmt.Sprintf("Saved: Model directory = %s (%d models)", m.modelDir, len(m.models))
 		}
-	case "Vision":
-		m.vision = m.settingsCfg.Vision
-	case "Port":
-		m.port = m.settingsCfg.Port
-	case "Parallel":
-		m.parallel = ""
-		m.parallelSet = m.settingsCfg.Parallel > 0
-		if m.settingsCfg.Parallel > 0 {
-			m.parallel = strconv.Itoa(m.settingsCfg.Parallel)
+	case "VISION":
+		m.vision = cfg.Vision
+	case "PORT":
+		m.port = cfg.Port
+	case "PARALLEL":
+		m.parallel, m.parallelSet = "", !strings.EqualFold(val, config.Auto)
+		if m.parallelSet {
+			m.parallel = strconv.Itoa(cfg.Parallel)
 		}
 	}
-}
-
-func validateSettingValue(label, val string) error {
-	switch label {
-	case "Port":
-		_, err := config.ParsePort(val)
-		return err
-	case "Parallel":
-		n, err := strconv.Atoi(strings.TrimSpace(val))
-		if err != nil || n < 0 {
-			return fmt.Errorf("must be a non-negative integer")
-		}
-	case "VRAM headroom", "RAM headroom":
-		_, err := config.ParseBudgetMBStrict(val)
-		return err
-	case "RAM limit percent":
-		_, err := config.ParseRAMLimitPercent(val)
-		return err
-	}
-	return nil
 }
 
 // openChoice configures and shows the generic arrow-select screen.
@@ -3649,7 +3715,7 @@ func backendOptions() []string {
 func (m *Model) openBackendChoice(ret Screen) {
 	m.openChoice("Backend", backendOptions(), m.backend, ret, func(mm *Model, v string) {
 		mm.backend = v
-		if err := persistConfig(func(c *config.Config) { c.Backend = v }); err != nil {
+		if err := config.SaveOption("BACKEND", v); err != nil {
 			mm.message = fmt.Sprintf("Warning: Backend set to %s for this session — save failed: %v", v, err)
 			mm.messageType = "warning"
 		} else {
@@ -3960,7 +4026,7 @@ func (m Model) updateChoice(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
-	rows := settingRows()
+	rows := m.screenRows()
 
 	// Free-text edit mode for "text" settings.
 	if m.inputMode == "setting" {
@@ -3993,29 +4059,37 @@ func (m Model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case "enter":
 		switch row.kind {
 		case "enum":
-			m.openChoice(row.label, row.options, row.get(m.settingsCfg), ScreenSettings,
+			m.openChoice(row.label, row.options, row.get(m.settingsCfg), m.screen,
 				func(mm *Model, v string) { mm.applySetting(row, v) })
 		case "bool":
 			m.applySetting(row, toggleBool(row.get(m.settingsCfg)))
 		case "text":
 			m.inputMode = "setting"
 			m.input.SetValue(row.get(m.settingsCfg))
+			m.input.CursorEnd()
 			m.input.Placeholder = row.label
 			m.input.Focus()
 		}
 	case "right", "l":
-		if row.kind == "enum" {
+		if len(row.options) > 0 {
 			m.applySetting(row, nextOption(row.options, row.get(m.settingsCfg)))
 		} else if row.kind == "bool" {
 			m.applySetting(row, toggleBool(row.get(m.settingsCfg)))
 		}
 	case "left", "h":
-		if row.kind == "enum" {
+		if len(row.options) > 0 {
 			m.applySetting(row, prevOption(row.options, row.get(m.settingsCfg)))
 		} else if row.kind == "bool" {
 			m.applySetting(row, toggleBool(row.get(m.settingsCfg)))
 		}
+	case "a", "A":
+		if m.screen == ScreenSettings {
+			m.screen, m.settingsCursor, m.message = ScreenAdvanced, 0, ""
+		}
 	case "e", "E":
+		if m.screen == ScreenOneLaunch {
+			return m, nil
+		}
 		editor := os.Getenv("EDITOR")
 		if editor == "" {
 			editor = "nano"
@@ -4055,25 +4129,51 @@ func (m Model) viewChoice() string {
 
 func (m Model) viewSettings() string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("═══ Settings ═══") + "\n\n")
-	rows := settingRows()
+	title, more, width := "Settings", " · [e] edit file · [a] advanced", 17
+	saved := "config: " + m.settingsPath
+	switch m.screen {
+	case ScreenAdvanced:
+		title, more, width = "Advanced", " · [e] edit file · auto: ggrun decides", 27
+	case ScreenOneLaunch:
+		title, more, width = "Only for this launch", " · auto: ggrun decides", 27
+		saved = "not saved in the config file"
+	}
+	b.WriteString(titleStyle.Render("═══ "+title+" ═══") + "\n\n")
+	rows := m.screenRows()
+	head := b.Len()
+	focus := head
+	group := ""
 	for i, row := range rows {
 		val := row.get(m.settingsCfg)
 		if row.label == "KV quality" {
 			val = kvQualityLabel(val)
 		}
-		line := fmt.Sprintf("%-17s %s", row.label+":", val)
+		if o := row.option; o != nil {
+			if val == config.Auto {
+				val += " (" + o.Automatic + ")"
+			}
+			if o.Group != group {
+				group = o.Group
+				b.WriteString("  " + subtitleStyle.Render(group) + "\n")
+			}
+		}
+		line := fmt.Sprintf("%-*s %s", width, row.label+":", val)
 		if i == m.settingsCursor {
+			focus = b.Len()
 			b.WriteString("  " + selectedStyle.Render("> "+line) + "\n")
 		} else {
 			b.WriteString("    " + line + "\n")
 		}
 	}
+	foot := b.Len()
 	if m.inputMode == "setting" {
 		b.WriteString("\n  " + m.input.View() + "\n")
 	}
-	b.WriteString("\n" + mutedStyle.Render("  ↑/↓ navigate · Enter/→ change · ←/→ cycle enums · [e] edit file · Esc back"))
-	b.WriteString("\n" + mutedStyle.Render("  config: "+m.settingsPath))
+	if o := rows[m.settingsCursor].option; o != nil {
+		b.WriteString("\n  " + strings.Join(wordWrap(o.Help, m.width-2), "\n  ") + "\n")
+	}
+	b.WriteString("\n" + mutedStyle.Render("  ↑/↓ navigate · Enter/→ change · ←/→ cycle enums"+more+" · Esc back"))
+	b.WriteString("\n" + mutedStyle.Render("  "+saved))
 	if m.message != "" {
 		b.WriteString("\n  ")
 		switch m.messageType {
@@ -4085,7 +4185,7 @@ func (m Model) viewSettings() string {
 			b.WriteString(highlightStyle.Render(m.message))
 		}
 	}
-	return b.String()
+	return m.fitRows(b.String(), head, focus, foot)
 }
 
 func (m Model) buildLaunchRequest() *LaunchRequest {
@@ -4116,7 +4216,7 @@ func (m Model) buildLaunchRequest() *LaunchRequest {
 			parallel = n
 		}
 	}
-	return &LaunchRequest{
+	req := &LaunchRequest{
 		GPUs:        hardwareRestriction.gpus,
 		CPUOnly:     hardwareRestriction.cpuOnly,
 		ModelPath:   model.Path,
@@ -4159,6 +4259,43 @@ func (m Model) buildLaunchRequest() *LaunchRequest {
 		SupportSet:             m.supportSet,
 		NoCachedConfig:         m.noCachedConfig,
 		ChatTemplate:           m.chatTemplate,
+		Options:                maps.Clone(m.chosenOptions()),
+	}
+	m.overSaved(req)
+	return req
+}
+
+// overSaved leaves a choice that shows the saved value to the config file, so
+// that it does not count as typed, and makes a row set back to automatic a flag,
+// which wins over the saved value.
+func (m Model) overSaved(req *LaunchRequest) {
+	back := func(option, value string) {
+		if req.Options == nil {
+			req.Options = map[string]string{}
+		}
+		req.Options[option] = value
+	}
+	if saved := m.saved("CLAUDE_REVIEWER"); saved != "" {
+		switch req.ClaudeReviewerOverride {
+		case saved:
+			req.ClaudeReviewerOverride = ""
+		case "", config.Auto:
+			back("claude-reviewer", config.Auto)
+		}
+	}
+	if saved := m.saved("CLAUDE_PROFILE"); saved != "" {
+		switch req.ClaudeProfile {
+		case saved:
+			req.ClaudeProfile = ""
+		case "":
+			back("claude-profile", config.Auto)
+		}
+	}
+	if m.saved("NO_CACHED_CONFIG") == "on" && !req.NoCachedConfig {
+		back("no-cached-config", "off")
+	}
+	if m.saved("VISION") == "on" && !req.Vision {
+		back("vision", "off")
 	}
 }
 
@@ -4167,7 +4304,27 @@ func (m Model) buildArgs() []string {
 	if req == nil {
 		return nil
 	}
-	return append([]string{"ggrun", "dry-run"}, req.LaunchArgs()...)
+	return append([]string{"ggrun", "dry-run"}, req.ArgsBeside(m.startCfg)...)
+}
+
+// ArgsBeside are the arguments of this launch without the values that the page
+// only repeats from the config. Typed they would mean more: a taken port is
+// refused instead of moved, and a saved value that gives way to another setting
+// or to a rule of ggrun would win over it.
+func (req *LaunchRequest) ArgsBeside(cfg *config.Config) []string {
+	args := req.LaunchArgs()
+	if req == nil || cfg == nil {
+		return args
+	}
+	drop := func(flag string, repeated bool) {
+		if i := slices.Index(args, flag); repeated && i >= 0 && i+1 < len(args) {
+			args = slices.Delete(args, i, i+2)
+		}
+	}
+	drop("--port", req.Port == cfg.Port)
+	drop("--parallel", req.Parallel == cfg.Parallel && cfg.ParallelChosen())
+	drop("--kv-placement", req.KVPlacement == cfg.KVPlacement)
+	return args
 }
 
 // LaunchRequest is returned when the user chooses to launch a model.
@@ -4221,6 +4378,9 @@ type LaunchRequest struct {
 	// measurements without deleting them (the "launch without cached config"
 	// escape hatch for a stale placement or probe).
 	NoCachedConfig bool
+	// Options are this launch's values of options that have no field here, by
+	// their names in config.Options.
+	Options map[string]string
 	// ChatTemplate forces a corrected chat template from the data-driven
 	// catalog (pkg/chattemplate), mirroring the CLI's --chat-template <name>.
 	// Empty means auto-match. Per-launch only.
@@ -4274,7 +4434,9 @@ func (req *LaunchRequest) LaunchArgs() []string {
 		return nil
 	}
 	args := []string{req.ModelPath}
-	if req.CPUOnly {
+	if req.Options["gpus"] != "" {
+		// chosen on the page, instead of the cards this session was opened with
+	} else if req.CPUOnly {
 		args = append(args, "--cpu")
 	} else if req.GPUs != "" {
 		args = append(args, "--gpus", req.GPUs)
@@ -4365,6 +4527,12 @@ func (req *LaunchRequest) LaunchArgs() []string {
 		// the command line share one implementation.
 		if req.ResumeSession != "" {
 			args = append(args, "--claude-resume", req.ResumeSession)
+		}
+	}
+	for _, o := range config.Options {
+		value, set := req.Options[o.Name]
+		if set && (req.ClaudeCode || !strings.HasPrefix(o.Name, "claude-")) {
+			args = append(args, o.Typed(value)...)
 		}
 	}
 	return args
@@ -4463,7 +4631,7 @@ func claudeProfileLabel(profile string) string {
 	case "agent-interactive":
 		return "agent-interactive (1 foreground agent)"
 	case "agent-parallel":
-		return "agent-parallel (4 workflow slots)"
+		return "agent-parallel (up to 4 workflow slots)"
 	default:
 		return "default (automatic)"
 	}
@@ -4474,14 +4642,19 @@ func claudeProfileLabel(profile string) string {
 // slot count; explicit --parallel remains authoritative.
 func (m Model) prelaunchParallelLabel() string {
 	if m.parallelSet && m.parallel != "" {
-		return m.parallel + " (explicit)"
+		if m.parallel != m.saved("PARALLEL") {
+			return m.parallel + " (explicit)"
+		}
+		if !m.claudeCode || m.claudeProfile != "agent-interactive" { // it wins over a saved number
+			return m.parallel + " (saved)"
+		}
 	}
 	if m.claudeCode {
 		switch m.claudeProfile {
 		case "agent-interactive":
 			return "agent-interactive (1 foreground slot)"
 		case "agent-parallel":
-			return "agent-parallel (4 workflow slots)"
+			return "agent-parallel (up to 4 workflow slots)"
 		default:
 			if m.parallel == "" || m.parallel == "1" {
 				return "automatic (resolved for this model at launch)"

@@ -71,7 +71,7 @@ func cmdMemoryProbe(args []string) {
 		fmt.Fprintf(os.Stderr, "Error detecting hardware: %v\n", err)
 		os.Exit(1)
 	}
-	cfg := loadConfigOrExit()
+	cfg := req.config
 	if err := reservedGPUsUnsupported("memory-probe", "", cfg, req, caps, detect.HostCards); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)

@@ -30,6 +30,19 @@
 
 - A backend that dies or hangs while serving, also beside Claude Code, is restarted with the same command, at most 3 times an hour and only after its process is gone and its cards have room for it; `SERVE_HANG_TIMEOUT` (seconds, default `auto`, 0 = off) sets the hang limit.
 - A GPU that drops off the PCI bus while serving stops the server and is named; ggrun then exits with status 4, as it does when the restarts are used up or a temperature watchdog stopped the server.
+- `--yes` (`-y`) answers a launch's questions.
+- Config keys for options of a launch: `BATCH_SIZE`, `CACHE_RAM`, `CALIBRATE`, `CLAUDE_MAX_ACTIVE`, `CLAUDE_PROFILE`, `CLAUDE_REVIEWER`, `CPU_ONLY`, `CTX_CHECKPOINTS`, `FORCE_SPEC_MOE`, `MMAP`, `NO_CACHED_CONFIG`, `THREADS` and `UBATCH_SIZE`.
+- Config keys for options of `llama-server`: `CACHE_REUSE`, `CHECKPOINT_MIN_STEP`, `CONTEXT_SHIFT`, `CPU_RANGE`, `FLASH_ATTN`, `LAZY_MODE`, `MLOCK`, `OP_OFFLOAD`, `SPEC_DRAFT_N_MAX`, `SPEC_DRAFT_NGL`, `THREADS_BATCH` and `VERBOSITY`. One that the backend or the model cannot do is left out, and the launch names it.
+- Flags for what only the config file could set: `--amd-fan-service`, `--amd-junction-margin`, `--amd-junction-stop`, `--amd-llama-server`, `--amd-mem-stop`, `--amd-power-cap`, `--health-timeout`, `--ngram-stage-dir`, `--ngram-staging`, `--port-auto`, `--reserved-gpus`, `--search-backend`, `--search-searxng-url`, `--serve-hang-timeout` and `--support-model`.
+- Flags and config keys for the AMD card planner (`--planner`, `--planner-layout`), the restarts (`--restarts-per-hour`, 0 is never), the test after the first start (`--first-start-test`, `--first-start-test-time`) and the time of the speed search (`--calibrate-time`). `MAX_RESTARTS` and `KEEP_ALIVE` never had an effect; a launch now says so when one is changed.
+- TUI: Settings → Advanced (`s`, then `a`) for options that have no row elsewhere, and More options (`o` on the page of a model) for what one launch can set but no config file: cards, placement, draft model and projector file.
+- `ggrun config set KEY VALUE` saves one setting, as a row of the TUI does; `auto` takes it out of the config file.
+- `auto` as the value of a flag or config key gives that value back to ggrun, also in the rows of the TUI's Settings, where Context now takes a number.
+- `--ctx-min` and `CTX_MIN` set the least tokens an automatic context gives each agent, instead of 204,800.
+- The launch says when a saved layout result does not count, because it was measured with other batch sizes or another cache type.
+- `--cache-ram 0` and `CACHE_RAM=0` run without a prompt cache in RAM.
+- One line says why a chosen `--spec` mode is left out: no GPU, a MoE model without `--force-spec-moe`, or a backend without n-gram drafting.
+- A `--calibrate-time` longer than the last one repeats a speed search that ran out of time.
 - After a temperature stop because an AMD card's sensor became unreadable while serving, ggrun restarts the server under a new watchdog once every sensor, the power cap and the fan service pass the start check again; any other temperature stop stays final.
 
 ### Changed
@@ -40,6 +53,17 @@
 - Automatic tuning no longer tries contexts below 204,800 tokens per agent, and a larger microbatch no longer shrinks an automatic context below that.
 - A saved plan with a context below that minimum is planned anew when clearly more RAM is free than when it was saved. One that needs more RAM than is free now is planned again with a prompt cache of the right size instead of being refused.
 - A launch whose configured or default port is taken by another server uses the next free one (up to 20 further) and says so; a port given with `--port` is still refused, and `LLM_PORT_AUTO=false` keeps the configured one too.
+- A launch and a dry run name the `llama-server` flags they pass on without planning with them, for example `--tensor-split`, and the settings of the config file or environment that decide something in them.
+- `-np`, `-mm` and `--swa-checkpoints` are read like `--parallel`, `--mmproj` and `--ctx-checkpoints`; before, the server got `-np 4` with a plan for one request.
+- `ggrun help` lists every option with what ggrun does without it; [reference.md](docs/reference.md#options) also has the config keys.
+- A `llama-server` flag you set takes the place of ggrun's own, so none is given twice. `-ot` rules now stand in front of ggrun's and `--n-cpu-moe` or `--cpu-moe` replaces them; before, neither had an effect on a model ggrun placed.
+- A typed flag also wins over a saved value of another option that contradicts it, for example `-b 512` over `UBATCH_SIZE=1024`; the launch says which saved value gave way.
+- Claude Code mode starts from a saved `PARALLEL` above 1, where the command always started from 4, and the speed search leaves a saved number alone. The TUI no longer turns it into a typed one: as from the command line, ggrun lowers it, with a line, where several requests break a model or leave each too little context.
+- `--planner-layout` and `--planner subset` say when they have no effect on a launch.
+- `--flash-attn off` and `FLASH_ATTN=off` plan with an uncompressed cache; before, the server refused to start with ggrun's compressed one.
+- `ggrun daemon` names the saved options it leaves out, and refuses to start with `CPU_ONLY`, which it cannot keep.
+- `ggrun config show` lists settings by topic: your value and where it comes from, or `auto` with what ggrun does.
+- A config key that is no setting, and a wrong value that was read without a word, such as `VISION=ja`, is named in one line.
 - A numeric `--gpus` is refused while `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` driver, or is installed at all when `RESERVED_GPUS` is set: the number could name an AMD card.
 - After a refused memory check the card planner answers every card that is short, not only the worst one, so the layers can be spread differently than before.
 - A launch on selected cards (`--gpus`, `RESERVED_GPUS`, `--cpu`) no longer waits for or fails on memory in use on the other cards.
@@ -67,7 +91,13 @@
 - A launch that plans a larger context for a long `--claude-resume` conversation no longer splits it into more slots, each too small for that conversation.
 - A `ggrun` started inside Claude Code no longer takes over the relaunch markers of the launch that serves it.
 - The dry run prints the server command with the loading flags the start passes (`--load-mode`).
+- TUI: a text field opens with the cursor at the end of its value, not where it stood in the field before.
 - After an engine update the first-start check runs again, also when the server command is unchanged.
+- A flag with a value in front of the model, such as `ggrun --calibrate off model.gguf`, no longer fails as an unknown command.
+- `--flag=value` works for the `llama-server` flags ggrun knows, such as `--flash-attn=off`; the server refuses that form.
+- A launch with a typed placement, such as `--tensor-split`, no longer saves its lowered plan for launches without it.
+- Saving the approval of a live memory probe no longer writes environment overrides into the config file.
+- Saving a setting in the TUI changes only its line in the config file; before, comments and unknown keys were lost.
 - Backends loaded through the library hub find the rocBLAS and hipBLASLt kernel folders that lie beside their libraries.
 - An out-of-memory failure of a ROCm (HIP) backend at the start, during warm-up or while serving is recognized like a CUDA one and starts the same recovery.
 - `ggrun dry-run` runs the launch's memory preflight on the argv it prints and shows the per-device result; it exits 1 when the preflight fails closed. It starts no server and writes no measurements.

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -77,10 +76,20 @@ exit 0
 	}
 	return func() *backendInfo {
 		be := goldenPlanBackend(t, "")
-		be.Path, be.Help, be.Version = bin, be.Help+"\n--version  print the version\n", reviewedLazyVersion
+		be.Path, be.Help, be.Version = bin, be.Help+oneLaunchMoreHelp, reviewedLazyVersion
 		return be
 	}, started
 }
+
+// oneLaunchMoreHelp are the options of a mainline backend that ggrun looks up
+// only to hand on a saved value.
+const oneLaunchMoreHelp = `
+--version                               print the version
+-tb,   --threads-batch N                number of threads to use during batch and prompt processing (default: same as --threads)
+--spec-type none,draft-simple,ngram-simple,ngram-map-k,ngram-mod  comma-separated list of types of speculative decoding to use (default: none)
+--spec-draft-n-max N                    number of tokens to draft for speculative decoding (default: 3)
+--spec-draft-ngl, -ngld, --gpu-layers-draft, --n-gpu-layers-draft N  max. number of draft model layers to store in VRAM
+`
 
 // oneLaunchHost is the simulated machine of a case: six AMD cards behind a HIP
 // build (amdPlanHost) or an NVIDIA inventory.
@@ -122,7 +131,11 @@ func oneLaunchInputs(t *testing.T, host oneLaunchHost, model *placement.ModelPro
 	}
 	be, started := oneLaunchBackend(t, model.ModelArch, host.devices, computeMB, hostMB)
 	if host.contract {
-		amdPlanWriteContract(t, filepath.Dir(started))
+		settings, err := os.ReadFile(os.Getenv("LLM_CONFIG"))
+		amdPlanWriteContract(t, filepath.Dir(started)) // beside a config file in this folder
+		if err == nil {
+			amdPlanWrite(t, filepath.Join("config", "config"), string(settings), 0o600)
+		}
 	}
 	if host.cardsOnly {
 		if err := os.WriteFile(filepath.Join(filepath.Dir(started), "cards-only"), nil, 0o600); err != nil {
@@ -203,10 +216,7 @@ func oneLaunchArgv(t *testing.T, host oneLaunchHost, model *placement.ModelProfi
 		}
 		return server.LoadModeArgs(plan.ServerArgv)[1:], nil
 	}
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := req.config
 	var envPrefix string
 	req.ProfilePolicyIdentity = requestedLaunchPolicyIdentity(req, model)
 	in = launchOrderInputs(t, model.Basename, in, req, cfg, &envPrefix)
@@ -264,17 +274,6 @@ func oneLaunchFakeSMI(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", smi+string(os.PathListSeparator)+os.Getenv("PATH"))
-}
-
-// oneLaunchFreePort is a port nothing listens on: a launch probes its port.
-func oneLaunchFreePort(t *testing.T) int {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
 }
 
 // The launch hands planLaunch the dry run's inputs except for the fields named

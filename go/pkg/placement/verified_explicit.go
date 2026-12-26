@@ -29,7 +29,7 @@ func verifiedConfigExplicitConflict(vc *VerifiedConfig, opts Options) string {
 	}
 	// A legacy record without CRAMSet and CRAM 0 re-derives the budget, which
 	// honours the flag; any other saved value replaces it.
-	if opts.CacheRAMMB > 0 && vc.CRAM != opts.CacheRAMMB && (vc.CRAMSet || vc.CRAM != 0) {
+	if (opts.CacheRAMMB > 0 || opts.CacheRAMSet) && vc.CRAM != opts.CacheRAMMB && (vc.CRAMSet || vc.CRAM != 0) {
 		return fmt.Sprintf("--cache-ram %d (the saved config has %d)", opts.CacheRAMMB, vc.CRAM)
 	}
 	if opts.MMProjPath != "" && vc.MMProjPath != opts.MMProjPath {

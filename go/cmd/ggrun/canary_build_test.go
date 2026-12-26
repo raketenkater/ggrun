@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/raketenkater/ggrun/pkg/config"
 	"github.com/raketenkater/ggrun/pkg/controller"
@@ -62,5 +63,35 @@ func TestActiveProfileIsBoundToTheEngineBuild(t *testing.T) {
 	updated := &backendInfo{Tag: "llama", Identity: "backend-build-b"}
 	if err := verifyAndActivateLaunch(req, cfg, model, updated, caps, strategy, args, "", nil); err == nil {
 		t.Fatal("the check was skipped after an engine update")
+	}
+
+	// Switched off it does not run, and nothing counts as tested; the result of a
+	// speed search is still tested.
+	if err := cfg.SetOption("FIRST_START_TEST", "off", "file"); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyAndActivateLaunch(req, cfg, model, updated, caps, strategy, args, "", nil); err != nil {
+		t.Fatalf("the check is off and ran: %v", err)
+	}
+	if store.IsActiveBuild(scope, controller.HashArgs(args), updated.Identity) {
+		t.Fatal("an untested command counts as tested")
+	}
+	searched := *req
+	searched.CalibrationPending = true
+	if err := verifyAndActivateLaunch(&searched, cfg, model, updated, caps, strategy, args, "", nil); err == nil {
+		t.Fatal("the result of a speed search was not tested")
+	}
+}
+
+func TestFirstStartTestTimeIsAnOption(t *testing.T) {
+	cfg := config.Defaults()
+	if got := firstStartTestTime(cfg); got != cacheCanaryPrefillBudget {
+		t.Errorf("not set: %s", got)
+	}
+	if err := cfg.SetOption("FIRST_START_TEST_TIME", "90", "file"); err != nil {
+		t.Fatal(err)
+	}
+	if got := firstStartTestTime(cfg); got != 90*time.Second {
+		t.Errorf("90 seconds became %s", got)
 	}
 }

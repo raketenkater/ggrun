@@ -5,8 +5,51 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/raketenkater/ggrun/pkg/placement"
 	"github.com/raketenkater/ggrun/pkg/tui"
 )
+
+// A saved number of parallel requests is where ggrun starts in Claude Code mode;
+// the 1 that every saved config holds is no choice. A model that breaks with
+// several requests gets one, unless the number is typed.
+func TestSavedParallelIsAChoice(t *testing.T) {
+	isolateConfig(t)
+	warn := claudeHybridSSMWarn
+	claudeHybridSSMWarn = func(int) {}
+	t.Cleanup(func() { claudeHybridSSMWarn = warn })
+	for _, c := range []struct {
+		file, env, typed string
+		want, fragile    int // requests at once
+		chosen           bool
+	}{
+		{"LLM_PARALLEL=1", "", "", 4, 1, false},
+		{"LLM_PARALLEL=2", "", "", 2, 1, true},
+		{"LLM_PARALLEL=4", "", "", 4, 1, true},
+		{"LLM_PARALLEL=2", "1", "", 1, 1, true},
+		{"LLM_PARALLEL=2", "", "--parallel 3", 3, 3, true},
+		{"LLM_PARALLEL=2", "", "--parallel auto", 4, 1, false},
+		{"LLM_PARALLEL=2", "", "--claude-profile agent-interactive", 1, 1, false},
+		{"LLM_PARALLEL=2", "", "--claude-profile agent-parallel", 2, 2, true},
+		{"CLAUDE_PROFILE=agent-parallel", "", "--claude-profile auto", 4, 1, false},
+	} {
+		optionConfigFile(t, c.file)
+		t.Setenv("LLM_PARALLEL", c.env)
+		req, err := parseLaunchArgs(append([]string{"m.gguf", "--claude-code"}, strings.Fields(c.typed)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for hybrid, want := range []int{c.want, c.fragile} {
+			opts := placementOptionsFromRequest(req, &placement.ModelProfile{Name: "m", HasSSM: hybrid}, &backendInfo{Tag: "llama"}, t.TempDir())
+			if opts.Parallel != want || opts.ParallelExplicit != c.chosen {
+				t.Errorf("%s, environment %q, %q, hybrid model %d: %d requests, the speed search leaves them %v; want %d, %v",
+					c.file, c.env, c.typed, hybrid, opts.Parallel, opts.ParallelExplicit, want, c.chosen)
+			}
+		}
+	}
+	if _, err := parseLaunchArgs([]string{"m.gguf", "--claude-profile", "auto"}); err == nil {
+		t.Error("--claude-profile auto was accepted without Claude Code mode")
+	}
+}
 
 // The TUI does not plan anything itself: cmdGUI turns the user's selections
 // into argv with tuiLaunchArgs and then calls the same cmdLaunch the command
@@ -176,6 +219,8 @@ func fieldReachesArgv(t *testing.T, name string) bool {
 			v.SetInt(4321)
 		case reflect.Bool:
 			v.SetBool(!v.Bool())
+		case reflect.Map: // Options, by the names in config.Options
+			v.Set(reflect.ValueOf(map[string]string{"vision": "off"}))
 		default:
 			t.Fatalf("LaunchRequest.%s has kind %s, which this guard cannot probe", f, v.Kind())
 		}

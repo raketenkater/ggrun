@@ -960,12 +960,21 @@ func applyMemoryRecoverySelection(
 			candidateArgs = patchPlacementArgs(currentArgs, candidate)
 		}
 	}
+	// The user's flags stay as they are. Their tensor rules stand in front of the
+	// plan's in one flag (withUserFlags); only the plan's give way to a full card.
+	var typed []string
+	if req != nil {
+		typed = req.ExtraArgs
+	}
+	rules := tensorRules(typed)
+	planned := func(value string) string { return strings.TrimPrefix(strings.TrimPrefix(value, rules), ",") }
 	nextArgs, entry, method, changed := selectChangedPreflightRecoveryWithArgs(
-		currentArgs, candidate, candidateArgs, model, caps, backendTag, outcome,
+		mapTensorRules(currentArgs, planned), candidate, mapTensorRules(candidateArgs, planned), model, caps, backendTag, outcome,
 	)
 	if !changed {
 		return nil, nil, "", false
 	}
+	nextArgs = mapTensorRules(nextArgs, func(value string) string { return strings.Trim(rules+","+value, ",") })
 	if method == "replanned" {
 		if candidate == nil {
 			return nil, nil, "", false
@@ -974,6 +983,15 @@ func applyMemoryRecoverySelection(
 	}
 	if current == nil || entry == nil {
 		return nil, nil, "", false
+	}
+	// The plan is saved for later launches, which may not have these flags.
+	for _, arg := range typed {
+		switch flagOption(arg) {
+		case "tensor-split":
+			entry.TensorSplit = nil
+		case "split-mode":
+			entry.SplitMode = ""
+		}
 	}
 	applyDeratedPlacementEntry(current, entry)
 	return current, nextArgs, method, true

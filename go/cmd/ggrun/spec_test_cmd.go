@@ -106,10 +106,7 @@ func runSpecTest(args []string) error {
 	}
 	fmt.Printf("[spec-test] evaluating %s against a target-only baseline\n", mode.Label)
 
-	cfg, loadErr := config.Load()
-	if loadErr != nil {
-		return fmt.Errorf("load config: %w", loadErr)
-	}
+	cfg := req.config
 	rounds, err := roundsFromArgs(args, 2)
 	if err != nil {
 		return err

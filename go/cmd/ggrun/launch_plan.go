@@ -87,7 +87,7 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	}
 	loadConfig := in.Config
 	if loadConfig == nil {
-		loadConfig = config.Load
+		loadConfig = req.loadConfig
 	}
 	cfg, err := loadConfig()
 	if err != nil {
@@ -153,6 +153,9 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		return nil, &planError{Code: 1, Message: "Error: " + backendUnavailableMessage(req)}
 	}
 	applyCachedBackendCapabilities(req, cfg.CacheDir, model, be)
+	if flags := unplannedFlags(req.ExtraArgs); len(flags) > 0 {
+		note(planNote{Stream: planStderr, Text: tag + "passed to the server as set, but the plan is made without it: " + strings.Join(flags, ", ") + "\n"})
+	}
 	if err := checkLocalSparseLookupLoaders(be, model); err != nil {
 		return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
 	}
@@ -216,6 +219,17 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	// rides the request so every Compute path — first plan and every re-plan —
 	// asks the same question.
 	req.DenseOffloadPrompt = confirmDenseCPUOffloadWith(cfg.AssumeYes, in.Answers.input(), stderr, in.Answers.Terminal)
+	if line := plannerWithoutEffect(req, caps, model); line != "" {
+		note(planNote{Stream: planStderr, Text: tag + line + "\n"})
+	}
+	spec := placement.Options{SpecMode: req.SpecMode, ForceSpecMoE: req.ForceSpecMoE, BackendTag: backendDialect(be), BackendHelp: be.Help}
+	if why := placement.SpecLeftOut(model, caps, spec); why != "" {
+		note(planNote{Stream: planStderr, Text: "[spec] " + req.SpecMode + " is left out: " + why + "\n"})
+	}
+	savedParallel := 0 // requests at once that the user saved and did not type
+	if !req.ParallelSet && req.config.ParallelChosen() {
+		savedParallel = req.config.Parallel
+	}
 	// The first plan and every re-plan below use it.
 	computeStrategy := func(candidate *launchRequest) (*placement.Strategy, error) {
 		return firstStrategy(candidate, cfg, model, be, caps, in.Policy.Launch)
@@ -300,6 +314,10 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		if err := settleLaunchArgv(plan, cfg, in.RepairArgv); err != nil {
 			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
 		}
+	}
+	if n := max(1, plan.Strategy.Parallel); n < savedParallel {
+		note(planNote{Stream: planStderr, Text: fmt.Sprintf("%sPARALLEL=%d is lowered to %d, for %d tokens per request; --parallel %d keeps it\n",
+			tag, savedParallel, n, plan.Strategy.ContextSize/n, savedParallel)})
 	}
 	if line := newContextMinimumNote(req, cfg, model, be, caps, plan.Strategy, req.contextFallback); line != "" {
 		note(planNote{Stream: planStderr, Text: tag + line + "\n"})
@@ -682,8 +700,8 @@ type planInputs struct {
 	Inventory      func(path string) (*detect.Capabilities, error)
 	Model          func(path string) (*placement.ModelProfile, error)
 	ResolveBackend func(req *launchRequest, model *placement.ModelProfile, caps *detect.Capabilities) *backendInfo
-	// Config loads the config; nil is config.Load. Staged is the model path a
-	// launch already staged (stageLookupTables).
+	// Config loads the config; nil is the one the request was parsed with.
+	// Staged is the model path a launch already staged (stageLookupTables).
 	Config func() (*config.Config, error)
 	Staged string
 	// Prepare is what a launch does to this process and host once the backend

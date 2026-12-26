@@ -35,6 +35,8 @@ type claudeSessionSpec struct {
 	RouterPort int
 	// NoSearch: --no-claude-search, so this launch wires no search MCP.
 	NoSearch bool
+	// config is the launch's, with its flags; nil is the config file.
+	config *config.Config
 }
 
 // claudeProjectsDir is where Claude Code keeps per-project session state.
@@ -352,10 +354,16 @@ func claudeResumeClientPort(rec claudesession.Record) int {
 
 // claudeLiveResumeSpec is the session spec for a resume against a live server.
 // The relaunch path replays the recorded argv; this path must honour the same
-// recorded search opt-out.
+// recorded search flags.
 func claudeLiveResumeSpec(rec claudesession.Record) *claudeSessionSpec {
-	return &claudeSessionSpec{ID: rec.SessionID, Resume: true, Workflow: rec.Workflow,
+	spec := &claudeSessionSpec{ID: rec.SessionID, Resume: true, Workflow: rec.Workflow,
 		NoSearch: hasArg(rec.LaunchArgs, "--no-claude-search")}
+	if cfg, err := config.Load(); err == nil {
+		if _, _, err = cfg.MergeArgs(rec.LaunchArgs); err == nil {
+			spec.config = cfg
+		}
+	}
+	return spec
 }
 
 // claudeResumeAgainstLive reopens a recorded session against a backend that is
@@ -378,7 +386,7 @@ func claudeResumeAgainstLive(cacheDir string, rec claudesession.Record) int {
 	if code == -1 {
 		// `claude` isn't installed; match the normal launch path and print the
 		// copy-paste recipe pointed at the live server instead of exiting blank.
-		printClaudeCodeRecipe("127.0.0.1", port, rec.ServerArgs, 0)
+		printClaudeCodeRecipe(spec.config, "127.0.0.1", port, rec.ServerArgs, 0)
 		return -1
 	}
 	// Record on exit as well as on launch: the workflow run ID is assigned inside
