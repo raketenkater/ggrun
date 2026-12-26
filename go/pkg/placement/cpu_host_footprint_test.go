@@ -59,7 +59,7 @@ func TestCPUOnlyAutoContextLeavesTheContainmentReserve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.ContextSize < contextMinimum {
+	if s.ContextSize < LastResortContext {
 		t.Fatalf("context %d below the floor", s.ContextSize)
 	}
 	if got := s.PlannedHostFootprintMB + max(headroom, s.CRAM); got > caps.RAM.FreeMB {

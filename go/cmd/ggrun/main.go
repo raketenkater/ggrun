@@ -476,6 +476,24 @@ func effectiveOpOffloadFlag(args []string) string {
 	return value
 }
 
+// effectiveKVPlacement is the typed place of the KV cache: --kv-placement, or the
+// last --kv-offload/--no-kv-offload in the passthrough arguments, which the
+// backend follows whatever the plan says.
+func effectiveKVPlacement(typed string, args []string) string {
+	if typed != "" && typed != "auto" {
+		return typed
+	}
+	for _, arg := range args {
+		switch arg {
+		case "-kvo", "--kv-offload":
+			typed = "gpu"
+		case "-nkvo", "--no-kv-offload":
+			typed = "cpu"
+		}
+	}
+	return typed
+}
+
 // userExplicitBackendFlag distinguishes command-line intent from a generated
 // or config-default optimization already materialized in ExtraArgs. Recovery
 // may remove the latter after measured rejection, but must fail closed rather
@@ -869,7 +887,15 @@ type launchRequest struct {
 	amdProfile *amdProfilePlan
 	// cardSubset is the card-subset planner's state for this
 	// launch (card_subset.go); nil when it is off.
-	cardSubset *cardSubsetState
+	cardSubset     *cardSubsetState
+	contextMinimum int // the chosen minimum context per agent; 0: placement.AgentContextMinimum
+	// contextFallback plans what Strategy.Fallback names, without the rules for
+	// the context (context_minimum.go). contextRuled says that they changed a plan
+	// of this start or kept its recovery from a smaller context; contextNote is
+	// the last line about them.
+	contextFallback bool
+	contextRuled    bool
+	contextNote     string
 	// verifiedScopeKey is this launch's verified-config key, fixed at the
 	// first computation so lookup and save agree.
 	verifiedScopeKey   string
@@ -1018,6 +1044,7 @@ func parseLaunchArgs(args []string) (*launchRequest, error) {
 		SupportExpert:        cfg.SupportExpert,
 		SupportOnline:        cfg.SupportOnline,
 		ClaudePenalties:      cfg.ClaudePenalties,
+		contextFallback:      os.Getenv(contextFallbackEnv) != "",
 	}
 	if cfg.SWAFull {
 		req.ExtraArgs = append(req.ExtraArgs, "--swa-full")
@@ -3145,7 +3172,7 @@ func placementOptionsFromRequest(req *launchRequest, model *placement.ModelProfi
 // optional caps argument used to derive the verified-config scope key. When
 // caps is nil the scope key is left unset (callers that do not want verified
 // config reuse, or cannot derive hardware, get today's behavior).
-// warnIfContextForcesOffload tells the user when the context they named will push
+// warnIfContextForcesOffload tells the user when the context they named pushes
 // the KV cache onto the host. An explicit context is never lowered -- it is their
 // call -- but a silent collapse in generation speed is not a good way to find out.
 //
@@ -3168,6 +3195,9 @@ func warnIfContextForcesOffload(caps *detect.Capabilities, model *placement.Mode
 		}
 	}
 	fitOpts.ContextSize = 0
+	if opts.KVPlacement != "cpu" {
+		fitOpts.KVPlacement = "gpu" // the minimum may move the cache to RAM; this asks about VRAM
+	}
 	// A prompt hook would block on a background comparison, and this must never
 	// ask the user anything.
 	fitOpts.DenseCPUOffloadPrompt = nil
@@ -3178,9 +3208,15 @@ func warnIfContextForcesOffload(caps *detect.Capabilities, model *placement.Mode
 	if opts.ContextSize <= fitPlan.ContextSize {
 		return
 	}
+	// The cards may still hold it, with a smaller cache type or more experts in RAM.
+	typed := opts
+	typed.VerifiedConfigScopeKey = ""
+	if plan, err := placement.Compute(caps, model, typed); err == nil && plan.KVPlacement == "gpu" && plan.Type != placement.DenseCPUOffload {
+		return
+	}
 	ctxOffloadWarning.Do(func() {
 		fmt.Fprintf(os.Stderr,
-			"[launch] warning: --ctx %d exceeds what fits in VRAM (%d); the KV cache will be offloaded to host RAM and generation will be markedly slower. Use --ctx fit, or --ctx %d, to keep it resident.\n",
+			"[launch] warning: --ctx %d exceeds what fits in VRAM (%d); the KV cache will be offloaded to host RAM and generation will be markedly slower. --ctx %d keeps it resident.\n",
 			opts.ContextSize, fitPlan.ContextSize, fitPlan.ContextSize)
 	})
 }
@@ -3204,14 +3240,14 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		// per-sequence limit, applied by placement for each candidate slot count.
 		autoContextMax = 1048576
 		if model.CTXTrain <= 0 && model.ContextSize <= 0 {
-			autoContextMax = 131072
+			autoContextMax = placement.AgentContextMinimum
 		}
 	}
 	samplingProfile := requestSamplingProfile(req, model)
 	opts := placement.Options{
 		ContextSize:             ctxSize,
 		AutoContextMax:          autoContextMax,
-		KVPlacement:             req.KVPlacement,
+		KVPlacement:             effectiveKVPlacement(req.KVPlacement, req.ExtraArgs),
 		KVQuality:               req.KVQuality,
 		KVQualityV:              req.KVQualityV,
 		CPUMode:                 req.CPUMode,
@@ -3221,6 +3257,9 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 		RAMHeadroomMB:           req.RAMHeadroomMB + req.PlacementHostReserveMB,
 		HostGrowthReserveMB:     hostGrowthReserveMB(req),
 		SkipVerifiedConfig:      req.PlacementHostReserveMB > 0,
+		ContextMinimum:          req.contextMinimum,
+		PlanFallback:            req.contextFallback,
+		ContextRuled:            &req.contextRuled,
 		RequireMeasuredBuffers:  true,
 		NoMMap:                  req.NoMMap,
 		ForceMMap:               req.ForceMMap,
@@ -3293,13 +3332,27 @@ func placementOptionsFromRequestCaps(req *launchRequest, model *placement.ModelP
 	opts.DenseCPUOffloadPrompt = req.DenseOffloadPrompt
 	requestedParallel := claudeCodeParallel(opts.Parallel, req.ClaudeCode, req.ParallelSet, req.ClaudeProfile)
 	requestedParallel = claudeHybridSSMSlots(requestedParallel, model, req.ClaudeCode, req.ParallelSet, req.ClaudeProfile)
+	if automaticSlots(req) && opts.ContextMinimum > 0 {
+		opts.ContextMinimum = max(opts.ContextMinimum, claudeSlotMin)
+	}
+	minimum := placement.MinimumContext(model, opts.ContextMinimum)
+	if req.contextFallback && opts.ContextSize > 0 && automaticSlots(req) {
+		// Without the rules a typed context has more, shorter slots.
+		minimum = min(minimum, placement.UsefulContext)
+		opts.ContextMinimum = minimum
+	}
 	opts.Parallel = claudeCodeSlotsForPlacement(
 		requestedParallel,
-		opts.ContextSize, req.ClaudeCode, req.ParallelSet,
+		opts.ContextSize, minimum, req.ClaudeCode, req.ParallelSet,
 	)
 	opts.AutoParallel = req.ClaudeCode && !req.ParallelSet && opts.ContextSize <= 0 && requestedParallel > 1
-	if opts.AutoParallel {
-		opts.ParallelSlotTarget = claudeSlotTarget
+	if opts.AutoContextMax > 0 {
+		// The workload ceiling leaves one automatic slot, or every typed one, the minimum.
+		held := minimum
+		if !opts.AutoParallel {
+			held *= max(1, opts.Parallel)
+		}
+		opts.AutoContextMax = max(opts.AutoContextMax, held)
 	}
 	if req.ClaudeCode {
 		opts.RuntimePolicy = func(strategy *placement.Strategy) {
@@ -3340,18 +3393,17 @@ func attachVerifiedScopeKey(opts *placement.Options, req *launchRequest, model *
 // buffer sat on disk and was never read. The planner charged 0 MiB for compute,
 // over-packed CUDA0, and the load died asking for 9307 MiB. Evidence that is
 // written under one key and read under another is evidence that does not exist.
-func claudeCodeSlotsForPlacement(parallel, contextSize int, claudeCode, parallelExplicit bool) int {
+func claudeCodeSlotsForPlacement(parallel, contextSize, minimum int, claudeCode, parallelExplicit bool) int {
 	if !claudeCode || parallelExplicit || contextSize <= 0 || parallel <= 1 {
 		return parallel
 	}
-	slots := contextSize / claudeSlotTarget
-	if slots < 1 {
-		slots = 1
-	}
-	if slots < parallel {
-		return slots
-	}
-	return parallel
+	return slotsWithMinimum(parallel, contextSize, minimum)
+}
+
+// slotsWithMinimum is how many of an automatic number of slots a context gives
+// the minimum per agent to, and at least one.
+func slotsWithMinimum(slots, contextSize, minimum int) int {
+	return min(slots, max(1, contextSize/minimum))
 }
 
 func requestSamplingProfile(req *launchRequest, model *placement.ModelProfile) string {
@@ -3438,12 +3490,10 @@ var claudeHybridSSMWarn = func(parallel int) {
 	fmt.Fprintf(os.Stderr, "[claude-code] warning: %d slots on an SSM-layout model; multi-slot output on this model family was corrupted on the bundled backend\n", parallel)
 }
 
-// claudeSlotTarget is the per-slot context Claude Code comfortably works in.
 // claudeSlotMin is the floor below which a session can't even hold the system
 // prompt (~15-20k tokens) and requests truncate or fail outright.
 const (
-	claudeSlotTarget = 65536
-	claudeSlotMin    = 24576
+	claudeSlotMin = 24576
 	// Live parallel-2 testing on an offloaded DeepSeek V4 showed a 512-token
 	// prompt chunk holding the scheduler for about 22 seconds and reducing a
 	// concurrent worker to 0.05-0.15 tok/s. Keep concurrent hybrid workloads at
@@ -3454,8 +3504,8 @@ const (
 	claudeHybridBatch = 128
 )
 
-// claudeCodeSlotAdjust caps the computed --parallel so each slot keeps a workable
-// context window. claudeCodeParallel floors parallel at 4 BEFORE placement, which
+// claudeCodeSlotAdjust caps the computed --parallel so each slot keeps the minimum
+// context per agent. claudeCodeParallel floors parallel at 4 BEFORE placement, which
 // is right for large contexts, but 131072/4 is only 32k and "fit" mode can select
 // even less (e.g. 32768/4 = 8k). Fewer, bigger slots beat undersized slots:
 // more, broken ones: concurrent requests then queue (API_TIMEOUT_MS covers the
@@ -3469,10 +3519,7 @@ func claudeCodeSlotAdjust(strategy *placement.Strategy, model *placement.ModelPr
 	if strategy.ContextSize > 0 && strategy.Parallel > 1 {
 		// A user-chosen --parallel is a deliberate slot layout — keep it, warn below if tight.
 		if !parallelExplicit {
-			p := strategy.ContextSize / claudeSlotTarget
-			if p < 1 {
-				p = 1
-			}
+			p := slotsWithMinimum(strategy.Parallel, strategy.ContextSize, placement.MinimumContext(model, strategy.ContextMinimum))
 			if p < strategy.Parallel {
 				fmt.Printf("[claude-code] context %d is too small for %d slots — lowering --parallel to %d (~%dk per slot)\n",
 					strategy.ContextSize, strategy.Parallel, p, strategy.ContextSize/p/1000)
@@ -4271,21 +4318,27 @@ func confirmLiveMemoryProbe(req *launchRequest, reason string, input io.Reader, 
 		return nil
 	}
 	if !interactive {
-		return fmt.Errorf("%s; rerun with --allow-live-memory-probe", reason)
+		return &liveProbeDeclinedError{fmt.Errorf("%s; rerun with --allow-live-memory-probe", reason)}
 	}
 	fmt.Fprintf(output, "%s. Run one contained live memory probe? This can take as long as loading the model. [y/N] ", reason)
 	answer, err := bufio.NewReader(input).ReadString('\n')
 	if err != nil && len(answer) == 0 {
-		return fmt.Errorf("read live memory probe confirmation: %w", err)
+		return &liveProbeDeclinedError{fmt.Errorf("read live memory probe confirmation: %w", err)}
 	}
 	switch strings.ToLower(strings.TrimSpace(answer)) {
 	case "y", "yes":
 		req.AllowLiveMemoryProbe = true
 		return nil
 	default:
-		return fmt.Errorf("live memory probe declined")
+		return &liveProbeDeclinedError{errors.New("live memory probe declined")}
 	}
 }
+
+// liveProbeDeclinedError ends a launch whose live memory probe nobody approved.
+type liveProbeDeclinedError struct{ err error }
+
+func (e *liveProbeDeclinedError) Error() string { return e.err.Error() }
+func (e *liveProbeDeclinedError) Unwrap() error { return e.err }
 
 // rememberLiveMemoryProbeConsent persists an approval made at the interactive
 // prompt. A command-line --allow-live-memory-probe remains a one-launch
@@ -5098,7 +5151,7 @@ func startLaunchWithCUDAOOMRecoveryState(req *launchRequest, cfg *config.Config,
 		memoryRecovery = newLaunchMemoryRecovery()
 	}
 	for {
-		p, last, lastArgs, err := startLaunchWithCUDAOOMRecoveryStateMode(req, cfg, model, strategy, be, caps, serverArgs, timeout, memoryRecovery, false, false)
+		p, last, lastArgs, err := startWithContextFallback(req, cfg, model, strategy, be, caps, serverArgs, timeout, memoryRecovery)
 		if err == nil || !hostExpertCardPlan(last) || noOtherPlanHelps(err) {
 			return p, last, lastArgs, err
 		}
@@ -5814,11 +5867,12 @@ func startLaunchWithCUDAOOMRecoveryStateMode(req *launchRequest, cfg *config.Con
 				next = retainTunedBatch(next)
 				claudeCodeSlotAdjust(next, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
 				nextArgs := buildLaunchServerArgs(req, cfg, be, caps, model, next)
-				if memoryRecovery.undoesProvenExpertRelief(next) {
+				if memoryRecovery.undoesProvenExpertRelief(next) || next.ContextSize < heldContext(req, model, strategy) {
 					// The recompute would return expert layers an exact preflight has
-					// already proved must stay on the CPU. Its argv differs from the
+					// already proved must stay on the CPU, or give up the minimum
+					// context that this plan was proven with. Its argv differs from the
 					// rejected one, so the identity ledger cannot catch it.
-					fmt.Fprintln(os.Stderr, "[launch] backend-measured recompute would undo proven expert relief; retaining the verified-safe placement")
+					fmt.Fprintln(os.Stderr, "[launch] backend-measured recompute would undo proven expert relief or the minimum context; retaining the verified-safe placement")
 					if preflight.Evidence.Level == memoryEvidenceAllocated {
 						measuredProductionArgs = formatCommand(serverArgs)
 					}
@@ -7267,7 +7321,9 @@ func saveVerifiedConfigForLaunch(cfg *config.Config, req *launchRequest, model *
 // maximisation all changed what a good plan looks like, and records written
 // before them would otherwise replay the old answer indefinitely.
 // Version 6 resolves native context per sequence for every candidate slot count.
-const planLogicVersion = "6"
+// Version 7 raises an automatic context to the minimum per agent and keeps the
+// cache of a typed one on the GPUs if they hold it.
+const planLogicVersion = "7"
 
 func verifiedConfigScopeKey(req *launchRequest, model *placement.ModelProfile, be *backendInfo, caps *detect.Capabilities) string {
 	if req == nil || model == nil || be == nil {
@@ -7768,7 +7824,7 @@ func cmdLaunch(args []string) {
 				learned = recorded
 			}
 		}
-		relaunchAfterVerificationOOM(req, learned, p, resourceBaseline, func() {
+		relaunchAfterFailedVerification(req, learned, strategy, p, resourceBaseline, func() {
 			if ok {
 				libhub.Cleanup(hubDir)
 			}
@@ -8089,7 +8145,7 @@ func cmdLaunch(args []string) {
 					}
 					if !besideClaude { // a relaunch replaces this process, and Claude Code with it
 						claudeAuto.stop()
-						relaunchAfterVerificationOOM(req, learned, newP, resourceBaseline, func() {
+						relaunchAfterFailedVerification(req, learned, newStrategy, newP, resourceBaseline, func() {
 							if ok {
 								libhub.Cleanup(hubDir)
 							}
@@ -8709,6 +8765,7 @@ func cmdKVProbe(args []string) {
 		os.Exit(1)
 	}
 	placementOpts := placementOptionsFromRequest(req, model, be, cfg.CacheDir)
+	placementOpts.PlanFallback = true // the minimum may move the cache to RAM; this measures it in VRAM
 	strategy, err := placement.Compute(caps, model, placementOpts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error computing placement: %s\n", placementErrorMessage(err))
@@ -9180,7 +9237,11 @@ func claudeCodeEnv(host string, port int, serverArgs []string, actualCtx int) []
 		host = "127.0.0.1"
 	}
 	base := "http://" + net.JoinHostPort(host, strconv.Itoa(port))
-	return claudeClientProfileAt(serverArgs, actualCtx, base).Environment(base, "ggrun", os.Environ())
+	inherited := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		key, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(relaunchMarkers, key)
+	})
+	return claudeClientProfileAt(serverArgs, actualCtx, base).Environment(base, "ggrun", inherited)
 }
 
 // claudeDefaultEffort maps the default effort onto the served model's levels.
@@ -9858,6 +9919,9 @@ func computeServerArgs(modelPath string, port int) ([]string, error) {
 		return nil, err
 	}
 	opts := placement.Options{
+		// The daemon checks no plan against the backend and has no second try, so
+		// it moves no cache to RAM for the minimum context.
+		PlanFallback:            true,
 		ContextSize:             resolveCtxFlag(cfg.CtxValue(), model.CTXTrain),
 		KVPlacement:             cfg.KVPlacement,
 		KVQuality:               cfg.KVQuality,

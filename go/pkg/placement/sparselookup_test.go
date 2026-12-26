@@ -805,8 +805,8 @@ func TestPreferredPagedTableStaysOutOfEveryLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if old.KVPlacement != "cpu" || s.KVPlacement != "gpu" || s.ContextSize != ctx {
-		t.Fatalf("KV %q (table charged: %q) at context %d, want gpu (cpu) at %d", s.KVPlacement, old.KVPlacement, s.ContextSize, ctx)
+	if s.KVPlacement != "gpu" || s.ContextSize != ctx {
+		t.Fatalf("KV %q at context %d, want gpu at %d", s.KVPlacement, s.ContextSize, ctx)
 	}
 	if s.SparseLookupPolicy != SparseLookupPaged || s.SparseLookupMB != ngramTierMB || s.MMapRequired {
 		t.Fatalf("policy=%s tier=%d mmapRequired=%v", s.SparseLookupPolicy, s.SparseLookupMB, s.MMapRequired)

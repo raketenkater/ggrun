@@ -34,8 +34,14 @@
 
 ### Changed
 
+- An automatic context has at least 204,800 tokens for every slot, or the model's own limit, where the machine holds them: with a smaller cache type or more experts in RAM, then with the cache in RAM. A dense model that fits on the GPUs stays there with the longest context they hold. One line says when a context is shorter or needs RAM, and names the start that changes it.
+- `--claude-code` starts only as many slots, up to four, as can have that context each (64k each before). Subagents may wait for each other more often; `--parallel N` keeps the number.
+- A typed `--ctx-size` keeps the cache on the GPUs if they hold it, with a smaller cache type or more experts in RAM, instead of moving the cache of every MoE model larger than the GPUs to RAM; a typed `--kv-placement`, or the backend's own `--no-kv-offload`, still decides.
+- Automatic tuning no longer tries contexts below 204,800 tokens per agent, and a larger microbatch no longer shrinks an automatic context below that.
+- A saved plan with a context below that minimum is planned anew when clearly more RAM is free than when it was saved. One that needs more RAM than is free now is planned again with a prompt cache of the right size instead of being refused.
 - A launch whose configured or default port is taken by another server uses the next free one (up to 20 further) and says so; a port given with `--port` is still refused, and `LLM_PORT_AUTO=false` keeps the configured one too.
 - A numeric `--gpus` is refused while `nvidia-smi` reports no GPU although an NVIDIA card runs on the `nvidia` driver, or is installed at all when `RESERVED_GPUS` is set: the number could name an AMD card.
+- After a refused memory check the card planner answers every card that is short, not only the worst one, so the layers can be spread differently than before.
 - A launch on selected cards (`--gpus`, `RESERVED_GPUS`, `--cpu`) no longer waits for or fails on memory in use on the other cards.
 - Launches on selected AMD cards with a HIP (ROCm) build no longer set `CUDA_DEVICE_ORDER` and `CUDA_SCALE_LAUNCH_QUEUES`.
 - `ggrun dry-run` replays the saved verified config a launch of the same scope would replay.
@@ -57,6 +63,9 @@
 
 ### Fixed
 
+- A dense model with its KV cache in RAM gets a prompt cache sized for what that cache leaves free, not for the whole RAM.
+- A launch that plans a larger context for a long `--claude-resume` conversation no longer splits it into more slots, each too small for that conversation.
+- A `ggrun` started inside Claude Code no longer takes over the relaunch markers of the launch that serves it.
 - The dry run prints the server command with the loading flags the start passes (`--load-mode`).
 - After an engine update the first-start check runs again, also when the server command is unchanged.
 - Backends loaded through the library hub find the rocBLAS and hipBLASLt kernel folders that lie beside their libraries.

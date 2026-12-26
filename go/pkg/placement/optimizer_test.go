@@ -3,6 +3,7 @@ package placement
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/raketenkater/ggrun/pkg/detect"
@@ -132,7 +133,10 @@ func TestBatchAndParallelFrontiersRespectIntentWithoutFixedPairs(t *testing.T) {
 		t.Fatalf("both explicit batch coordinates were challenged: %+v", got)
 	}
 
-	parallel := calibrationParallelNeighbors(base, Options{ParallelSlotTarget: 32768})
+	if got := calibrationParallelNeighbors(base, nil, Options{}); !slices.Equal(got, []int{1}) {
+		t.Fatalf("an automatic context is shared by more slots than have the minimum: %v", got)
+	}
+	parallel := calibrationParallelNeighbors(base, nil, Options{ContextSize: base.ContextSize})
 	seen := map[int]bool{}
 	for _, value := range parallel {
 		seen[value] = true

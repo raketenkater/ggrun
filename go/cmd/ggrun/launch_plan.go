@@ -266,7 +266,7 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		if containHost == nil {
 			containHost = validateHostMemoryContainment
 		}
-		strategy, refused = containHostMemory(req, caps, strategy, computeStrategy, containHost)
+		strategy, refused = containContext(req, caps, strategy, computeStrategy, containHost)
 	}
 	if refused == nil {
 		claudeCodeSlotAdjust(strategy, model, req.ClaudeCode, req.ParallelSet, req.BatchSizeSet, req.UBatchSizeSet)
@@ -300,6 +300,11 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 		if err := settleLaunchArgv(plan, cfg, in.RepairArgv); err != nil {
 			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}
 		}
+	}
+	if line := newContextMinimumNote(req, cfg, model, be, caps, plan.Strategy, req.contextFallback); line != "" {
+		note(planNote{Stream: planStderr, Text: tag + line + "\n"})
+	}
+	if in.Policy.Launch {
 		return plan, nil
 	}
 	// The launch's gated admission refuses some argvs before its memory
@@ -453,7 +458,9 @@ func firstStrategy(req *launchRequest, cfg *config.Config, model *placement.Mode
 	if err != nil {
 		return nil, err
 	}
-	return applyCalibrationDecision(req, cfg, model, be, caps, next), nil
+	next = applyCalibrationDecision(req, cfg, model, be, caps, next)
+	req.contextRuled = req.contextRuled || slotsGivenUp(req, model, next)
+	return next, nil
 }
 
 // planAfterPlacementFailure is the ladder below a first plan that failed:

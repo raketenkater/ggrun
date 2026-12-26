@@ -645,7 +645,7 @@ func generateCalibrationCandidates(caps *detect.Capabilities, model *ModelProfil
 	}
 
 	if !opts.ParallelExplicit {
-		for _, parallel := range calibrationParallelNeighbors(base, opts) {
+		for _, parallel := range calibrationParallelNeighbors(base, model, opts) {
 			alt, err := recomputeParallelCandidate(caps, model, base, opts, parallel)
 			if err != nil || alt == nil || !sameCalibrationResidency(base, alt) ||
 				calibrationCandidateExists(out, alt) {
@@ -838,7 +838,8 @@ func relativeIntegerDistance(value, baseline int) int {
 //     is where the trade exists at all;
 //   - only downward, and never below half the base window, so a candidate cannot
 //     collapse the session's working set;
-//   - never below contextMinimum per slot, the same floor the slot search uses.
+//   - never below the minimum per slot (MinimumContext), which an automatic
+//     context gives up only on a machine that cannot hold it.
 //
 // CTXFLOOR is the reason for the last two: at 16,384 a six-turn session
 // truncated to five turns and looked fastest because it did less work.
@@ -867,7 +868,7 @@ func calibrationContextNeighbors(base *Strategy, opts Options) []int {
 	if slots <= 0 {
 		slots = 1
 	}
-	floor := contextMinimum * slots
+	floor := MinimumContext(nil, opts.ContextMinimum) * slots
 	if half := base.ContextSize / 2; floor < half {
 		floor = half
 	}
@@ -902,7 +903,7 @@ func recomputeContextCandidate(caps *detect.Capabilities, model *ModelProfile, b
 	return alt, nil
 }
 
-func calibrationParallelNeighbors(base *Strategy, opts Options) []int {
+func calibrationParallelNeighbors(base *Strategy, model *ModelProfile, opts Options) []int {
 	if base == nil || base.ContextSize <= 0 {
 		return nil
 	}
@@ -910,9 +911,9 @@ func calibrationParallelNeighbors(base *Strategy, opts Options) []int {
 	if current <= 0 {
 		current = 1
 	}
-	minPerSlot := opts.ParallelSlotTarget
-	if minPerSlot <= 0 {
-		minPerSlot = contextMinimum
+	minPerSlot := LastResortContext
+	if opts.ContextSize <= 0 { // an automatic context: every slot keeps the minimum
+		minPerSlot = MinimumContext(model, opts.ContextMinimum)
 	}
 	maxParallel := base.ContextSize / minPerSlot
 	if maxParallel > 8 {
@@ -1123,6 +1124,9 @@ func calibrationBaseOptions(opts Options, base *Strategy) Options {
 	alt.SkipPlacementCache = true
 	alt.CacheFile = ""
 	alt.VerifiedConfigScopeKey = ""
+	// Every candidate names its context. Only a launch that typed one follows
+	// the order of computeTypedContextStrategy.
+	alt.PlanFallback = opts.PlanFallback || opts.ContextSize <= 0
 	if base == nil {
 		return alt
 	}
@@ -1633,10 +1637,12 @@ func NewCalibrationScopeKey(model *ModelProfile, caps *detect.Capabilities, opts
 		KVType:              kvType,
 		GPUSet:              specGPUSet(opts.GPUs),
 		BasePlacement:       basePlacement,
+		// slot-target is the chosen minimum context per slot. Without one it is 0,
+		// so every such key hashes as it did before.
 		MemoryPolicy: fmt.Sprintf("ram=%d,pct=%d,ram-head=%d,vram-head=%d,no-mmap=%t,force-mmap=%t,measured-buffers=%t,auto-ctx-max=%d,auto-parallel=%t,slot-target=%d",
 			opts.RamBudgetMB, opts.RAMLimitPercent, opts.RAMHeadroomMB, opts.VRAMHeadroomMB,
 			opts.NoMMap, opts.ForceMMap, opts.RequireMeasuredBuffers,
-			opts.AutoContextMax, opts.AutoParallel, opts.ParallelSlotTarget),
+			opts.AutoContextMax, opts.AutoParallel, opts.ContextMinimum),
 		SamplingProfile: opts.SamplingProfile,
 		CompanionPolicy: calibrationCompanionPolicy(opts.Companions),
 		SpecPolicy:      specHash(opts.SpecMode, fmt.Sprintf("%t", opts.ForceSpecMoE), draftPolicy),

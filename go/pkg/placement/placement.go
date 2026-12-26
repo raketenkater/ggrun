@@ -92,6 +92,13 @@ func NormalizeCPUExpertMMapCapability(value string) CPUExpertMMapCapability {
 	}
 }
 
+// ContextFit is a context with the type and the place of its cache.
+type ContextFit struct {
+	ContextSize int    `json:"context_size"`
+	KVType      string `json:"kv_type"`
+	KVPlacement string `json:"kv_placement"`
+}
+
 // Strategy represents the computed placement for a model on this hardware.
 type Strategy struct {
 	Type        StrategyType `json:"type"`
@@ -108,6 +115,10 @@ type Strategy struct {
 	TensorSplit        []float64 `json:"tensor_split,omitempty"`
 	SplitMode          string    `json:"split_mode,omitempty"` // graph, layer, row
 	MainGPU            int       `json:"main_gpu,omitempty"`
+	// Fallback names the plan this one took the place of (raiseToAgentMinimum,
+	// computeTypedContextStrategy). When this one is refused, the launcher plans
+	// without those rules (Options.PlanFallback). Nil when nothing was replaced.
+	Fallback *ContextFit `json:"fallback,omitempty"`
 	// Devices names the selected GPUs a card-subset plan uses, as indexes into
 	// the selection in the backend's device order. TensorSplit keeps one entry
 	// per selected GPU, zero for an unused one; the argv names the devices and
@@ -265,9 +276,14 @@ type Strategy struct {
 	// under transiently tight VRAM -- a previous server mid-teardown -- is
 	// recomputed once the VRAM is back, instead of replaying its pessimism.
 	PlanFreeVRAM map[int]int `json:"plan_free_vram,omitempty"`
-	// PlanFreeRAMMB is the same for the RAM, of a card plan with experts there
-	// whose step more RAM could raise.
+	// PlanFreeRAMMB is the same for the RAM, of a plan that more RAM could
+	// better: a card plan with experts there and less than the largest step, an
+	// automatic context below the minimum per agent.
 	PlanFreeRAMMB int `json:"-"`
+	// ContextMinimum is Options.ContextMinimum, for the rules that follow the plan.
+	ContextMinimum int `json:"-"`
+	// freeRAMMB is the RAM every plan had, with the limits on it taken off.
+	freeRAMMB int
 	// MeasuredPromptCacheBPT and PromptCacheTypicalTokens carry a measured
 	// prompt-cache cost into CRAM sizing. Zero means nothing was measured, and
 	// the derived budget stands.
@@ -719,8 +735,18 @@ type Options struct {
 	// such as Claude Code impose a portable ceiling while still using the same
 	// placement-backed fit resolver as every other launch path.
 	AutoContextMax int
-	KVPlacement    string // auto, gpu, cpu
-	KVQuality      string // high, mid, low
+	// PlanFallback plans without the rules of context_minimum.go: an automatic
+	// context as the search settles for it, a typed one with its cache where
+	// resolveAutoKVPlacement puts it. The launcher sets it after a plan that
+	// those rules made was refused.
+	PlanFallback bool
+	// ContextRuled is set to true when those rules change a plan.
+	ContextRuled *bool
+	// minimumInRAM marks a plan with its cache in host RAM for the minimum per
+	// agent (minimumWithCacheInRAM).
+	minimumInRAM bool
+	KVPlacement  string // auto, gpu, cpu
+	KVQuality    string // high, mid, low
 	// KVQualityV forces the V-cache leg (--cache-type-v) to a specific type
 	// while KVQuality still sizes the unified plan. Used when a backend rejects
 	// a quantized V cache for an architecture whose K leg may still compress.
@@ -813,11 +839,13 @@ type Options struct {
 	ForceMMap              bool
 	Parallel               int
 	// AutoParallel lets automatic context fit lower an automatically-selected
-	// slot count when the requested count cannot retain ParallelSlotTarget tokens
-	// per slot in the selected residency class. Explicit --parallel leaves this
+	// slot count when the requested count cannot retain the minimum context per
+	// slot in the selected residency class. Explicit --parallel leaves this
 	// false and is therefore preserved exactly.
-	AutoParallel       bool
-	ParallelSlotTarget int
+	AutoParallel bool
+	// ContextMinimum is the context an automatic plan gives every slot at least
+	// if the machine holds it (MinimumContext); 0 means AgentContextMinimum.
+	ContextMinimum int
 	// ParallelExplicit protects a user-owned slot count from performance
 	// candidate generation. AutoParallel describes fit-time slot selection;
 	// this bit separately records whether --parallel itself was explicit.
@@ -1196,6 +1224,7 @@ type autoContextParallelShape struct {
 	value      int
 	slots      int
 	minContext int
+	minimum    bool // every slot has the minimum per agent
 }
 
 type autoContextSearchResult struct {
@@ -1225,6 +1254,7 @@ func Compute(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Str
 	if err := knownGPUState(caps); err != nil {
 		return nil, err
 	}
+	opts.ContextMinimum = MinimumContext(model, opts.ContextMinimum) // the model's own limit counts in every planner
 	if model != nil && model.SparseLookupBytes > 0 && opts.sparseLookupPolicy == "" {
 		return computeSparseLookup(caps, model, opts)
 	}
@@ -1232,7 +1262,7 @@ func Compute(caps *detect.Capabilities, model *ModelProfile, opts Options) (*Str
 		return computeCardSubset(caps, model, opts)
 	}
 	if opts.ContextSize > 0 {
-		return computeResolvedStrategy(caps, model, opts)
+		return computeTypedContextStrategy(caps, model, opts)
 	}
 	if caps == nil {
 		return nil, fmt.Errorf("automatic context fit requires hardware capabilities")
@@ -1285,10 +1315,13 @@ func computeAutomaticContextStrategy(caps *detect.Capabilities, model *ModelProf
 		for _, quality := range qualities {
 			for _, shape := range shapes {
 				for _, kvPlacement := range placements {
-					if tier.name == "gpu-resident" && kvPlacement != "gpu" {
+					// An automatic number of slots goes down before the cache of a
+					// MoE model leaves the GPUs. A dense model that comes to this has
+					// layers in RAM or its cache, with any number of slots.
+					if kvPlacement != "gpu" && (tier.name == "gpu-resident" || shape.minimum && model.IsMoE && len(placements) > 1) {
 						continue
 					}
-					result, searchErr := searchAutomaticContextBoundary(
+					final, searchErr := fitAutomaticContext(
 						caps, model, opts, quality, kvPlacement, shape, tier, autoContextCapForSlots(model, opts, shape.slots),
 					)
 					if searchErr != nil {
@@ -1297,27 +1330,8 @@ func computeAutomaticContextStrategy(caps *detect.Capabilities, model *ModelProf
 						}
 						continue
 					}
-					if result == nil || result.strategy == nil {
+					if final == nil {
 						continue
-					}
-
-					// Re-enter the exact winning point with normal placement-cache
-					// policy. A cache hit is accepted only if it remains in the same
-					// residency tier; otherwise the fresh boundary candidate wins.
-					finalOpts := automaticContextCandidateOptions(
-						opts, result.strategy.ContextSize, quality, kvPlacement, shape.value,
-					)
-					finalOpts.SkipPlacementCache = opts.SkipPlacementCache
-					finalOpts.DenseCPUOffloadPrompt = nil
-					// The search pins the batch pair to keep admission monotonic;
-					// the chosen point takes the same batch rule as a typed
-					// context. If that plan does not fit, the pinned one stays.
-					if opts.RuntimePolicy == nil {
-						finalOpts.BatchSize, finalOpts.UBatchSize = opts.BatchSize, opts.UBatchSize
-					}
-					final, finalErr := computeResolvedStrategy(caps, model, finalOpts)
-					if finalErr != nil || final == nil || !tier.accepts(final) {
-						final = result.strategy
 					}
 
 					if final.Type == DenseCPUOffload && opts.DenseCPUOffloadPrompt != nil {
@@ -1340,10 +1354,7 @@ func computeAutomaticContextStrategy(caps *detect.Capabilities, model *ModelProf
 						}
 					}
 
-					final.ContextAuto = true
-					final.ContextFitTier = tier.name
-					final.ContextFitRejected = result.rejectedContext
-					final.ContextFitEvidence = result.rejectionEvidence
+					final = raiseToAgentMinimum(caps, model, opts, qualities, final)
 					fmt.Fprintf(os.Stderr,
 						"[placement] context fit: %d tokens, %d slot(s), KV %s on %s (%s; %s)\n",
 						final.ContextSize, strategySlots(final), final.KVType,
@@ -1359,6 +1370,46 @@ func computeAutomaticContextStrategy(caps *detect.Capabilities, model *ModelProf
 		return nil, fmt.Errorf("automatic context fit found no admissible plan: %w", firstAdmissionErr)
 	}
 	return nil, fmt.Errorf("automatic context fit found no admissible plan between %d and %d tokens", floorContext, capContext)
+}
+
+// fitAutomaticContext searches one combination for its largest context and
+// plans that point again under the launch's own cache and batch policy. It
+// returns nil when the combination has no admissible context.
+func fitAutomaticContext(
+	caps *detect.Capabilities,
+	model *ModelProfile,
+	opts Options,
+	quality string,
+	kvPlacement string,
+	shape autoContextParallelShape,
+	tier autoContextTier,
+	capContext int,
+) (*Strategy, error) {
+	result, err := searchAutomaticContextBoundary(caps, model, opts, quality, kvPlacement, shape, tier, capContext)
+	if err != nil || result == nil || result.strategy == nil {
+		return nil, err
+	}
+
+	// Re-enter the exact accepted point with normal placement-cache policy.
+	// A cache hit is accepted only if it remains in the same residency tier;
+	// otherwise the fresh boundary candidate wins.
+	finalOpts := automaticContextCandidateOptions(opts, result.strategy.ContextSize, quality, kvPlacement, shape.value)
+	finalOpts.SkipPlacementCache = opts.SkipPlacementCache
+	// Candidates pin the batch pair to keep admission monotonic; the chosen
+	// point takes the launch's own batch rule. If that plan does not fit, the
+	// pinned one stays.
+	if opts.RuntimePolicy == nil {
+		finalOpts.BatchSize, finalOpts.UBatchSize = opts.BatchSize, opts.UBatchSize
+	}
+	final, finalErr := computeResolvedStrategy(caps, model, finalOpts)
+	if finalErr != nil || final == nil || !tier.accepts(final) {
+		final = result.strategy
+	}
+	final.ContextAuto = true
+	final.ContextFitTier = tier.name
+	final.ContextFitRejected = result.rejectedContext
+	final.ContextFitEvidence = result.rejectionEvidence
+	return final, nil
 }
 
 func autoContextCap(model *ModelProfile, opts Options) int {
@@ -1405,7 +1456,7 @@ func autoContextCapForSlots(model *ModelProfile, opts Options, slots int) int {
 }
 
 func autoContextFloor(model *ModelProfile, capContext int) int {
-	floor := contextMinimum
+	floor := LastResortContext
 	native := 0
 	if model != nil {
 		native = model.CTXTrain
@@ -1435,27 +1486,26 @@ func autoContextParallelShapes(opts Options, floorContext, capContext int) []aut
 		return []autoContextParallelShape{{value: value, slots: slots, minContext: floorContext}}
 	}
 
-	target := opts.ParallelSlotTarget
-	if target <= 0 {
-		target = contextMinimum
-	}
+	perSlot := MinimumContext(nil, opts.ContextMinimum)
 	out := make([]autoContextParallelShape, 0, slots+1)
 	for n := slots; n >= 1; n-- {
-		minContext := n * target
+		minContext := n * perSlot
 		if minContext < floorContext {
 			minContext = floorContext
 		}
 		if minContext <= capContext {
-			out = append(out, autoContextParallelShape{value: n, slots: n, minContext: minContext})
+			out = append(out, autoContextParallelShape{value: n, slots: n, minContext: minContext, minimum: true})
 		}
 	}
-	// If even one target-sized slot cannot fit, retain a final useful-context
-	// attempt at one slot. The caller's existing warning reports a sub-target
-	// result; silently creating several unusably small slots is never attempted.
-	if len(out) == 0 || out[len(out)-1].minContext != floorContext {
-		out = append(out, autoContextParallelShape{value: 1, slots: 1, minContext: floorContext})
+	// If not even one slot can have the minimum, one slot looks for a useful
+	// context, on the GPUs or in host RAM, and then for any
+	// (raiseToAgentMinimum takes it further). The launcher says so
+	// (contextMinimumNote); silently creating several unusably small slots is
+	// never attempted.
+	if useful := min(UsefulContext, perSlot, capContext); useful > floorContext {
+		out = append(out, autoContextParallelShape{value: 1, slots: 1, minContext: useful})
 	}
-	return out
+	return append(out, autoContextParallelShape{value: 1, slots: 1, minContext: floorContext})
 }
 
 func autoContextQualityCandidates(model *ModelProfile, opts Options) ([]string, error) {
@@ -1751,6 +1801,7 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 
 	s := &Strategy{
 		ContextSize:             opts.ContextSize,
+		ContextMinimum:          opts.ContextMinimum,
 		SWAFull:                 opts.SWAFull,
 		PlanFreeVRAM:            snapshotPlanFreeVRAM(caps),
 		KVPlacement:             opts.KVPlacement,
@@ -2020,6 +2071,7 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 	// The stale-plan guard and support output describe the exact post-companion
 	// inventory the target placement is about to consume.
 	s.PlanFreeVRAM = snapshotPlanFreeVRAM(caps)
+	s.freeRAMMB = caps.RAM.FreeMB
 	// Prompt-cache evidence also carries the exact per-checkpoint allocation.
 	// Load it before any strategy builder derives PlannedHostFootprintMB; loading
 	// it only after placement meant CRAM saw the measurement while the cgroup
@@ -2088,6 +2140,10 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 						fmt.Fprintf(os.Stderr, "[verified] explicit %s invalidates the saved config for this scope; re-planning\n", flag)
 						restored = nil
 					}
+				}
+				if restored != nil && opts.PlanFallback && restored.Fallback != nil {
+					fmt.Fprintln(os.Stderr, "[verified] the saved config is the plan to replace; re-planning")
+					restored = nil
 				}
 				if restored != nil && opts.subset != nil && !sameCardLayout(restored, s) {
 					fmt.Fprintln(os.Stderr, "[verified] saved config has another card layout than this plan; re-planning")
@@ -2300,6 +2356,11 @@ func computeResolvedStrategyCore(caps *detect.Capabilities, model *ModelProfile,
 	// OOM guard: refuse if model+KV+compute don't fit (non-MoE only)
 	if strategy != MoEOffload {
 		if err := checkMemoryOrDie(caps, model, s, totalSizeMB, kvTotalMB, opts); err != nil {
+			return nil, err
+		}
+	}
+	if opts.minimumInRAM {
+		if err := cacheInRAMFitError(caps, model, s, totalSizeMB, kvTotalMB, opts); err != nil {
 			return nil, err
 		}
 	}
@@ -2755,7 +2816,11 @@ func buildSingleGPU(s *Strategy, caps *detect.Capabilities, model *ModelProfile,
 			// bare CRAM (the Qwen3.8 27B crash: server OOM'd against its own ~11 GB
 			// scope). Set it so computeCRAM and the post-launch resize see the real
 			// resident host cost.
-			s.PlannedHostFootprintMB = residentHostFootprintMB(model, s.UBatchSize, totalSizeMB, 0, s.MaxCheckpoints, s.Parallel, s.ContextSize, s.MeasuredCheckpointMB)
+			cpuKVMB := 0
+			if s.KVPlacement == "cpu" {
+				cpuKVMB = kvTotalMB
+			}
+			s.PlannedHostFootprintMB = residentHostFootprintMB(model, s.UBatchSize, totalSizeMB, cpuKVMB, s.MaxCheckpoints, s.Parallel, s.ContextSize, s.MeasuredCheckpointMB)
 			return s, nil
 		}
 	}
@@ -6264,6 +6329,10 @@ func computeCRAM(caps *detect.Capabilities, model *ModelProfile, s *Strategy, to
 		if ramOnCPU < 0 {
 			ramOnCPU = 0
 		}
+		if s.Type == DenseCPUOffload && s.KVPlacement == "cpu" {
+			// The KV cache is in the same RAM.
+			ramOnCPU += residentHostFootprintMB(model, s.UBatchSize, totalSizeMB, kvTotalMB, s.MaxCheckpoints, s.Parallel, s.ContextSize, s.MeasuredCheckpointMB)
+		}
 		ramAfterLoad = caps.RAM.FreeMB - ramOnCPU
 	}
 	if ramAfterLoad < 0 {
@@ -6482,9 +6551,19 @@ func spreadDecodeCostRatio(caps *detect.Capabilities, weightsMB, combinedMB, per
 	return spreadTime / singleTime
 }
 
-// contextMinimum is the smallest window auto-sizing will settle for before it
-// tries a more compact KV type instead.
-const contextMinimum = 32768
+// AgentContextMinimum is the context every agent (server slot) gets at least
+// when the context is automatic, unless the model's own limit is smaller. It
+// is the length a long agent session needs.
+const AgentContextMinimum = 204800
+
+// UsefulContext is what an agent still works well with where
+// AgentContextMinimum does not fit. Before that minimum it was what an automatic
+// number of slots left each of them.
+const UsefulContext = 65536
+
+// LastResortContext is the smallest window auto-sizing will settle for on a
+// machine that cannot hold AgentContextMinimum.
+const LastResortContext = 32768
 
 // contextGranularity is the boundary an auto-sized context is rounded down to.
 // llama.cpp accepts any n_ctx, so this only keeps slot arithmetic and logs tidy.
@@ -6498,11 +6577,11 @@ const contextGranularity = 1024
 // thrown away. ggrun sizes for agentic sessions where the window IS the product,
 // so take what fits rather than the nearest round number below it.
 func maxContextForBudget(capCtx int) int {
-	if capCtx < contextMinimum {
+	if capCtx < LastResortContext {
 		return 0
 	}
 	ctx := capCtx / contextGranularity * contextGranularity
-	if ctx < contextMinimum {
+	if ctx < LastResortContext {
 		return 0
 	}
 	return ctx
@@ -6574,18 +6653,20 @@ func resolveAutoKVPlacement(caps *detect.Capabilities, model *ModelProfile, tota
 	if totalSizeMB+kvTotalMB+vramOverheadMB <= freeVRAM {
 		return "gpu"
 	}
-	if model.IsMoE {
-		if strings.EqualFold(model.ModelArch, "deepseek4") {
-			// KV on CPU makes llama.cpp auto-disable flash attention, and
-			// deepseek4's non-FA graph materializes score tensors that grow
-			// with real token position (~98 KiB/token measured 2026-07-09) —
-			// no load-time reserve can cover that. Mainline therefore keeps
-			// DeepSeek4 KV on GPU and trades expert VRAM for a bounded FA graph.
-			return "gpu"
-		}
+	if model.IsMoE && kvMayLeaveGPU(model) {
 		return "cpu"
 	}
 	return "gpu"
+}
+
+// kvMayLeaveGPU reports whether placement may put this model's KV cache in host
+// RAM on its own. KV on CPU makes llama.cpp auto-disable flash attention, and
+// deepseek4's non-FA graph materializes score tensors that grow with real
+// token position (~98 KiB/token measured 2026-07-09) — no load-time reserve
+// can cover that. Mainline therefore keeps DeepSeek4 KV on GPU and trades
+// expert VRAM for a bounded FA graph.
+func kvMayLeaveGPU(model *ModelProfile) bool {
+	return !strings.EqualFold(model.ModelArch, "deepseek4")
 }
 
 // computeAutoContextSizeKVPlacement computes the largest context whose KV cache

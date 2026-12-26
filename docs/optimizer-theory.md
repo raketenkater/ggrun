@@ -104,6 +104,45 @@ a GPU short prints "plan does not fit as estimated" and exits non-zero. The
 chosen automatic context takes the same batch rule as a typed context, and an
 automatic logical batch never exceeds the context.
 
+An automatic number of slots is the largest one that leaves every slot the
+minimum context per agent (`MinimumContext`: 204,800 tokens, or the model's own
+limit); only a single slot may have less. A MoE model also gives up slots before
+its cache leaves the GPUs. A dense model that comes to this has layers or its
+cache in RAM with any number of slots, so it keeps as many as RAM holds. When
+slots were given up for the minimum and experts stay in RAM, every slot gets the
+minimum itself if that allows a larger microbatch or more experts on the GPUs:
+each microbatch copies the experts in RAM again. With one slot the launch raises
+the microbatch further once the backend has measured the plan.
+
+The search prefers the largest context that stays on the GPUs over a longer one
+that does not. That alone can leave an agent with less than a long session
+needs, so a plan below the minimum per slot is planned further
+(`raiseToAgentMinimum`). First every allowed cache type gets the place of the
+plan found, which costs no speed. Then the cache moves to RAM, which must hold
+it beside the launcher's reserve. Models paged from disk stay paged; no other
+plan starts paging for the minimum. A dense model that runs completely on the
+GPUs does not take the second step (`denseMinimumMayUseRAM`): it keeps the
+longest context they hold.
+
+A plan that changed this way names the one it replaced (`Strategy.Fallback`).
+Recovery after a refused memory check does not cut an automatic context below
+the minimum: experts leave the GPUs and the microbatch shrinks instead, but a
+dense model stays on the GPUs. When such a launch, or one that gave up slots for
+the minimum, still does not start, or the plan that replaced another fails its
+first requests, it is planned once more without these rules
+(`Options.PlanFallback`), so the minimum can cost a round of tries but never a
+launch. An automatic number of slots stays low in that plan, so that one agent
+keeps the longest context; on a typed context it gets more, shorter slots. A
+saved context below the minimum is planned anew when clearly more RAM is free
+than on the day it was saved.
+
+A typed context is planned in the same order: with the cache on the GPUs in
+every allowed cache type first, then as before, where an MoE model larger than
+the GPUs keeps its cache in RAM. A shorter typed context therefore never moves
+the cache off the GPUs that a longer one keeps there. Tuning candidates of an
+automatic launch name their context too, but are not typed ones and keep the
+earlier rule.
+
 Recovery history and residency are separate. A launch can recover from one bad
 argv and still be roomy after the safe argv is measured. Conversely, idle VRAM
 on one card does not make a globally constrained launch roomy.

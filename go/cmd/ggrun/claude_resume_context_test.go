@@ -100,6 +100,22 @@ func TestResumeContextFallsBackToOneSlot(t *testing.T) {
 	}
 }
 
+// The larger context is not shared by more slots than leave the conversation its
+// room.
+func TestResumeContextKeepsTheConversationInOneSlot(t *testing.T) {
+	const tokens = 401408
+	stubResumeTokens(t, tokens, true)
+	model := &placement.ModelProfile{CTXTrain: 1048576}
+	compute := func(r *launchRequest) (*placement.Strategy, error) {
+		opts := placementOptionsFromRequest(r, model, &backendInfo{}, t.TempDir())
+		return &placement.Strategy{ContextSize: opts.ContextSize, Parallel: opts.Parallel}, nil
+	}
+	got := ensureResumeContext(&launchRequest{ClaudeCode: true, ClaudeResume: "s1"}, "", model, &placement.Strategy{ContextSize: 262144, Parallel: 1}, compute)
+	if got.Parallel != 1 || got.ContextSize != resumeContextNeed(tokens) {
+		t.Fatalf("%d tokens on %d slots, want %d on one", got.ContextSize, got.Parallel, resumeContextNeed(tokens))
+	}
+}
+
 func ensureResumeContext(req *launchRequest, cacheDir string, model *placement.ModelProfile, strategy *placement.Strategy,
 	compute func(*launchRequest) (*placement.Strategy, error),
 ) *placement.Strategy {

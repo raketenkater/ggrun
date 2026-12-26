@@ -28,10 +28,6 @@ import (
 // exact-context pass (computeResolvedStrategyCore calls planCardSubsetLayout),
 // so headroom, KV type, batch and host policy are the ones of every other plan.
 
-// cardSubsetContextFloor is the least automatic context the planner accepts for
-// one agent (server slot).
-const cardSubsetContextFloor = 204800
-
 // cardSubsetTag scopes evidence measured under a card-subset plan. Another set
 // of cards and a split without overrides size buffers differently, so these
 // records and the general planner's must not price or replay each other.
@@ -270,9 +266,7 @@ func planCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options
 			return nil, ""
 		}
 		p.quality = qualities[0]
-		unlimited := opts
-		unlimited.AutoContextMax = 0
-		perSlot = min(cardSubsetContextFloor, autoContextCapForSlots(model, unlimited, 1))
+		perSlot = MinimumContext(model, opts.ContextMinimum)
 		limit := p.cap(p.slots())
 		if limit < perSlot {
 			return nil, subsetForeignNote(fmt.Errorf("the context is limited to %d tokens, below the %d the cards are chosen for", limit, perSlot))
@@ -296,7 +290,6 @@ func planCardSubset(caps *detect.Capabilities, model *ModelProfile, opts Options
 		if s, why, err = p.resident(); err != nil {
 			return nil, note
 		}
-		why += fmt.Sprintf("; each of the %d slots gets %d tokens, below the minimum of %d, which fits nowhere", s.Parallel, s.ContextSize/s.Parallel, perSlot)
 	}
 	if s == nil {
 		// Anything but a lack of card memory is the general planner's to report.

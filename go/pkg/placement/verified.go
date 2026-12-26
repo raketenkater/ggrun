@@ -58,6 +58,9 @@ type VerifiedConfig struct {
 	UBatchSize         int    `json:"ubatch_size"`
 	BatchTuned         bool   `json:"batch_tuned,omitempty"`
 	PerformanceTuned   bool   `json:"performance_tuned,omitempty"`
+	// Fallback is Strategy.Fallback: a saved plan that stops working is
+	// replaced like the plan it was saved from.
+	Fallback *ContextFit `json:"fallback,omitempty"`
 	// PerformanceEvidenceSchema binds PerformanceTuned to the calibration
 	// semantics that produced it. Older verified placements remain reusable for
 	// fit, but cannot suppress a newer optimizer after its evidence rules change.
@@ -204,6 +207,7 @@ func VerifiedToStrategy(vc *VerifiedConfig, opts Options, caps *detect.Capabilit
 		ContextFitTier:           vc.ContextFitTier,
 		ContextFitRejected:       vc.ContextFitRejected,
 		ContextFitEvidence:       vc.ContextFitEvidence,
+		Fallback:                 vc.Fallback,
 		KVPlacement:              vc.KVPlacement,
 		KVQuality:                verifiedKVQuality(vc),
 		KVType:                   vc.KVType,
@@ -245,6 +249,7 @@ func VerifiedToStrategy(vc *VerifiedConfig, opts Options, caps *detect.Capabilit
 		ModelBasename:            vc.ModelBasename,
 		PlanFreeVRAM:             vc.PlanFreeVRAM,
 		PlanFreeRAMMB:            vc.PlanFreeRAMMB,
+		ContextMinimum:           opts.ContextMinimum,
 		PlannedHostFootprintMB:   vc.PlannedHostFootprintMB,
 	}
 	if vc.TensorSplit != nil {
@@ -354,6 +359,7 @@ func VerifiedConfigToRecord(scopeKey, modelBasename string, s *Strategy, backend
 		ContextFitTier:     s.ContextFitTier,
 		ContextFitRejected: s.ContextFitRejected,
 		ContextFitEvidence: s.ContextFitEvidence,
+		Fallback:           s.Fallback,
 		KVPlacement:        s.KVPlacement,
 		KVType:             s.KVType,
 		KVTypeV:            s.KVTypeV,
@@ -443,8 +449,11 @@ func rebuildOTStringFromAssignments(vc *VerifiedConfig, caps *detect.Capabilitie
 // stale) when the config carries no reading, mirroring the placement cache's
 // grandfathering of entries without the field. PlanFreeRAMMB guards the RAM alike.
 func verifiedConfigFreeVRAMStale(vc *VerifiedConfig, caps *detect.Capabilities) (string, bool) {
-	if vc == nil || caps == nil || len(vc.PlanFreeVRAM) == 0 {
+	if vc == nil || caps == nil {
 		return "", false
+	}
+	if vc.PlanFreeRAMMB > 0 && caps.RAM.FreeMB > vc.PlanFreeRAMMB+planFreeVRAMSlackMB {
+		return fmt.Sprintf("verified config is stale: %dMB of RAM are free now but the config was verified against %dMB", caps.RAM.FreeMB, vc.PlanFreeRAMMB), true
 	}
 	for idx, plannedFree := range vc.PlanFreeVRAM {
 		// A card left free by choice does not count. With experts in RAM a plan
@@ -459,9 +468,6 @@ func verifiedConfigFreeVRAMStale(vc *VerifiedConfig, caps *detect.Capabilities) 
 					idx, g.VRAMFreeMB(), plannedFree), true
 			}
 		}
-	}
-	if vc.PlanFreeRAMMB > 0 && caps.RAM.FreeMB > vc.PlanFreeRAMMB+planFreeVRAMSlackMB {
-		return fmt.Sprintf("verified config is stale: %dMB of RAM are free now but the config was verified against %dMB", caps.RAM.FreeMB, vc.PlanFreeRAMMB), true
 	}
 	return "", false
 }

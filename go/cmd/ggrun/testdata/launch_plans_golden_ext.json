@@ -14,7 +14,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "0b7d427fff06531cec29ff0c",
+      "launch_scope": "dc844acd101675ec86134389",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -30,11 +30,11 @@
         "--port",
         "8081",
         "--ctx-size",
-        "171008",
+        "131072",
         "--flash-attn",
         "on",
         "-b",
-        "2048",
+        "4096",
         "-ub",
         "512",
         "--cache-type-k",
@@ -49,7 +49,7 @@
         "--kv-offload",
         "--no-context-shift",
         "--parallel",
-        "2",
+        "1",
         "-ngl",
         "999",
         "--fit",
@@ -81,7 +81,7 @@
         "4"
       ],
       "residency": "tight-resident",
-      "optimization_bottleneck": "GPU 0 layer service",
+      "optimization_bottleneck": "agent admission queue",
       "resource_ledger": {
         "devices": [
           {
@@ -89,10 +89,10 @@
             "role": "model",
             "free_mb": 18132,
             "model_mb": 4723,
-            "context_mb": 11356,
+            "context_mb": 8704,
             "graph_mb": 1024,
-            "required_mb": 17103,
-            "slack_mb": 1029,
+            "required_mb": 14451,
+            "slack_mb": 3681,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 1008000
@@ -114,20 +114,20 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 26,
+        "candidate_count": 25,
         "feasible_count": 0,
-        "unmeasured_count": 26,
+        "unmeasured_count": 25,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 2,
+        "max_parallel": 1,
         "topologies": [
           "single_gpu:link:gpu-0"
         ],
         "device_slack_mb": {
-          "0": 1029
+          "0": 3681
         },
         "host_slack_mb": 119445,
         "evidence": "incomplete-compute-evidence"
@@ -135,8 +135,8 @@
     },
     "strategy": {
       "type": "single_gpu",
-      "context_size": 171008,
-      "parallel": 2,
+      "context_size": 131072,
+      "parallel": 1,
       "reviewer_reservation_mb": 6144,
       "companion_seats": [
         {
@@ -161,7 +161,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "0b7d427fff06531cec29ff0c",
+      "launch_scope": "dc844acd101675ec86134389",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -177,11 +177,11 @@
         "--port",
         "8081",
         "--ctx-size",
-        "171008",
+        "131072",
         "--flash-attn",
         "on",
         "-b",
-        "2048",
+        "4096",
         "-ub",
         "512",
         "--cache-type-k",
@@ -196,7 +196,7 @@
         "--kv-offload",
         "--no-context-shift",
         "--parallel",
-        "2",
+        "1",
         "-ngl",
         "999",
         "--fit",
@@ -230,8 +230,8 @@
     },
     "strategy": {
       "type": "single_gpu",
-      "context_size": 171008,
-      "parallel": 2,
+      "context_size": 131072,
+      "parallel": 1,
       "reviewer_reservation_mb": 6144,
       "companion_seats": [
         {
@@ -256,7 +256,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "1a3cf20b61fe47510fc91135",
+      "launch_scope": "a1df16010580412d88442368",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -273,13 +273,13 @@
         "--port",
         "8081",
         "--ctx-size",
-        "323584",
+        "204800",
         "--flash-attn",
         "on",
         "-b",
         "2048",
         "-ub",
-        "256",
+        "512",
         "--cache-type-k",
         "q8_0",
         "--cache-type-v",
@@ -292,13 +292,13 @@
         "--kv-offload",
         "--no-context-shift",
         "--parallel",
-        "4",
+        "1",
         "-ngl",
         "999",
         "--fit",
         "off",
         "--tensor-split",
-        "0.76,0.24",
+        "0.79,0.21",
         "--split-mode",
         "layer",
         "-ot",
@@ -307,7 +307,7 @@
         "35",
         "--no-mmap",
         "-cram",
-        "13312",
+        "8192",
         "--ctx-checkpoints",
         "16",
         "--timeout",
@@ -331,18 +331,18 @@
         "4"
       ],
       "residency": "tight-resident",
-      "optimization_bottleneck": "CPU expert bandwidth",
+      "optimization_bottleneck": "agent admission queue",
       "resource_ledger": {
         "devices": [
           {
             "gpu": 0,
             "role": "main/layers",
             "free_mb": 18132,
-            "model_mb": 4513,
-            "context_mb": 10207,
+            "model_mb": 4692,
+            "context_mb": 6715,
             "graph_mb": 1024,
-            "required_mb": 15744,
-            "slack_mb": 2388,
+            "required_mb": 12431,
+            "slack_mb": 5701,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 1008000
@@ -351,11 +351,11 @@
             "gpu": 1,
             "role": "layers",
             "free_mb": 11988,
-            "model_mb": 5522,
-            "context_mb": 3224,
+            "model_mb": 5343,
+            "context_mb": 1785,
             "graph_mb": 1024,
-            "required_mb": 9770,
-            "slack_mb": 2218,
+            "required_mb": 8152,
+            "slack_mb": 3836,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 360000
@@ -363,9 +363,9 @@
         ],
         "host": {
           "free_mb": 122880,
-          "runtime_mb": 75576,
-          "required_mb": 75576,
-          "slack_mb": 47304,
+          "runtime_mb": 75582,
+          "required_mb": 75582,
+          "slack_mb": 47298,
           "reclaimable_mb": 71680,
           "evidence": "gguf-and-probe-estimate"
         },
@@ -379,30 +379,30 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 11,
+        "candidate_count": 5,
         "feasible_count": 0,
-        "unmeasured_count": 11,
+        "unmeasured_count": 5,
         "min_batch": 2048,
         "max_batch": 2048,
-        "min_ubatch": 128,
+        "min_ubatch": 512,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 4,
+        "max_parallel": 1,
         "topologies": [
           "moe_offload:link:gpu-0-1"
         ],
         "device_slack_mb": {
-          "0": 2388,
-          "1": 2218
+          "0": 5701,
+          "1": 3836
         },
-        "host_slack_mb": 47304,
+        "host_slack_mb": 47298,
         "evidence": "incomplete-compute-evidence"
       }
     },
     "strategy": {
       "type": "moe_offload",
-      "context_size": 323584,
-      "parallel": 4,
+      "context_size": 204800,
+      "parallel": 1,
       "reviewer_reservation_mb": 6144,
       "companion_seats": [
         {
@@ -427,7 +427,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "1a3cf20b61fe47510fc91135",
+      "launch_scope": "a1df16010580412d88442368",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -444,13 +444,13 @@
         "--port",
         "8081",
         "--ctx-size",
-        "323584",
+        "204800",
         "--flash-attn",
         "on",
         "-b",
         "2048",
         "-ub",
-        "256",
+        "512",
         "--cache-type-k",
         "q8_0",
         "--cache-type-v",
@@ -463,13 +463,13 @@
         "--kv-offload",
         "--no-context-shift",
         "--parallel",
-        "4",
+        "1",
         "-ngl",
         "999",
         "--fit",
         "off",
         "--tensor-split",
-        "0.76,0.24",
+        "0.79,0.21",
         "--split-mode",
         "layer",
         "-ot",
@@ -478,7 +478,7 @@
         "35",
         "--no-mmap",
         "-cram",
-        "13312",
+        "8192",
         "--ctx-checkpoints",
         "16",
         "--timeout",
@@ -504,8 +504,8 @@
     },
     "strategy": {
       "type": "moe_offload",
-      "context_size": 323584,
-      "parallel": 4,
+      "context_size": 204800,
+      "parallel": 1,
       "reviewer_reservation_mb": 6144,
       "companion_seats": [
         {
@@ -568,7 +568,7 @@
         "on",
         "--no-mmap",
         "-cram",
-        "69632",
+        "25088",
         "--ctx-checkpoints",
         "16",
         "--timeout",
@@ -635,15 +635,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 29,
+        "candidate_count": 28,
         "feasible_count": 0,
-        "unmeasured_count": 5,
+        "unmeasured_count": 4,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 5,
+        "max_parallel": 4,
         "topologies": [
           "dense_cpu_offload"
         ],
@@ -721,7 +721,7 @@
         "on",
         "--no-mmap",
         "-cram",
-        "69632",
+        "25088",
         "--ctx-checkpoints",
         "16",
         "--timeout",
@@ -1060,9 +1060,9 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 7,
+        "candidate_count": 5,
         "feasible_count": 0,
-        "unmeasured_count": 7,
+        "unmeasured_count": 5,
         "min_batch": 2048,
         "max_batch": 2048,
         "min_ubatch": 512,
@@ -1179,7 +1179,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "cc16f9a5a193d98bf6bcf4c6",
+      "launch_scope": "4044cb417d1b43039baee40d",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -1200,7 +1200,7 @@
         "-b",
         "2048",
         "-ub",
-        "256",
+        "128",
         "--cache-type-k",
         "q8_0",
         "--cache-type-v",
@@ -1213,7 +1213,7 @@
         "--kv-offload",
         "--no-context-shift",
         "--parallel",
-        "3",
+        "1",
         "-ngl",
         "999",
         "--fit",
@@ -1248,7 +1248,7 @@
         "4"
       ],
       "residency": "tight-resident",
-      "optimization_bottleneck": "CPU expert bandwidth",
+      "optimization_bottleneck": "agent admission queue",
       "resource_ledger": {
         "devices": [
           {
@@ -1282,15 +1282,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 8,
+        "candidate_count": 4,
         "feasible_count": 0,
-        "unmeasured_count": 8,
+        "unmeasured_count": 4,
         "min_batch": 2048,
         "max_batch": 2048,
         "min_ubatch": 128,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 3,
+        "max_parallel": 1,
         "topologies": [
           "moe_offload:link"
         ],
@@ -1304,7 +1304,7 @@
     "strategy": {
       "type": "moe_offload",
       "context_size": 217088,
-      "parallel": 3,
+      "parallel": 1,
       "reviewer_reservation_mb": 6144,
       "companion_seats": [
         {
@@ -1329,7 +1329,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "cc16f9a5a193d98bf6bcf4c6",
+      "launch_scope": "4044cb417d1b43039baee40d",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -1350,7 +1350,7 @@
         "-b",
         "2048",
         "-ub",
-        "256",
+        "128",
         "--cache-type-k",
         "q8_0",
         "--cache-type-v",
@@ -1363,7 +1363,7 @@
         "--kv-offload",
         "--no-context-shift",
         "--parallel",
-        "3",
+        "1",
         "-ngl",
         "999",
         "--fit",
@@ -1401,7 +1401,7 @@
     "strategy": {
       "type": "moe_offload",
       "context_size": 217088,
-      "parallel": 3,
+      "parallel": 1,
       "reviewer_reservation_mb": 6144,
       "companion_seats": [
         {
@@ -1425,7 +1425,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "cc16f9a5a193d98bf6bcf4c6",
+      "launch_scope": "4044cb417d1b43039baee40d",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -1446,7 +1446,7 @@
         "-b",
         "2048",
         "-ub",
-        "256",
+        "128",
         "--cache-type-k",
         "q8_0",
         "--cache-type-v",
@@ -1459,7 +1459,7 @@
         "--kv-offload",
         "--no-context-shift",
         "--parallel",
-        "3",
+        "1",
         "-ngl",
         "999",
         "--fit",
@@ -1494,7 +1494,7 @@
         "4"
       ],
       "residency": "tight-resident",
-      "optimization_bottleneck": "CPU expert bandwidth",
+      "optimization_bottleneck": "agent admission queue",
       "resource_ledger": {
         "devices": [
           {
@@ -1528,15 +1528,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 8,
+        "candidate_count": 4,
         "feasible_count": 0,
-        "unmeasured_count": 8,
+        "unmeasured_count": 4,
         "min_batch": 2048,
         "max_batch": 2048,
         "min_ubatch": 128,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 3,
+        "max_parallel": 1,
         "topologies": [
           "moe_offload:link"
         ],
@@ -1550,7 +1550,7 @@
     "strategy": {
       "type": "moe_offload",
       "context_size": 217088,
-      "parallel": 3,
+      "parallel": 1,
       "reviewer_reservation_mb": 6144,
       "companion_seats": [
         {
@@ -1574,7 +1574,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "cc16f9a5a193d98bf6bcf4c6",
+      "launch_scope": "4044cb417d1b43039baee40d",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -1595,7 +1595,7 @@
         "-b",
         "2048",
         "-ub",
-        "256",
+        "128",
         "--cache-type-k",
         "q8_0",
         "--cache-type-v",
@@ -1608,7 +1608,7 @@
         "--kv-offload",
         "--no-context-shift",
         "--parallel",
-        "3",
+        "1",
         "-ngl",
         "999",
         "--fit",
@@ -1646,7 +1646,7 @@
     "strategy": {
       "type": "moe_offload",
       "context_size": 217088,
-      "parallel": 3,
+      "parallel": 1,
       "reviewer_reservation_mb": 6144,
       "companion_seats": [
         {
@@ -1757,12 +1757,12 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 7,
+        "candidate_count": 5,
         "feasible_count": 0,
-        "unmeasured_count": 7,
+        "unmeasured_count": 5,
         "min_batch": 2048,
         "max_batch": 2048,
-        "min_ubatch": 128,
+        "min_ubatch": 256,
         "max_ubatch": 2048,
         "min_parallel": 1,
         "max_parallel": 1,
@@ -1953,15 +1953,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 26,
+        "candidate_count": 25,
         "feasible_count": 0,
-        "unmeasured_count": 26,
+        "unmeasured_count": 25,
         "min_batch": 64,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 2,
+        "max_parallel": 1,
         "topologies": [
           "single_gpu:gpu-0",
           "single_gpu:link:gpu-0"
@@ -2063,7 +2063,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "ac5775de0344b2f59ee5d8d3",
+      "launch_scope": "5c1e77883d7a5cc755e43908",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -2078,7 +2078,7 @@
         "--port",
         "8081",
         "--ctx-size",
-        "77824",
+        "131072",
         "--flash-attn",
         "on",
         "-b",
@@ -2086,9 +2086,9 @@
         "-ub",
         "512",
         "--cache-type-k",
-        "q8_0",
+        "q4_0",
         "--cache-type-v",
-        "q8_0",
+        "q4_0",
         "--jinja",
         "--threads",
         "16",
@@ -2137,10 +2137,10 @@
             "role": "model",
             "free_mb": 11988,
             "model_mb": 4723,
-            "context_mb": 5168,
+            "context_mb": 4608,
             "graph_mb": 1024,
-            "required_mb": 10915,
-            "slack_mb": 1073,
+            "required_mb": 10355,
+            "slack_mb": 1633,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 504000
@@ -2175,7 +2175,7 @@
           "single_gpu:link:gpu-0"
         ],
         "device_slack_mb": {
-          "0": 1073
+          "0": 1633
         },
         "host_slack_mb": 119445,
         "evidence": "incomplete-compute-evidence"
@@ -2183,7 +2183,7 @@
     },
     "strategy": {
       "type": "single_gpu",
-      "context_size": 77824,
+      "context_size": 131072,
       "parallel": 1
     }
   },
@@ -2201,7 +2201,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "ac5775de0344b2f59ee5d8d3",
+      "launch_scope": "5c1e77883d7a5cc755e43908",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -2216,7 +2216,7 @@
         "--port",
         "8081",
         "--ctx-size",
-        "77824",
+        "131072",
         "--flash-attn",
         "on",
         "-b",
@@ -2224,9 +2224,9 @@
         "-ub",
         "512",
         "--cache-type-k",
-        "q8_0",
+        "q4_0",
         "--cache-type-v",
-        "q8_0",
+        "q4_0",
         "--jinja",
         "--threads",
         "16",
@@ -2269,7 +2269,7 @@
     },
     "strategy": {
       "type": "single_gpu",
-      "context_size": 77824,
+      "context_size": 131072,
       "parallel": 1
     }
   },
@@ -2323,7 +2323,7 @@
         "on",
         "--no-mmap",
         "-cram",
-        "66048",
+        "16896",
         "--timeout",
         "2147483647",
         "--alias",
@@ -2376,15 +2376,15 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 29,
+        "candidate_count": 28,
         "feasible_count": 0,
-        "unmeasured_count": 5,
+        "unmeasured_count": 4,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 5,
+        "max_parallel": 4,
         "topologies": [
           "dense_cpu_offload"
         ],
@@ -2458,7 +2458,7 @@
         "on",
         "--no-mmap",
         "-cram",
-        "66048",
+        "16896",
         "--timeout",
         "2147483647",
         "--alias",
@@ -2580,7 +2580,7 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 28,
+        "candidate_count": 25,
         "feasible_count": 0,
         "unmeasured_count": 1,
         "min_batch": 32,
@@ -2588,7 +2588,7 @@
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 4,
+        "max_parallel": 1,
         "topologies": [
           "dense_cpu_offload"
         ],
@@ -2680,7 +2680,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "0b7d427fff06531cec29ff0c",
+      "launch_scope": "dc844acd101675ec86134389",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -2695,11 +2695,11 @@
         "--port",
         "8081",
         "--ctx-size",
-        "171008",
+        "131072",
         "--flash-attn",
         "on",
         "-b",
-        "2048",
+        "4096",
         "-ub",
         "512",
         "--cache-type-k",
@@ -2714,7 +2714,7 @@
         "--kv-offload",
         "--no-context-shift",
         "--parallel",
-        "2",
+        "1",
         "-ngl",
         "999",
         "--fit",
@@ -2746,7 +2746,7 @@
         "4"
       ],
       "residency": "tight-resident",
-      "optimization_bottleneck": "GPU 0 layer service",
+      "optimization_bottleneck": "agent admission queue",
       "resource_ledger": {
         "devices": [
           {
@@ -2754,10 +2754,249 @@
             "role": "model",
             "free_mb": 18132,
             "model_mb": 4723,
-            "context_mb": 11356,
+            "context_mb": 8704,
             "graph_mb": 1024,
-            "required_mb": 17103,
-            "slack_mb": 1029,
+            "required_mb": 14451,
+            "slack_mb": 3681,
+            "active": true,
+            "evidence": "missing-compute-measurement",
+            "bandwidth_mbps": 1008000
+          }
+        ],
+        "host": {
+          "free_mb": 122880,
+          "runtime_mb": 3435,
+          "required_mb": 3435,
+          "slack_mb": 119445,
+          "evidence": "gguf-and-probe-estimate"
+        },
+        "exact": false,
+        "evidence": "incomplete-compute-evidence",
+        "fits": false,
+        "needs_admission": true,
+        "missing_compute_gpus": [
+          0
+        ]
+      },
+      "optimization_boundary": {
+        "candidate_count": 25,
+        "feasible_count": 0,
+        "unmeasured_count": 25,
+        "min_batch": 32,
+        "max_batch": 8192,
+        "min_ubatch": 32,
+        "max_ubatch": 2048,
+        "min_parallel": 1,
+        "max_parallel": 1,
+        "topologies": [
+          "single_gpu:link:gpu-0"
+        ],
+        "device_slack_mb": {
+          "0": 3681
+        },
+        "host_slack_mb": 119445,
+        "evidence": "incomplete-compute-evidence"
+      }
+    },
+    "strategy": {
+      "type": "single_gpu",
+      "context_size": 131072,
+      "parallel": 1,
+      "reviewer_reservation_mb": 6144,
+      "companion_seats": [
+        {
+          "name": "claude-auto-reviewer",
+          "gpu": 0
+        }
+      ]
+    }
+  },
+  {
+    "case": "gpu24/dense-small/claude-code",
+    "order": "launch",
+    "args": [
+      "--claude-code"
+    ],
+    "outcome": "plan",
+    "plan": {
+      "schema": "ggrun-server-plan-v1",
+      "model_path": "synthetic/dense-small.gguf",
+      "backend_tag": "llama",
+      "backend_identity": "golden-mainline-build+load-mode-v2",
+      "claude_profile": "agent-parallel",
+      "launch_scope": "dc844acd101675ec86134389",
+      "memory_max_mb": 116326,
+      "memory_high_mb": 116326,
+      "environment": {
+        "CUDA_DEVICE_ORDER": "PCI_BUS_ID"
+      },
+      "server_argv": [
+        "/usr/bin/ggrun-golden-llama-server",
+        "-m",
+        "synthetic/dense-small.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8081",
+        "--ctx-size",
+        "131072",
+        "--flash-attn",
+        "on",
+        "-b",
+        "4096",
+        "-ub",
+        "512",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--jinja",
+        "--threads",
+        "16",
+        "--threads-batch",
+        "16",
+        "--kv-offload",
+        "--no-context-shift",
+        "--parallel",
+        "1",
+        "-ngl",
+        "999",
+        "--fit",
+        "off",
+        "-mg",
+        "0",
+        "--device",
+        "CUDA0",
+        "-cram",
+        "11264",
+        "--timeout",
+        "2147483647",
+        "--alias",
+        "local",
+        "--repeat-penalty",
+        "1",
+        "--presence-penalty",
+        "0",
+        "--top-k",
+        "20",
+        "--top-p",
+        "0.95",
+        "--min-p",
+        "0.0",
+        "--cache-reuse",
+        "256",
+        "--metrics",
+        "-lv",
+        "4"
+      ]
+    },
+    "strategy": {
+      "type": "single_gpu",
+      "context_size": 131072,
+      "parallel": 1,
+      "reviewer_reservation_mb": 6144,
+      "companion_seats": [
+        {
+          "name": "claude-auto-reviewer",
+          "gpu": 0
+        }
+      ]
+    }
+  },
+  {
+    "case": "gpu24/dense-small/claude-code+self-review-on",
+    "order": "dry-run",
+    "args": [
+      "--claude-code"
+    ],
+    "env": {
+      "GGRUN_CLAUDE_AUTO_SELF_REVIEW": "on"
+    },
+    "outcome": "plan",
+    "plan": {
+      "schema": "ggrun-server-plan-v1",
+      "model_path": "synthetic/dense-small.gguf",
+      "backend_tag": "llama",
+      "backend_identity": "golden-mainline-build+load-mode-v2",
+      "claude_profile": "agent-parallel",
+      "launch_scope": "10353e316ca37184b981e610",
+      "memory_max_mb": 116326,
+      "memory_high_mb": 116326,
+      "environment": {
+        "CUDA_DEVICE_ORDER": "PCI_BUS_ID"
+      },
+      "server_argv": [
+        "/usr/bin/ggrun-golden-llama-server",
+        "-m",
+        "synthetic/dense-small.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8081",
+        "--ctx-size",
+        "262144",
+        "--flash-attn",
+        "on",
+        "-b",
+        "2048",
+        "-ub",
+        "512",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--jinja",
+        "--threads",
+        "16",
+        "--threads-batch",
+        "16",
+        "--kv-offload",
+        "--no-context-shift",
+        "--parallel",
+        "2",
+        "-ngl",
+        "999",
+        "--fit",
+        "off",
+        "-mg",
+        "0",
+        "--device",
+        "CUDA0",
+        "-cram",
+        "17408",
+        "--timeout",
+        "2147483647",
+        "--alias",
+        "local",
+        "--repeat-penalty",
+        "1",
+        "--presence-penalty",
+        "0",
+        "--top-k",
+        "20",
+        "--top-p",
+        "0.95",
+        "--min-p",
+        "0.0",
+        "--cache-reuse",
+        "256",
+        "--metrics",
+        "-lv",
+        "4"
+      ],
+      "residency": "tight-resident",
+      "optimization_bottleneck": "GPU 0 layer service",
+      "resource_ledger": {
+        "devices": [
+          {
+            "gpu": 0,
+            "role": "model",
+            "free_mb": 24276,
+            "model_mb": 4723,
+            "context_mb": 17408,
+            "graph_mb": 1024,
+            "required_mb": 23155,
+            "slack_mb": 1121,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 1008000
@@ -2792,7 +3031,7 @@
           "single_gpu:link:gpu-0"
         ],
         "device_slack_mb": {
-          "0": 1029
+          "0": 1121
         },
         "host_slack_mb": 119445,
         "evidence": "incomplete-compute-evidence"
@@ -2800,23 +3039,19 @@
     },
     "strategy": {
       "type": "single_gpu",
-      "context_size": 171008,
-      "parallel": 2,
-      "reviewer_reservation_mb": 6144,
-      "companion_seats": [
-        {
-          "name": "claude-auto-reviewer",
-          "gpu": 0
-        }
-      ]
+      "context_size": 262144,
+      "parallel": 2
     }
   },
   {
-    "case": "gpu24/dense-small/claude-code",
+    "case": "gpu24/dense-small/claude-code+self-review-on",
     "order": "launch",
     "args": [
       "--claude-code"
     ],
+    "env": {
+      "GGRUN_CLAUDE_AUTO_SELF_REVIEW": "on"
+    },
     "outcome": "plan",
     "plan": {
       "schema": "ggrun-server-plan-v1",
@@ -2824,7 +3059,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "0b7d427fff06531cec29ff0c",
+      "launch_scope": "10353e316ca37184b981e610",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -2839,7 +3074,7 @@
         "--port",
         "8081",
         "--ctx-size",
-        "171008",
+        "262144",
         "--flash-attn",
         "on",
         "-b",
@@ -2868,241 +3103,6 @@
         "--device",
         "CUDA0",
         "-cram",
-        "11264",
-        "--timeout",
-        "2147483647",
-        "--alias",
-        "local",
-        "--repeat-penalty",
-        "1",
-        "--presence-penalty",
-        "0",
-        "--top-k",
-        "20",
-        "--top-p",
-        "0.95",
-        "--min-p",
-        "0.0",
-        "--cache-reuse",
-        "256",
-        "--metrics",
-        "-lv",
-        "4"
-      ]
-    },
-    "strategy": {
-      "type": "single_gpu",
-      "context_size": 171008,
-      "parallel": 2,
-      "reviewer_reservation_mb": 6144,
-      "companion_seats": [
-        {
-          "name": "claude-auto-reviewer",
-          "gpu": 0
-        }
-      ]
-    }
-  },
-  {
-    "case": "gpu24/dense-small/claude-code+self-review-on",
-    "order": "dry-run",
-    "args": [
-      "--claude-code"
-    ],
-    "env": {
-      "GGRUN_CLAUDE_AUTO_SELF_REVIEW": "on"
-    },
-    "outcome": "plan",
-    "plan": {
-      "schema": "ggrun-server-plan-v1",
-      "model_path": "synthetic/dense-small.gguf",
-      "backend_tag": "llama",
-      "backend_identity": "golden-mainline-build+load-mode-v2",
-      "claude_profile": "agent-parallel",
-      "launch_scope": "f6985062efb308cee58e4a9f",
-      "memory_max_mb": 116326,
-      "memory_high_mb": 116326,
-      "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID"
-      },
-      "server_argv": [
-        "/usr/bin/ggrun-golden-llama-server",
-        "-m",
-        "synthetic/dense-small.gguf",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        "8081",
-        "--ctx-size",
-        "263168",
-        "--flash-attn",
-        "on",
-        "-b",
-        "2048",
-        "-ub",
-        "512",
-        "--cache-type-k",
-        "q8_0",
-        "--cache-type-v",
-        "q8_0",
-        "--jinja",
-        "--threads",
-        "16",
-        "--threads-batch",
-        "16",
-        "--kv-offload",
-        "--no-context-shift",
-        "--parallel",
-        "4",
-        "-ngl",
-        "999",
-        "--fit",
-        "off",
-        "-mg",
-        "0",
-        "--device",
-        "CUDA0",
-        "-cram",
-        "17408",
-        "--timeout",
-        "2147483647",
-        "--alias",
-        "local",
-        "--repeat-penalty",
-        "1",
-        "--presence-penalty",
-        "0",
-        "--top-k",
-        "20",
-        "--top-p",
-        "0.95",
-        "--min-p",
-        "0.0",
-        "--cache-reuse",
-        "256",
-        "--metrics",
-        "-lv",
-        "4"
-      ],
-      "residency": "tight-resident",
-      "optimization_bottleneck": "GPU 0 layer service",
-      "resource_ledger": {
-        "devices": [
-          {
-            "gpu": 0,
-            "role": "model",
-            "free_mb": 24276,
-            "model_mb": 4723,
-            "context_mb": 17476,
-            "graph_mb": 1024,
-            "required_mb": 23223,
-            "slack_mb": 1053,
-            "active": true,
-            "evidence": "missing-compute-measurement",
-            "bandwidth_mbps": 1008000
-          }
-        ],
-        "host": {
-          "free_mb": 122880,
-          "runtime_mb": 3435,
-          "required_mb": 3435,
-          "slack_mb": 119445,
-          "evidence": "gguf-and-probe-estimate"
-        },
-        "exact": false,
-        "evidence": "incomplete-compute-evidence",
-        "fits": false,
-        "needs_admission": true,
-        "missing_compute_gpus": [
-          0
-        ]
-      },
-      "optimization_boundary": {
-        "candidate_count": 28,
-        "feasible_count": 0,
-        "unmeasured_count": 28,
-        "min_batch": 32,
-        "max_batch": 8192,
-        "min_ubatch": 32,
-        "max_ubatch": 2048,
-        "min_parallel": 1,
-        "max_parallel": 4,
-        "topologies": [
-          "single_gpu:link:gpu-0"
-        ],
-        "device_slack_mb": {
-          "0": 1053
-        },
-        "host_slack_mb": 119445,
-        "evidence": "incomplete-compute-evidence"
-      }
-    },
-    "strategy": {
-      "type": "single_gpu",
-      "context_size": 263168,
-      "parallel": 4
-    }
-  },
-  {
-    "case": "gpu24/dense-small/claude-code+self-review-on",
-    "order": "launch",
-    "args": [
-      "--claude-code"
-    ],
-    "env": {
-      "GGRUN_CLAUDE_AUTO_SELF_REVIEW": "on"
-    },
-    "outcome": "plan",
-    "plan": {
-      "schema": "ggrun-server-plan-v1",
-      "model_path": "synthetic/dense-small.gguf",
-      "backend_tag": "llama",
-      "backend_identity": "golden-mainline-build+load-mode-v2",
-      "claude_profile": "agent-parallel",
-      "launch_scope": "f6985062efb308cee58e4a9f",
-      "memory_max_mb": 116326,
-      "memory_high_mb": 116326,
-      "environment": {
-        "CUDA_DEVICE_ORDER": "PCI_BUS_ID"
-      },
-      "server_argv": [
-        "/usr/bin/ggrun-golden-llama-server",
-        "-m",
-        "synthetic/dense-small.gguf",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        "8081",
-        "--ctx-size",
-        "263168",
-        "--flash-attn",
-        "on",
-        "-b",
-        "2048",
-        "-ub",
-        "512",
-        "--cache-type-k",
-        "q8_0",
-        "--cache-type-v",
-        "q8_0",
-        "--jinja",
-        "--threads",
-        "16",
-        "--threads-batch",
-        "16",
-        "--kv-offload",
-        "--no-context-shift",
-        "--parallel",
-        "4",
-        "-ngl",
-        "999",
-        "--fit",
-        "off",
-        "-mg",
-        "0",
-        "--device",
-        "CUDA0",
-        "-cram",
         "17408",
         "--timeout",
         "2147483647",
@@ -3127,8 +3127,8 @@
     },
     "strategy": {
       "type": "single_gpu",
-      "context_size": 263168,
-      "parallel": 4
+      "context_size": 262144,
+      "parallel": 2
     }
   },
   {
@@ -3145,7 +3145,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "7ee9e626b68a206d9e5a51f6",
+      "launch_scope": "5f2302966d34c89b664939f5",
       "memory_max_mb": 122880,
       "memory_high_mb": 116326,
       "environment": {
@@ -3161,7 +3161,7 @@
         "--port",
         "8081",
         "--ctx-size",
-        "599040",
+        "409600",
         "--flash-attn",
         "on",
         "-b",
@@ -3180,7 +3180,7 @@
         "--kv-offload",
         "--no-context-shift",
         "--parallel",
-        "4",
+        "2",
         "-ngl",
         "999",
         "--fit",
@@ -3190,11 +3190,11 @@
         "--split-mode",
         "layer",
         "-ot",
-        "blk\\.(3)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA2,exps=CPU",
+        "blk\\.(3|4|5)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA1,blk\\.(6)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA0,blk\\.(7)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA2,exps=CPU",
         "--n-cpu-moe",
-        "36",
+        "32",
         "-cram",
-        "24576",
+        "16896",
         "--ctx-checkpoints",
         "16",
         "--timeout",
@@ -3225,11 +3225,11 @@
             "gpu": 0,
             "role": "layers",
             "free_mb": 11988,
-            "model_mb": 1723,
-            "context_mb": 7210,
+            "model_mb": 3771,
+            "context_mb": 4930,
             "graph_mb": 1024,
-            "required_mb": 9957,
-            "slack_mb": 2031,
+            "required_mb": 9725,
+            "slack_mb": 2263,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 504000
@@ -3238,11 +3238,11 @@
             "gpu": 1,
             "role": "main/layers",
             "free_mb": 24276,
-            "model_mb": 3860,
-            "context_mb": 16161,
+            "model_mb": 10004,
+            "context_mb": 11050,
             "graph_mb": 1024,
-            "required_mb": 21045,
-            "slack_mb": 3231,
+            "required_mb": 22078,
+            "slack_mb": 2198,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 1008000
@@ -3252,10 +3252,10 @@
             "role": "layers",
             "free_mb": 5844,
             "model_mb": 2405,
-            "context_mb": 1492,
+            "context_mb": 1020,
             "graph_mb": 1024,
-            "required_mb": 4921,
-            "slack_mb": 923,
+            "required_mb": 4449,
+            "slack_mb": 1395,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 360000
@@ -3266,7 +3266,7 @@
           "runtime_mb": 3896,
           "required_mb": 3896,
           "slack_mb": 118984,
-          "reclaimable_mb": 73728,
+          "reclaimable_mb": 65536,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
@@ -3280,22 +3280,22 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 11,
+        "candidate_count": 7,
         "feasible_count": 0,
-        "unmeasured_count": 11,
+        "unmeasured_count": 7,
         "min_batch": 2048,
         "max_batch": 2048,
         "min_ubatch": 128,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 4,
+        "max_parallel": 2,
         "topologies": [
           "moe_offload:link:gpu-0-1-2"
         ],
         "device_slack_mb": {
-          "0": 2031,
-          "1": 3231,
-          "2": 923
+          "0": 2263,
+          "1": 2198,
+          "2": 1395
         },
         "host_slack_mb": 118984,
         "evidence": "incomplete-compute-evidence"
@@ -3303,8 +3303,8 @@
     },
     "strategy": {
       "type": "moe_offload",
-      "context_size": 599040,
-      "parallel": 4,
+      "context_size": 409600,
+      "parallel": 2,
       "reviewer_reservation_mb": 6144,
       "companion_seats": [
         {
@@ -3328,7 +3328,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "7ee9e626b68a206d9e5a51f6",
+      "launch_scope": "5f2302966d34c89b664939f5",
       "memory_max_mb": 122880,
       "memory_high_mb": 116326,
       "environment": {
@@ -3344,7 +3344,7 @@
         "--port",
         "8081",
         "--ctx-size",
-        "599040",
+        "409600",
         "--flash-attn",
         "on",
         "-b",
@@ -3363,7 +3363,7 @@
         "--kv-offload",
         "--no-context-shift",
         "--parallel",
-        "4",
+        "2",
         "-ngl",
         "999",
         "--fit",
@@ -3373,11 +3373,11 @@
         "--split-mode",
         "layer",
         "-ot",
-        "blk\\.(3)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA2,exps=CPU",
+        "blk\\.(3|4|5)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA1,blk\\.(6)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA0,blk\\.(7)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA2,exps=CPU",
         "--n-cpu-moe",
-        "36",
+        "32",
         "-cram",
-        "24576",
+        "16896",
         "--ctx-checkpoints",
         "16",
         "--timeout",
@@ -3403,8 +3403,8 @@
     },
     "strategy": {
       "type": "moe_offload",
-      "context_size": 599040,
-      "parallel": 4,
+      "context_size": 409600,
+      "parallel": 2,
       "reviewer_reservation_mb": 6144,
       "companion_seats": [
         {
@@ -3428,7 +3428,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "17932ae65a91839fae0c36d8",
+      "launch_scope": "0b9a0df8b31b4555de432e36",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -3444,7 +3444,9 @@
         "--port",
         "8081",
         "--ctx-size",
-        "933888",
+        "466944",
+        "--flash-attn",
+        "on",
         "-b",
         "2048",
         "-ub",
@@ -3458,10 +3460,10 @@
         "16",
         "--threads-batch",
         "16",
-        "--no-kv-offload",
+        "--kv-offload",
         "--no-context-shift",
         "--parallel",
-        "4",
+        "2",
         "-ngl",
         "999",
         "--fit",
@@ -3471,12 +3473,12 @@
         "--split-mode",
         "layer",
         "-ot",
-        "blk\\.(3|4|5|6|7|8|9|10|11)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA1,blk\\.(12|13|14|15)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA0,blk\\.(16)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA2,exps=CPU",
+        "blk\\.(3|4|5)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA1,blk\\.(6)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA0,blk\\.(7)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA2,exps=CPU",
         "--n-cpu-moe",
-        "23",
+        "32",
         "--no-mmap",
         "-cram",
-        "19456",
+        "18944",
         "--ctx-checkpoints",
         "16",
         "--timeout",
@@ -3507,10 +3509,11 @@
             "gpu": 0,
             "role": "layers",
             "free_mb": 11988,
-            "model_mb": 9974,
+            "model_mb": 3830,
+            "context_mb": 5814,
             "graph_mb": 1024,
-            "required_mb": 10998,
-            "slack_mb": 990,
+            "required_mb": 10668,
+            "slack_mb": 1320,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 504000
@@ -3519,10 +3522,11 @@
             "gpu": 1,
             "role": "main/layers",
             "free_mb": 24276,
-            "model_mb": 22173,
+            "model_mb": 9885,
+            "context_mb": 12210,
             "graph_mb": 1024,
-            "required_mb": 23197,
-            "slack_mb": 1079,
+            "required_mb": 23119,
+            "slack_mb": 1157,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 1008000
@@ -3532,9 +3536,10 @@
             "role": "layers",
             "free_mb": 5844,
             "model_mb": 2464,
+            "context_mb": 1357,
             "graph_mb": 1024,
-            "required_mb": 3488,
-            "slack_mb": 2356,
+            "required_mb": 4845,
+            "slack_mb": 999,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 360000
@@ -3542,10 +3547,10 @@
         ],
         "host": {
           "free_mb": 122880,
-          "runtime_mb": 86458,
-          "required_mb": 86458,
-          "slack_mb": 36422,
-          "reclaimable_mb": 47104,
+          "runtime_mb": 66130,
+          "required_mb": 66130,
+          "slack_mb": 56750,
+          "reclaimable_mb": 65536,
           "evidence": "gguf-and-probe-estimate"
         },
         "exact": false,
@@ -3559,9 +3564,9 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 36,
+        "candidate_count": 35,
         "feasible_count": 0,
-        "unmeasured_count": 36,
+        "unmeasured_count": 34,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
@@ -3571,23 +3576,21 @@
         "topologies": [
           "moe_offload:capacity:gpu-0-1-2",
           "moe_offload:link:gpu-0-1-2",
-          "moe_offload:memory:gpu-0-1-2",
-          "moe_offload:owner-0:gpu-0",
-          "moe_offload:owner-1:gpu-1"
+          "moe_offload:memory:gpu-0-1-2"
         ],
         "device_slack_mb": {
-          "0": 990,
-          "1": 1079,
-          "2": 2356
+          "0": 1320,
+          "1": 1157,
+          "2": 999
         },
-        "host_slack_mb": 36422,
+        "host_slack_mb": 56750,
         "evidence": "incomplete-compute-evidence"
       }
     },
     "strategy": {
       "type": "moe_offload",
-      "context_size": 933888,
-      "parallel": 4,
+      "context_size": 466944,
+      "parallel": 2,
       "reviewer_reservation_mb": 6144,
       "companion_seats": [
         {
@@ -3611,7 +3614,7 @@
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
       "claude_profile": "agent-parallel",
-      "launch_scope": "17932ae65a91839fae0c36d8",
+      "launch_scope": "0b9a0df8b31b4555de432e36",
       "memory_max_mb": 116326,
       "memory_high_mb": 116326,
       "environment": {
@@ -3627,7 +3630,9 @@
         "--port",
         "8081",
         "--ctx-size",
-        "933888",
+        "466944",
+        "--flash-attn",
+        "on",
         "-b",
         "2048",
         "-ub",
@@ -3641,10 +3646,10 @@
         "16",
         "--threads-batch",
         "16",
-        "--no-kv-offload",
+        "--kv-offload",
         "--no-context-shift",
         "--parallel",
-        "4",
+        "2",
         "-ngl",
         "999",
         "--fit",
@@ -3654,12 +3659,12 @@
         "--split-mode",
         "layer",
         "-ot",
-        "blk\\.(3|4|5|6|7|8|9|10|11)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA1,blk\\.(12|13|14|15)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA0,blk\\.(16)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA2,exps=CPU",
+        "blk\\.(3|4|5)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA1,blk\\.(6)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA0,blk\\.(7)\\.ffn_((gate_up|up_gate|gate|up|down)_(ch|)exps|(gate_inp|gate|up|down)_shexp|gate_inp|gate_tid2eid|exp_probs_b).*=CUDA2,exps=CPU",
         "--n-cpu-moe",
-        "23",
+        "32",
         "--no-mmap",
         "-cram",
-        "19456",
+        "18944",
         "--ctx-checkpoints",
         "16",
         "--timeout",
@@ -3685,8 +3690,8 @@
     },
     "strategy": {
       "type": "moe_offload",
-      "context_size": 933888,
-      "parallel": 4,
+      "context_size": 466944,
+      "parallel": 2,
       "reviewer_reservation_mb": 6144,
       "companion_seats": [
         {
@@ -3704,7 +3709,7 @@
     "error": "placement requires file-backed mmap; rerun with --mmap to approve it explicitly",
     "strategy": {
       "type": "moe_offload",
-      "context_size": 69632,
+      "context_size": 204800,
       "parallel": 1,
       "mmap_required": true
     }
@@ -3717,7 +3722,7 @@
     "error": "placement requires file-backed mmap; rerun with --mmap to approve it explicitly",
     "strategy": {
       "type": "moe_offload",
-      "context_size": 69632,
+      "context_size": 204800,
       "parallel": 1,
       "mmap_required": true
     }
@@ -3734,7 +3739,7 @@
       "model_path": "synthetic/moe.gguf",
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
-      "launch_scope": "22948c47e2521b8d5bb06b75",
+      "launch_scope": "dcd1b207ab410cb705bdb5fa",
       "memory_max_mb": 28672,
       "memory_high_mb": 27033,
       "environment": {
@@ -3749,13 +3754,11 @@
         "--port",
         "8081",
         "--ctx-size",
-        "69632",
-        "--flash-attn",
-        "on",
+        "204800",
         "-b",
         "2048",
         "-ub",
-        "128",
+        "512",
         "--cache-type-k",
         "q8_0",
         "--cache-type-v",
@@ -3765,7 +3768,7 @@
         "16",
         "--threads-batch",
         "16",
-        "--kv-offload",
+        "--no-kv-offload",
         "--no-context-shift",
         "--parallel",
         "1",
@@ -3780,7 +3783,7 @@
         "--n-cpu-moe",
         "37",
         "-cram",
-        "2560",
+        "8192",
         "--timeout",
         "2147483647",
         "-lv",
@@ -3795,10 +3798,9 @@
             "role": "main/layers",
             "free_mb": 11988,
             "model_mb": 5938,
-            "context_mb": 2890,
             "graph_mb": 1024,
-            "required_mb": 9852,
-            "slack_mb": 2136,
+            "required_mb": 6962,
+            "slack_mb": 5026,
             "active": true,
             "evidence": "missing-compute-measurement",
             "bandwidth_mbps": 504000
@@ -3806,9 +3808,9 @@
         ],
         "host": {
           "free_mb": 28672,
-          "runtime_mb": 3896,
-          "required_mb": 3896,
-          "slack_mb": 24776,
+          "runtime_mb": 12402,
+          "required_mb": 12402,
+          "slack_mb": 16270,
           "reclaimable_mb": 75776,
           "evidence": "gguf-and-probe-estimate"
         },
@@ -3821,28 +3823,28 @@
         ]
       },
       "optimization_boundary": {
-        "candidate_count": 29,
+        "candidate_count": 26,
         "feasible_count": 0,
-        "unmeasured_count": 29,
+        "unmeasured_count": 26,
         "min_batch": 32,
         "max_batch": 8192,
         "min_ubatch": 32,
         "max_ubatch": 2048,
         "min_parallel": 1,
-        "max_parallel": 2,
+        "max_parallel": 1,
         "topologies": [
           "moe_offload:link"
         ],
         "device_slack_mb": {
-          "0": 2136
+          "0": 5026
         },
-        "host_slack_mb": 24776,
+        "host_slack_mb": 16270,
         "evidence": "incomplete-compute-evidence"
       }
     },
     "strategy": {
       "type": "moe_offload",
-      "context_size": 69632,
+      "context_size": 204800,
       "parallel": 1,
       "mmap_required": true
     }
@@ -3859,7 +3861,7 @@
       "model_path": "synthetic/moe.gguf",
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
-      "launch_scope": "22948c47e2521b8d5bb06b75",
+      "launch_scope": "dcd1b207ab410cb705bdb5fa",
       "memory_max_mb": 28672,
       "memory_high_mb": 27033,
       "environment": {
@@ -3874,13 +3876,11 @@
         "--port",
         "8081",
         "--ctx-size",
-        "69632",
-        "--flash-attn",
-        "on",
+        "204800",
         "-b",
         "2048",
         "-ub",
-        "128",
+        "512",
         "--cache-type-k",
         "q8_0",
         "--cache-type-v",
@@ -3890,7 +3890,7 @@
         "16",
         "--threads-batch",
         "16",
-        "--kv-offload",
+        "--no-kv-offload",
         "--no-context-shift",
         "--parallel",
         "1",
@@ -3905,7 +3905,7 @@
         "--n-cpu-moe",
         "37",
         "-cram",
-        "2560",
+        "8192",
         "--timeout",
         "2147483647",
         "-lv",
@@ -3914,7 +3914,7 @@
     },
     "strategy": {
       "type": "moe_offload",
-      "context_size": 69632,
+      "context_size": 204800,
       "parallel": 1,
       "mmap_required": true
     }
@@ -3949,7 +3949,7 @@
       "model_path": "synthetic/dense-large.gguf",
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
-      "launch_scope": "fd728efddb16cb7eaede42a6",
+      "launch_scope": "3acba7e725e5a1a04cf13343",
       "memory_max_mb": 27033,
       "memory_high_mb": 27033,
       "environment": {
@@ -3964,15 +3964,15 @@
         "--port",
         "8081",
         "--ctx-size",
-        "32768",
+        "62464",
         "-b",
         "2048",
         "-ub",
         "512",
         "--cache-type-k",
-        "q8_0",
+        "q4_0",
         "--cache-type-v",
-        "q8_0",
+        "q4_0",
         "--jinja",
         "--threads",
         "16",
@@ -3986,7 +3986,7 @@
         "on",
         "--no-mmap",
         "-cram",
-        "4096",
+        "1024",
         "--timeout",
         "2147483647",
         "-lv",
@@ -4043,7 +4043,7 @@
     },
     "strategy": {
       "type": "dense_cpu_offload",
-      "context_size": 32768,
+      "context_size": 62464,
       "parallel": 1
     }
   },
@@ -4059,7 +4059,7 @@
       "model_path": "synthetic/dense-large.gguf",
       "backend_tag": "llama",
       "backend_identity": "golden-mainline-build+load-mode-v2",
-      "launch_scope": "fd728efddb16cb7eaede42a6",
+      "launch_scope": "3acba7e725e5a1a04cf13343",
       "memory_max_mb": 27033,
       "memory_high_mb": 27033,
       "environment": {
@@ -4074,15 +4074,15 @@
         "--port",
         "8081",
         "--ctx-size",
-        "32768",
+        "62464",
         "-b",
         "2048",
         "-ub",
         "512",
         "--cache-type-k",
-        "q8_0",
+        "q4_0",
         "--cache-type-v",
-        "q8_0",
+        "q4_0",
         "--jinja",
         "--threads",
         "16",
@@ -4096,7 +4096,7 @@
         "on",
         "--no-mmap",
         "-cram",
-        "4096",
+        "1024",
         "--timeout",
         "2147483647",
         "-lv",
@@ -4105,7 +4105,7 @@
     },
     "strategy": {
       "type": "dense_cpu_offload",
-      "context_size": 32768,
+      "context_size": 62464,
       "parallel": 1
     }
   },

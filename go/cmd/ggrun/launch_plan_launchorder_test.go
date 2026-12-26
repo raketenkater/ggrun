@@ -641,7 +641,7 @@ func TestDryRunAndLaunchChangeThePlanAlike(t *testing.T) {
 			args: []string{"--ram-budget", "60000", "--no-mmap"}}}, "[placement] contained re-plan"},
 		// Calibration would adjust the slots before planLaunch does; a saved
 		// config skips the planner, which does it for a fresh plan.
-		{launchOrderCase{goldenPlanCase: goldenPlanCase{name: "claudeCodeSlotAdjust", hw: "gpu24", model: "dense-small",
+		{launchOrderCase{goldenPlanCase: goldenPlanCase{name: "claudeCodeSlotAdjust", hw: "mixed3", model: "moe",
 			args: []string{"--claude-code", "--calibrate", "off"}}, seed: "verified-config"}, "lowering --parallel to"},
 		// The first plan's question is declined and the re-plan's accepted.
 		{launchOrderCase{goldenPlanCase: goldenPlanCase{name: "planAfterPlacementFailure", hw: "gpu12", model: "dense-large"},

@@ -202,21 +202,36 @@ func TestDryRunKeepsExpertsInRAM(t *testing.T) {
 }
 
 // When no plan with experts in RAM can go on, the dry run ends as with the
-// general planner alone.
+// general planner alone. That keeps a typed context's cache on the cards too:
+// the refused plans must not count as the try with the rules for the context
+// (startWithContextFallback).
 func TestDryRunHandsOverToTheGeneralPlanner(t *testing.T) {
 	launchOrderTestEnv(t)
 	oneLaunchFakeSMI(t)
-	for _, c := range []struct{ name, extra string }{{"every plan refused", "90000"}, {"every check fails", "1 // 0"}} {
+	for _, c := range []struct {
+		name, extra string
+		args        []string
+	}{
+		{"every plan refused", "90000", nil},
+		{"every check fails", "1 // 0", nil},
+		{"typed context", "90000", []string{"--ctx-size", "204800"}},
+		// The general planner's plan is checked against the RAM limit too.
+		{"little RAM", "90000", []string{"--ram-budget", "70000", "--cgroup-headroom", "4096"}},
+	} {
 		launchOrderRunCase(t, launchOrderCase{goldenPlanCase: goldenPlanCase{name: "amd/moe-large/" + c.name}}, func(t *testing.T) {
-			dryRun := moeLargeDryRun(t, amdPlanMoELarge(4160, 5400), make([]int, 6), c.extra)
+			dryRun := moeLargeDryRun(t, amdPlanMoELarge(4160, 5400), make([]int, 6), c.extra, c.args...)
 			plan, asked, said := dryRun()
 			t.Logf("asked:\n%s\n%s\nargv: %s", strings.Join(asked, "\n"), said, strings.Join(plan.ServerArgv, " "))
 			if !strings.Contains(asked[0], "--device") {
 				t.Errorf("first asked %s", asked[0])
 			}
 			t.Setenv("GGRUN_PLANNER", "general")
-			if alone, _, _ := dryRun(); usesCardSubset(alone.Strategy) || !slices.Equal(alone.ServerArgv, plan.ServerArgv) {
+			alone, _, _ := dryRun()
+			if usesCardSubset(alone.Strategy) || !slices.Equal(alone.ServerArgv, plan.ServerArgv) {
 				t.Errorf("the general planner alone ends with %s", strings.Join(alone.ServerArgv, " "))
+			}
+			if ruled := slices.Contains(c.args, "--ctx-size"); alone.Strategy.Fallback != nil != ruled || slices.Contains(plan.ServerArgv, "--no-kv-offload") {
+				t.Errorf("the rules for the context changed the general plan: %v, want %v", !ruled, ruled)
 			}
 		})
 	}

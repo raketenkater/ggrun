@@ -114,6 +114,9 @@ func cmdMemoryProbe(args []string) {
 
 	maxAttempts := memoryProbeMaxAttempts
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		// There is no second try here, so only a plan made for the minimum context
+		// per agent keeps it. A card plan may still end with one.
+		req.contextFallback = req.contextFallback || strategy.Fallback == nil && !usesCardSubset(strategy)
 		if err := confirmRequiredMMap(req, strategy, os.Stdin, os.Stderr, stdinIsTerminal()); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
@@ -167,6 +170,9 @@ func cmdMemoryProbe(args []string) {
 			}
 			if replanErr != nil {
 				fmt.Fprintf(os.Stderr, "Error: measured placement does not fit and recovery failed closed: %v\n", replanErr)
+				if strategy.ContextAuto && strategy.Fallback != nil {
+					fmt.Fprintf(os.Stderr, "--ctx-size %d measures the plan without the minimum context per agent.\n", strategy.Fallback.ContextSize)
+				}
 				os.Exit(1)
 			}
 			progress.record(strategy, next, outcome.DeficitMB,

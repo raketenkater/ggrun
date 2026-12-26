@@ -406,7 +406,7 @@ const contextRecoveryGranuleTokens = 1024
 // contextRecoveryFloorTokens is the smallest window a context-based recovery may
 // leave. It matches the floor automaticContextRecoveryTarget already applies, so
 // the two context levers agree on what counts as a usable result.
-const contextRecoveryFloorTokens = 32768
+const contextRecoveryFloorTokens = placement.LastResortContext
 
 // acceptContext records the shape an exact preflight proved fits. Only
 // measured evidence may be recorded; a planner estimate is not proof.
@@ -669,6 +669,10 @@ func recoverPreflightOOMOnce(
 		candidate = holdExpertResidency(caps, model, replanOpts, candidate, recovery.expertResidencyFloor(), outcome.Device)
 	}
 
+	if candidate != nil && candidate.ContextSize < heldContext(req, model, strategy) {
+		candidate, req.contextRuled = nil, true
+	}
+
 	var candidateArgs []string
 	if candidate != nil {
 		candidateArgs = buildLaunchServerArgs(req, cfg, be, caps, model, candidate)
@@ -821,6 +825,7 @@ func computeBoundDeviceReplan(
 	opts.AutoContextMax = 0
 	opts.Parallel = maxPreflightInt(strategy.Parallel, 1)
 	opts.AutoParallel = false
+	opts = holdRaisedCache(opts, strategy)
 	opts.BatchSize = strategy.BatchSize
 	opts.UBatchSize = strategy.UBatchSize
 	opts.UBatchSizeExplicit = true
@@ -845,6 +850,8 @@ func computeBoundDeviceReplan(
 			next.KVPlacement != strategy.KVPlacement || next.MMapRequired != strategy.MMapRequired ||
 			next.UBatchSize > strategy.UBatchSize || recovery.undoesProvenExpertRelief(next) {
 			reason = "the re-plan changed context, slots, KV, mmap or ubatch"
+		} else if heldContext(req, model, strategy) > 0 && placement.MinimumMovesDenseToRAM(strategy, next) {
+			reason, req.contextRuled = "the re-plan takes a dense model off the GPUs", true
 		}
 	}
 	var nextArgs []string
@@ -853,6 +860,7 @@ func computeBoundDeviceReplan(
 		next.ContextFitTier = strategy.ContextFitTier
 		next.ContextFitRejected = strategy.ContextFitRejected
 		next.ContextFitEvidence = strategy.ContextFitEvidence
+		next.Fallback = strategy.Fallback
 		next.PerformanceTuned = false
 		nextArgs = buildLaunchServerArgs(req, cfg, be, caps, model, next)
 		switch {
@@ -1289,7 +1297,7 @@ func automaticContextRecoveryTargetWithKV(req *launchRequest, current *placement
 	if currentCtx <= 0 {
 		currentCtx = current.ContextSize
 	}
-	minimum := 32768
+	minimum := placement.LastResortContext
 	if req.ClaudeCode {
 		slots := maxPreflightInt(current.Parallel, 1)
 		minimum = maxPreflightInt(minimum, slots*claudeSlotMin)
@@ -1332,6 +1340,16 @@ func automaticContextRecoveryTargetWithKV(req *launchRequest, current *placement
 	return target, true
 }
 
+// holdRaisedCache keeps the cache type and place of a plan with a Fallback.
+// Both were chosen to hold its context; a re-plan at a fixed context would
+// start from the defaults again.
+func holdRaisedCache(opts placement.Options, raised *placement.Strategy) placement.Options {
+	if raised.Fallback != nil {
+		opts.KVQuality, opts.KVPlacement = raised.KVType, raised.KVPlacement
+	}
+	return opts
+}
+
 // recomputeAutomaticContextRecovery turns the measured target into one complete
 // placement. A context change is never applied to the current Strategy in
 // place: all context-derived memory and cache state must come from Compute.
@@ -1340,11 +1358,23 @@ func recomputeAutomaticContextRecovery(req *launchRequest, cfg *config.Config, m
 	if !ok || cfg == nil || model == nil || be == nil || caps == nil {
 		return nil, nil, nil
 	}
+	if held := heldContext(req, model, current); target < held {
+		target, req.contextRuled = held, true
+		if target >= current.ContextSize {
+			return nil, nil, nil
+		}
+	}
+	slots := maxPreflightInt(current.Parallel, 1)
+	if automaticSlots(req) {
+		slots = slotsWithMinimum(slots, target, placement.MinimumContext(model, current.ContextMinimum))
+		target = min(target, placement.ContextLimit(model, slots))
+	}
 	opts := placementOptionsFromRequest(req, model, be, cfg.CacheDir)
 	opts.ContextSize = target
 	opts.AutoContextMax = 0
-	opts.Parallel = maxPreflightInt(current.Parallel, 1)
+	opts.Parallel = slots
 	opts.AutoParallel = false
+	opts = holdRaisedCache(opts, current)
 	opts.BatchSize = current.BatchSize
 	opts.UBatchSize = current.UBatchSize
 	opts.SkipPlacementCache = true
@@ -1371,6 +1401,10 @@ func recomputeAutomaticContextRecovery(req *launchRequest, cfg *config.Config, m
 	if next == nil || next.ContextSize != target {
 		return nil, nil, fmt.Errorf("full context-recovery re-plan did not preserve target %d", target)
 	}
+	if heldContext(req, model, current) > 0 && placement.MinimumMovesDenseToRAM(current, next) {
+		req.contextRuled = true // a shorter context may stay there
+		return nil, nil, fmt.Errorf("full context-recovery re-plan at %d tokens takes a dense model off the GPUs", target)
+	}
 	next.ContextAuto = true
 	next.ContextFitRejected = current.ContextSize
 	next.ContextFitTier = current.ContextFitTier
@@ -1378,6 +1412,7 @@ func recomputeAutomaticContextRecovery(req *launchRequest, cfg *config.Config, m
 		next.ContextFitTier = "recovered"
 	}
 	next.ContextFitEvidence = fmt.Sprintf("exact CUDA%d compute allocation missed guard by %d MiB", outcome.Device, outcome.DeficitMB)
+	next.Fallback = current.Fallback
 	next.PerformanceTuned = false
 	nextArgs := buildLaunchServerArgs(req, cfg, be, caps, model, next)
 	if effectiveMemoryArgsFingerprint(nextArgs) == effectiveMemoryArgsFingerprint(currentArgs) {
