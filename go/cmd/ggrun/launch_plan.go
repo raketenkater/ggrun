@@ -93,6 +93,7 @@ func planLaunch(req *launchRequest, in planInputs) (*launchPlan, *planError) {
 	if err != nil {
 		return nil, &planError{Code: 2, Message: fmt.Sprintf("Error loading config: %v", err), Err: err}
 	}
+	useFileDigestStore(cfg.CacheDir, in.Policy.Launch)
 	if !fromInventory {
 		if err := gpuIndexError(req.GPUsFlag, cfg.ReservedGPUs, caps, in.Cards.Inventory); err != nil {
 			return nil, &planError{Code: 1, Message: fmt.Sprintf("Error: %v", err), Err: err}

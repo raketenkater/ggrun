@@ -7163,10 +7163,17 @@ func verifyAndActivateLaunch(req *launchRequest, cfg *config.Config, model *plac
 		fmt.Fprintln(os.Stderr, "[verify] exact launch profile is already active; reusing its canary result")
 		return nil
 	}
-
 	// The result of a speed search is kept only when it passed the test.
 	if cfg.Option("FIRST_START_TEST") == "off" && !req.CalibrationPending {
 		fmt.Fprintln(os.Stderr, "[verify] FIRST_START_TEST is off: this server command serves untested, and its plan is not kept as a tested one")
+		return nil
+	}
+
+	key := launchKey(evidenceArgs(req, serverArgs))
+	// A test the user asks for is run; leaving it out is only the default.
+	if cfg.Option("FIRST_START_TEST") != "on" && knownDegradedLaunch(req, store, scope, controller.Profile{BackendIdentity: be.Identity,
+		ModelIdentity: placement.SpecTargetIdentity(model), HardwareIdentity: hardware,
+		Properties: map[string]string{controller.PropertyLaunchKey: key}}) {
 		return nil
 	}
 
@@ -7184,6 +7191,8 @@ func verifyAndActivateLaunch(req *launchRequest, cfg *config.Config, model *plac
 			"kv_placement": strategy.KVPlacement,
 			"swa_full":     strconv.FormatBool(strategy.SWAFull),
 			"checkpoints":  strconv.Itoa(strategy.MaxCheckpoints),
+
+			controller.PropertyLaunchKey: key,
 		},
 	})
 	if err != nil {
@@ -7252,7 +7261,11 @@ func verifyAndActivateLaunch(req *launchRequest, cfg *config.Config, model *plac
 		if reason == "" {
 			reason = "prefix-cache canary did not meet reuse thresholds"
 		}
-		_, _ = store.Transition(scope, profile.ID, controller.StateDegraded, reason, "cache-canary", metrics...)
+		evidence := "cache-canary"
+		if canary.Complete {
+			evidence = evidenceCompleteCanary
+		}
+		_, _ = store.Transition(scope, profile.ID, controller.StateDegraded, reason, evidence, metrics...)
 		fmt.Fprintf(os.Stderr, "[verify] degraded profile: %s; placement will not be promoted and the support expert may analyze it during a maintenance window\n", reason)
 		return nil
 	}
@@ -8614,6 +8627,9 @@ func invalidateRuntimeOOMLaunch(req *launchRequest, cfg *config.Config, model *p
 	store := controller.Store{CacheDir: cfg.CacheDir}
 	if _, err := store.RejectActiveIfMatch(scope, controller.HashArgs(evidenceArgs(req, serverArgs)), reason, "runtime-oom"); err != nil {
 		return fmt.Errorf("revoke active profile: %w", err)
+	}
+	if err := store.RejectDegradedIfMatch(scope, launchKey(evidenceArgs(req, serverArgs)), reason, "runtime-oom"); err != nil {
+		return fmt.Errorf("revoke degraded result: %w", err)
 	}
 	if path := strings.TrimSpace(strategy.PlacementCachePath); path != "" {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {

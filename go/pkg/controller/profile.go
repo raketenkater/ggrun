@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -197,6 +198,47 @@ func (s Store) IsActive(scope, argsHash string) bool {
 func (s Store) IsActiveBuild(scope, argsHash, backendIdentity string) bool {
 	record, err := s.Load(scope)
 	return err == nil && s.IsActive(scope, argsHash) && record.Active.BackendIdentity == backendIdentity
+}
+
+// PropertyLaunchKey is the Properties entry that names the launch with
+// settings that may move between starts left out (its argv hash).
+const PropertyLaunchKey = "launch_key"
+
+// Results returns every recorded profile of the scope, the one that changed
+// last first: a result revoked now is the newest of its launch.
+func (s Store) Results(scope string) []Profile {
+	record, err := s.Load(scope)
+	if err != nil {
+		return nil
+	}
+	recorded := []*Profile{record.Candidate, record.Active}
+	for i := len(record.History) - 1; i >= 0; i-- {
+		recorded = append(recorded, record.History[i])
+	}
+	var out []Profile
+	for _, p := range recorded {
+		if p != nil {
+			out = append(out, cloneProfile(*p))
+		}
+	}
+	slices.SortStableFunc(out, func(a, b Profile) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+	return out
+}
+
+// RejectDegradedIfMatch revokes the degraded results of a launch that has since
+// proved unsafe at runtime, so that it is tested again.
+func (s Store) RejectDegradedIfMatch(scope, launchKey, reason, evidence string) error {
+	return s.update(scope, func(record *Record) error {
+		now := s.now()
+		for _, p := range append([]*Profile{record.Candidate}, record.History...) {
+			if p == nil || p.Properties[PropertyLaunchKey] != launchKey || p.State != StateDegraded {
+				continue
+			}
+			p.State, p.UpdatedAt = StateRejected, now
+			p.Events = append(p.Events, Event{State: StateRejected, At: now, Reason: reason, Evidence: evidence})
+		}
+		return nil
+	})
 }
 
 // RejectActiveIfMatch revokes an LKG only when the exact active argv has since

@@ -15,7 +15,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/raketenkater/ggrun/pkg/backends"
 	"github.com/raketenkater/ggrun/pkg/config"
@@ -227,47 +226,11 @@ func binaryNeedsBackendLibraries(path string) bool {
 	return false
 }
 
-type fileDigest struct {
-	size    int64
-	modTime time.Time
-	sum     string
-}
-
 var (
 	localSparseLookupMu      sync.Mutex
-	localSparseLookupDigests = map[string]fileDigest{}
 	localSparseLookupParsed  = map[string]localSparseLookupParse{}
 	localSparseLookupPrinted = map[string]bool{}
 )
-
-// fileSHA256Cached hashes a file once per (path, size, mtime): placement asks
-// on every replan, and a file replaced in place is hashed again.
-func fileSHA256Cached(path string) (string, error) {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return "", err
-	}
-	localSparseLookupMu.Lock()
-	d, ok := localSparseLookupDigests[path]
-	localSparseLookupMu.Unlock()
-	if ok && d.size == fi.Size() && d.modTime.Equal(fi.ModTime()) {
-		return d.sum, nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	sum := hex.EncodeToString(h.Sum(nil))
-	localSparseLookupMu.Lock()
-	localSparseLookupDigests[path] = fileDigest{size: fi.Size(), modTime: fi.ModTime(), sum: sum}
-	localSparseLookupMu.Unlock()
-	return sum, nil
-}
 
 // resolvedBackendBinary is the file the backend path runs, with PATH lookup
 // and symlinks resolved, as findFitParamsBin and the library hub resolve it.

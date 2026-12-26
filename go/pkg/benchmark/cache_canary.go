@@ -28,8 +28,11 @@ type CacheCanaryResult struct {
 	BranchPromptTPS    float64 `json:"branch_prompt_tps,omitempty"`
 	// TooSlow reports that the prefill speed probe timed out while the backend
 	// stayed healthy: nothing was measured or verified, and nothing failed.
-	TooSlow bool   `json:"too_slow,omitempty"`
-	Reason  string `json:"reason,omitempty"`
+	TooSlow bool `json:"too_slow,omitempty"`
+	// Complete says that all four long requests were answered with room to
+	// prove prefix reuse; an endpoint-only test is not.
+	Complete bool   `json:"complete,omitempty"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 // errEndpointTooSlow marks a speed probe that timed out on a healthy backend.
@@ -132,6 +135,7 @@ func (r *Runner) RunCacheCanary() (*CacheCanaryResult, error) {
 
 	result := &CacheCanaryResult{
 		Functional:         validCanaryOutput(cold.Content) && validCanaryOutput(appendResult.Content) && validCanaryOutput(branch.Content) && validCanaryOutput(repeat.Content),
+		Complete:           cacheProvable,
 		Deterministic:      normalizeCanaryOutput(branch.Content) == normalizeCanaryOutput(repeat.Content),
 		ColdPromptTokens:   cold.PromptTokens,
 		AppendCachedTokens: appendResult.CachedTokens,

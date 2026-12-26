@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -143,5 +144,32 @@ func TestUnreadableOrOtherSchemaRecordIsSetAside(t *testing.T) {
 				t.Fatalf("fresh record unreadable: %v", err)
 			}
 		})
+	}
+}
+
+// Results are newest first wherever they are kept, and a revoke reaches every
+// degraded result of a launch key.
+func TestResultsAreNewestFirst(t *testing.T) {
+	store := Store{CacheDir: t.TempDir()}
+	for i, end := range []State{StateDegraded, StateRejected, StateDegraded} {
+		p, err := store.Begin(Profile{Scope: "scope", ArgsHash: fmt.Sprint(i), Properties: map[string]string{PropertyLaunchKey: "key"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Transition("scope", p.ID, end, "", "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := store.Results("scope")
+	if len(got) != 3 || got[0].ArgsHash != "2" || got[1].ArgsHash != "1" || got[2].ArgsHash != "0" {
+		t.Fatalf("order: %+v", got)
+	}
+	if err := store.RejectDegradedIfMatch("scope", "key", "OOM", "runtime-oom"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range store.Results("scope") {
+		if p.State != StateRejected {
+			t.Fatalf("not revoked: %+v", p)
+		}
 	}
 }
